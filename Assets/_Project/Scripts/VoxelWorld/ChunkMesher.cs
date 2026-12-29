@@ -8,6 +8,7 @@ namespace Reclaim.VoxelWorld
     /// <summary>
     /// Builds a face-culled mesh. Material slots:
     /// 0 NaturalStone, 1 DeepRock, 2 AlienChitin/OreVein, 3 industrial.
+    /// Every voxel face receives a full 0-1 UV tile for procedural materials.
     /// </summary>
     public static class ChunkMesher
     {
@@ -29,12 +30,21 @@ namespace Reclaim.VoxelWorld
             new[] { new Vector3(0,0,0), new Vector3(0,1,0), new Vector3(1,1,0), new Vector3(1,0,0) }
         };
 
+        private static readonly Vector2[] FaceUvs =
+        {
+            new Vector2(0f, 0f),
+            new Vector2(0f, 1f),
+            new Vector2(1f, 1f),
+            new Vector2(1f, 0f)
+        };
+
         public static Mesh Build(ChunkData chunk, Func<Vector3Int, VoxelType> sampleWorldVoxel)
         {
             if (chunk == null) throw new ArgumentNullException(nameof(chunk));
             if (sampleWorldVoxel == null) throw new ArgumentNullException(nameof(sampleWorldVoxel));
 
             var vertices = new List<Vector3>(4096);
+            var uvs = new List<Vector2>(4096);
             var trianglesByMaterial = new List<int>[4];
             for (int i = 0; i < trianglesByMaterial.Length; i++)
                 trianglesByMaterial[i] = new List<int>(4096);
@@ -55,7 +65,7 @@ namespace Reclaim.VoxelWorld
                     if (VoxelConstants.IsSolid(sampleWorldVoxel(worldCell + FaceDirections[face])))
                         continue;
 
-                    AddFace(vertices, trianglesByMaterial[material], new Vector3(x, y, z), face);
+                    AddFace(vertices, uvs, trianglesByMaterial[material], new Vector3(x, y, z), face);
                 }
             }
 
@@ -67,6 +77,7 @@ namespace Reclaim.VoxelWorld
             };
 
             mesh.SetVertices(vertices);
+            mesh.SetUVs(0, uvs);
             for (int i = 0; i < trianglesByMaterial.Length; i++)
                 mesh.SetTriangles(trianglesByMaterial[i], i, false);
             mesh.RecalculateNormals();
@@ -75,12 +86,20 @@ namespace Reclaim.VoxelWorld
         }
 
         private static void AddFace(
-            List<Vector3> vertices, List<int> triangles, Vector3 origin, int faceIndex)
+            List<Vector3> vertices,
+            List<Vector2> uvs,
+            List<int> triangles,
+            Vector3 origin,
+            int faceIndex)
         {
             int first = vertices.Count;
             Vector3[] corners = FaceCorners[faceIndex];
+
             for (int i = 0; i < 4; i++)
+            {
                 vertices.Add(origin + corners[i]);
+                uvs.Add(FaceUvs[i]);
+            }
 
             triangles.Add(first);
             triangles.Add(first + 1);

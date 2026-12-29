@@ -47,6 +47,12 @@ namespace Reclaim.Game
             if (keyboard != null && keyboard.escapeKey.wasPressedThisFrame)
                 Cursor.lockState = CursorLockMode.None;
 
+            if (keyboard != null && keyboard.f5Key.wasPressedThisFrame && _world != null)
+            {
+                _world.SaveNow();
+                Debug.Log($"Project Reclaim: saved modified chunks to {_world.SaveDirectory}");
+            }
+
             if (mouse != null && mouse.leftButton.wasPressedThisFrame &&
                 Cursor.lockState != CursorLockMode.Locked)
             {

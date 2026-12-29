@@ -4,7 +4,17 @@ READ ORDER
 1. Read this file.
 2. Read AGENTS.md.
 3. Read only relevant sections of docs/GDD.md, docs/ARCHITECTURE.md, and docs/ROADMAP.md.
-4. Inspect only the scripts/assets needed for the task. Search for symbol references before opening broad folders.
+4. Inspect only scripts/assets needed for the task. Search for symbol references before opening broad folders.
+
+CODE MAP — OPEN ONLY WHAT MATCHES THE TASK
+- Streaming, chunk creation/unloading, dirty meshes, world configuration: Assets/_Project/Scripts/VoxelWorld/VoxelWorldManager.cs
+- Chunk persistence format and disk I/O: Assets/_Project/Scripts/VoxelWorld/ChunkSaveStore.cs
+- Chunk byte storage and snapshot import/export: Assets/_Project/Scripts/VoxelWorld/ChunkData.cs
+- Terrain formula and seed behavior: Assets/_Project/Scripts/VoxelWorld/PerlinTerrainGenerator.cs
+- Procedural runtime tile textures: Assets/_Project/Scripts/VoxelWorld/ProceduralVoxelTextures.cs
+- Mesh faces, material slots, and UVs: Assets/_Project/Scripts/VoxelWorld/ChunkMesher.cs
+- Player, input, and manual save key: Assets/_Project/Scripts/Game/FirstPersonPlayerController.cs
+- Runtime scene startup/player creation: Assets/_Project/Scripts/Game/VoxelSandboxBootstrap.cs
 
 DO NOT SPEND CONTEXT ON GENERATED OR INCIDENTAL FILES
 Treat these as generated/local output; do not inspect them unless the task is specifically about build/import/cache/editor state:

@@ -5,30 +5,49 @@
 Pure C# simulation contracts and later deterministic factory state. This assembly must not reference UnityEngine. Factory nodes are addressed on 2D grids with an integer layer index.
 
 ### Reclaim.VoxelWorld
-Voxel data, procedural terrain sampling, chunk meshing, and world/chunk coordinate mapping. This assembly may use UnityEngine for vectors, meshes, colliders, and Perlin noise.
+Voxel data, deterministic terrain sampling, chunk streaming, save/load, chunk meshing, and world/chunk coordinate mapping. This assembly may use UnityEngine for vectors, meshes, colliders, Perlin noise, textures, and persistent-data paths.
 
 ### Reclaim.Game
 Unity-facing runtime components: player control, input, scene bootstrap, and later presentation bridges for simulation systems.
 
-## Voxel storage
+## Voxel storage and coordinates
 - Chunk dimensions: 16 x 16 x 16.
 - Voxel size: 1 Unity meter.
 - Storage: flat byte array of 4096 entries.
 - Flat index: x + z * 16 + y * 256.
-- Chunk coordinate uses floor division by 16 on each world axis, including negative Y.
+- Chunk coordinate uses floor division by 16 on each world axis, including negative X/Y/Z.
 - Local coordinate is world coordinate minus chunk coordinate times 16.
 - Air is empty; all other current voxel types are solid.
 
+## Streaming lifecycle
+- The world streams horizontal chunk columns around the player. Default load radius is 3 chunks; unload radius is 4 chunks to provide a retention buffer.
+- The vertical range is currently fixed to chunk Y = -2 through 0.
+- The initial 3 x 3 horizontal area is prioritized; the player spawns once the center surface chunk exists. The wider neighborhood then streams in.
+- Missing chunks are generated from the world seed and global voxel coordinates, so terrain remains continuous at chunk boundaries and consistent when revisited.
+- Chunk generation and mesh rebuilds are budgeted per frame.
+- When a chunk loads or unloads, already-loaded neighbors are marked dirty so shared boundary faces are reculled.
+- A chunk outside the unload radius is removed from memory and its mesh/collider objects are destroyed.
+
+## Persistence
+- ChunkSaveStore stores full voxel snapshots only for chunks that have been modified by gameplay. It does not save untouched procedural terrain.
+- Saves live under Application.persistentDataPath/ProjectReclaim/World_<seed>/.
+- Each compressed GZip snapshot stores file-format version, world seed, chunk coordinate, raw byte count, checksum, and compressed voxel bytes.
+- Loading always generates the deterministic terrain first, then replaces its voxel array with a validated snapshot when one exists.
+- Autosave runs at a configurable interval (25 seconds by default). Modified chunks are also queued on unload; F5, application pause, and application quit synchronously flush pending snapshots.
+- Because the snapshot stores the final chunk byte array, a saved chunk retains player edits even if terrain is regenerated differently in a later code version. Changing the world seed selects a separate save directory.
+
 ## Rendering and editing
-- Each chunk has one generated Mesh, MeshRenderer, and MeshCollider.
-- Mesh generation emits faces adjacent to Air, sampling across chunk boundaries.
+- Each loaded chunk has one generated Mesh, MeshRenderer, and MeshCollider.
+- Mesh generation emits only faces adjacent to Air and samples across loaded chunk boundaries.
 - A voxel edit dirties its own chunk and a neighbor only when the edited local coordinate is on that boundary.
-- Dirty chunks rebuild incrementally after initialization.
+- Dirty chunks rebuild incrementally.
+- Chunk faces receive one 0-1 UV tile each, allowing procedural textures to repeat per voxel face.
+- Four deterministic 128 x 128 tile textures are generated at runtime: natural stone, deep rock, alien chitin, and industrial metal.
 - The current mesher uses crisp cube faces. Visual terrain bevels are a later milestone and must not change logical voxel coordinates.
 - Industrial FactoryFloor and FactoryWall blocks remain flush, crisp cubes.
 
 ## Procedural terrain
-The first generator uses a seeded 2D Perlin height field for rolling terrain. It fills solid material below the surface, uses DeepRock at depth, and carves one noisy cavern chamber in the lower chunk layer.
+A seeded 2D Perlin height field creates rolling terrain. It fills solid material below the surface, uses DeepRock at depth, and carves a noisy cavern chamber in the lower chunk layer. Sampling uses global world coordinates, so neighboring chunks share exactly the same terrain function.
 
 ## Factory grid
 - Fixed tick rate: 10 Hz (0.1 seconds).
@@ -39,7 +58,7 @@ The first generator uses a seeded 2D Perlin height field for rolling terrain. It
 - PowerGrid will expose active draw for enemy evolution.
 
 ## Player prototype
-The starter player uses CharacterController and the New Input System. The camera is a child transform; yaw belongs to player root and pitch belongs to camera. A camera ray hits the chunk MeshCollider. The hit face normal selects the voxel to dig or the adjacent cell in which to place FactoryFloor.
+The starter player uses CharacterController and the New Input System. The camera is a child transform; yaw belongs to the player root and pitch belongs to the camera. A camera ray hits the chunk MeshCollider. The hit face normal selects the voxel to dig or the adjacent cell in which to place FactoryFloor. F5 manually saves modified chunks.
 
 ## Performance boundaries
-Do not allocate a GameObject per voxel. Start with straightforward face-culled mesh per chunk. Consider Jobs/Burst or instancing only after profiling demonstrates a need.
+Do not allocate a GameObject per voxel. Keep one object per loaded chunk and start with straightforward face-culled meshes. Consider Jobs/Burst or instancing only after profiling demonstrates a need. Procedural textures are generated once per world instance and shared by all chunk renderers.

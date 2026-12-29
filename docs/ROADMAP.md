@@ -1,19 +1,24 @@
 # Vertical Slice Roadmap
 
 ## Phase 1 — Playable blocky voxel sandbox
+
 - [x] ChunkData with 16 x 16 x 16 flat byte storage.
-- [x] 4 x 4 horizontal chunks and three vertical chunk layers.
 - [x] Seeded Perlin rolling surface and one hollow underground cavern volume.
 - [x] Face-culled chunk meshes and MeshColliders.
 - [x] First-person walk, sprint, jump, mouse look, dig, and FactoryFloor placement.
-- [ ] Open project in Unity 6.7 and confirm zero Console errors.
-- [ ] Verify digging at chunk boundaries rebuilds neighboring meshes correctly.
-- [ ] Play-test movement, cave access, and placement at 60+ FPS on target hardware.
+- [x] Player-centered horizontal chunk streaming with a configurable load radius and unload buffer.
+- [x] Deterministic chunk regeneration across positive and negative world coordinates.
+- [x] Compressed per-chunk persistence for modified chunks, including autosave, unload save, pause/quit flush, and F5 manual save.
+- [x] Runtime-generated tile textures for natural stone, deep rock, alien chitin, and industrial metal.
+- [ ] Open project in Unity 6.7 and confirm zero Console errors after import.
+- [ ] Verify digging/building survives chunk unload, application restart, and reload.
+- [ ] Verify chunk seams at all six boundaries while moving quickly across chunk edges.
+- [ ] Profile chunk streaming and play at 60+ FPS on target hardware.
 
 ## Phase 2 — Terrain-forming auto-tiling
 - [ ] Add visual-only 45-degree slopes to exposed NaturalStone and DeepRock.
 - [ ] Enforce flush snap beside FactoryFloor and FactoryWall.
-- [ ] Add material/vertex differentiation for natural stone, deep rock, chitin, ore, and industrial blocks.
+- [ ] Differentiate OreVein from AlienChitin with its own material/visual treatment.
 
 ## Phase 3 — FPS combat and first hive enemies
 - [ ] Hitscan rifle, reload, muzzle flash, crosshair, and flashlight.
@@ -34,4 +39,4 @@
 - [ ] Complete breach, clear, repair, defend, and export loop.
 
 ## Verification note
-The Phase 1 code is an initial implementation. It has not been opened or compiled in the Unity Editor from this environment. The unchecked validation tasks must be performed in Unity.
+Streaming, save/load, and procedural texture code have been committed, but this environment cannot run the Unity Editor or Play Mode. The unchecked validation tasks must be confirmed in Unity 6.7.

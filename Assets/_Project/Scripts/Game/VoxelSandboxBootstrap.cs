@@ -98,6 +98,7 @@ namespace Reclaim.Game
             FirstPersonPlayerController controller =
                 playerRoot.AddComponent<FirstPersonPlayerController>();
             controller.Initialize(world, playerCamera);
+            world.SetStreamingTarget(playerRoot.transform);
 
             Cursor.lockState = CursorLockMode.Locked;
             Cursor.visible = false;

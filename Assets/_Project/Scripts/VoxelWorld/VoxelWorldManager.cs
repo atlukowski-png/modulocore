@@ -1,92 +1,155 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
 namespace Reclaim.VoxelWorld
 {
-    /// <summary>Owns chunk data and generated meshes/colliders for the starter world.</summary>
+    /// <summary>
+    /// Streams a fixed vertical band of voxel chunks around a moving target. Terrain is
+    /// deterministic from the world seed; edited chunk snapshots are restored from disk.
+    /// </summary>
     public sealed class VoxelWorldManager : MonoBehaviour
     {
-        [Header("World dimensions")]
-        [SerializeField, Min(1)] private int chunksX = 4;
-        [SerializeField, Min(1)] private int chunksZ = 4;
+        [Header("World identity")]
+        [SerializeField] private int worldSeed = 1798;
+        [SerializeField] private int initialSpawnX = 32;
+        [SerializeField] private int initialSpawnZ = 32;
+
+        [Header("Vertical world range")]
         [SerializeField] private int lowestChunkY = -2;
         [SerializeField] private int highestChunkY = 0;
 
+        [Header("Chunk streaming")]
+        [SerializeField, Min(1)] private int loadRadius = 3;
+        [SerializeField, Min(1)] private int unloadRadius = 4;
+        [SerializeField, Min(1)] private int initialLoadRadius = 1;
+        [SerializeField, Min(1)] private int maxChunkLoadsPerFrame = 2;
+        [SerializeField, Min(1)] private int maxChunkRebuildsPerFrame = 2;
+
         [Header("Terrain")]
-        [SerializeField] private int worldSeed = 1798;
         [SerializeField, Min(0.001f)] private float terrainNoiseScale = 0.045f;
         [SerializeField, Min(1)] private int terrainHeightRange = 9;
 
-        [Header("Runtime")]
-        [SerializeField, Min(1)] private int maxChunkRebuildsPerFrame = 2;
+        [Header("Saving")]
+        [SerializeField, Min(1f)] private float autosaveIntervalSeconds = 25f;
+        [SerializeField, Min(1)] private int maxChunkSavesPerFrame = 1;
 
         private readonly Dictionary<Vector3Int, ChunkData> _chunks =
             new Dictionary<Vector3Int, ChunkData>();
         private readonly Dictionary<Vector3Int, ChunkRenderData> _renderData =
             new Dictionary<Vector3Int, ChunkRenderData>();
         private readonly HashSet<Vector3Int> _dirtyChunks = new HashSet<Vector3Int>();
+        private readonly HashSet<Vector3Int> _modifiedChunks = new HashSet<Vector3Int>();
+        private readonly HashSet<Vector3Int> _desiredChunks = new HashSet<Vector3Int>();
+        private readonly Queue<Vector3Int> _loadQueue = new Queue<Vector3Int>();
+        private readonly Dictionary<Vector3Int, byte[]> _pendingSaves =
+            new Dictionary<Vector3Int, byte[]>();
 
         private PerlinTerrainGenerator _terrain;
+        private ChunkSaveStore _saveStore;
         private Material[] _materials;
+        private Texture2D[] _textures;
+        private Transform _streamingTarget;
+        private Vector3Int _streamCenter;
+        private float _autosaveTimer;
         private bool _initialized;
 
         public bool IsReady { get; private set; }
         public int LoadedChunkCount => _chunks.Count;
+        public int PendingSaveCount => _pendingSaves.Count;
+        public string SaveDirectory => _saveStore != null ? _saveStore.WorldDirectory : string.Empty;
 
         private sealed class ChunkRenderData
         {
+            public GameObject Root;
             public MeshFilter MeshFilter;
             public MeshRenderer MeshRenderer;
             public MeshCollider MeshCollider;
         }
 
-        private void Start() => InitializeWorld();
+        private void Start()
+        {
+            InitializeWorld();
+        }
 
+        /// <summary>
+        /// Initializes the initial 3x3 chunk neighborhood. IsReady becomes true as soon as
+        /// the spawn's surface chunk exists; the surrounding ring continues loading after spawn.
+        /// </summary>
         public void InitializeWorld()
         {
             if (_initialized)
                 return;
 
             _initialized = true;
-            chunksX = Mathf.Max(1, chunksX);
-            chunksZ = Mathf.Max(1, chunksZ);
             if (highestChunkY < lowestChunkY)
                 highestChunkY = lowestChunkY;
 
+            loadRadius = Mathf.Max(1, loadRadius);
+            unloadRadius = Mathf.Max(loadRadius + 1, unloadRadius);
+            initialLoadRadius = Mathf.Clamp(initialLoadRadius, 1, loadRadius);
+            maxChunkLoadsPerFrame = Mathf.Max(1, maxChunkLoadsPerFrame);
+            maxChunkRebuildsPerFrame = Mathf.Max(1, maxChunkRebuildsPerFrame);
+            maxChunkSavesPerFrame = Mathf.Max(1, maxChunkSavesPerFrame);
+
             _terrain = new PerlinTerrainGenerator(
                 worldSeed, terrainNoiseScale, baseHeight: 2, heightRange: terrainHeightRange);
-
+            _saveStore = new ChunkSaveStore(worldSeed);
             BuildMaterials();
-            GenerateAllChunkData();
+            _autosaveTimer = autosaveIntervalSeconds;
 
-            foreach (KeyValuePair<Vector3Int, ChunkData> pair in _chunks)
-            {
-                ChunkRenderData render = CreateChunkRenderData(pair.Key);
-                _renderData.Add(pair.Key, render);
-                RebuildChunk(pair.Key);
-            }
+            Vector3Int spawnChunk = WorldToChunkCoordinate(
+                new Vector3Int(initialSpawnX, 0, initialSpawnZ));
+            RefreshStreaming(spawnChunk, initialLoadRadius);
 
-            IsReady = true;
+            Debug.Log(
+                $"Project Reclaim: streaming world seed {worldSeed}. Chunk saves: {SaveDirectory}",
+                this);
         }
 
         private void Update()
         {
-            if (!IsReady || _dirtyChunks.Count == 0)
+            if (!_initialized)
                 return;
 
-            int budget = Mathf.Max(1, maxChunkRebuildsPerFrame);
-            while (budget-- > 0 && _dirtyChunks.Count > 0)
-            {
-                Vector3Int coordinate = default;
-                foreach (Vector3Int candidate in _dirtyChunks)
-                {
-                    coordinate = candidate;
-                    break;
-                }
+            UpdateStreamingCenter();
+            ProcessPendingSaves(maxChunkSavesPerFrame);
+            ProcessChunkLoads(maxChunkLoadsPerFrame);
 
-                _dirtyChunks.Remove(coordinate);
-                RebuildChunk(coordinate);
+            if (!IsReady && _chunks.ContainsKey(new Vector3Int(
+                    _streamCenter.x, 0, _streamCenter.z)))
+                IsReady = true;
+
+            ProcessDirtyChunks(maxChunkRebuildsPerFrame);
+
+            _autosaveTimer -= Time.deltaTime;
+            if (_autosaveTimer <= 0f)
+            {
+                QueueModifiedChunksForSave();
+                _autosaveTimer = Mathf.Max(1f, autosaveIntervalSeconds);
             }
+        }
+
+        /// <summary>Attach the player after the first spawn chunk has loaded.</summary>
+        public void SetStreamingTarget(Transform target)
+        {
+            _streamingTarget = target;
+            if (_initialized && target != null)
+            {
+                Vector3Int targetChunk = WorldToChunkCoordinate(
+                    Vector3Int.FloorToInt(target.position));
+                RefreshStreaming(targetChunk, loadRadius);
+            }
+        }
+
+        public Vector3 GetPlayerSpawnPosition()
+        {
+            if (_terrain == null)
+                _terrain = new PerlinTerrainGenerator(
+                    worldSeed, terrainNoiseScale, baseHeight: 2, heightRange: terrainHeightRange);
+
+            int surface = _terrain.GetSurfaceHeight(initialSpawnX, initialSpawnZ);
+            return new Vector3(initialSpawnX + 0.5f, surface + 1.08f, initialSpawnZ + 0.5f);
         }
 
         public VoxelType GetVoxel(Vector3Int worldPosition)
@@ -109,6 +172,7 @@ namespace Reclaim.VoxelWorld
             if (!chunk.Set(local.x, local.y, local.z, type))
                 return false;
 
+            _modifiedChunks.Add(chunkCoordinate);
             MarkChunkDirty(chunkCoordinate);
             if (local.x == 0) MarkChunkDirty(chunkCoordinate + Vector3Int.left);
             if (local.x == VoxelConstants.ChunkSize - 1) MarkChunkDirty(chunkCoordinate + Vector3Int.right);
@@ -119,12 +183,14 @@ namespace Reclaim.VoxelWorld
             return true;
         }
 
-        public Vector3 GetPlayerSpawnPosition()
+        /// <summary>Immediately snapshots and writes all currently modified chunks.</summary>
+        public void SaveNow()
         {
-            int x = (chunksX * VoxelConstants.ChunkSize) / 2;
-            int z = (chunksZ * VoxelConstants.ChunkSize) / 2;
-            int surface = _terrain != null ? _terrain.GetSurfaceHeight(x, z) : 2;
-            return new Vector3(x + 0.5f, surface + 1.08f, z + 0.5f);
+            if (!_initialized || _saveStore == null)
+                return;
+
+            QueueModifiedChunksForSave();
+            ProcessPendingSaves(int.MaxValue);
         }
 
         public static Vector3Int WorldToChunkCoordinate(Vector3Int worldPosition)
@@ -140,26 +206,159 @@ namespace Reclaim.VoxelWorld
             Vector3Int worldPosition, Vector3Int chunkCoordinate) =>
             worldPosition - chunkCoordinate * VoxelConstants.ChunkSize;
 
-        private void GenerateAllChunkData()
+        private void UpdateStreamingCenter()
         {
-            for (int cy = lowestChunkY; cy <= highestChunkY; cy++)
-            for (int cz = 0; cz < chunksZ; cz++)
-            for (int cx = 0; cx < chunksX; cx++)
-            {
-                var coordinate = new Vector3Int(cx, cy, cz);
-                var chunk = new ChunkData(coordinate);
-                Vector3Int origin = chunk.WorldOrigin;
+            if (_streamingTarget == null)
+                return;
 
-                for (int y = 0; y < VoxelConstants.ChunkSize; y++)
-                for (int z = 0; z < VoxelConstants.ChunkSize; z++)
-                for (int x = 0; x < VoxelConstants.ChunkSize; x++)
+            Vector3Int targetChunk = WorldToChunkCoordinate(
+                Vector3Int.FloorToInt(_streamingTarget.position));
+
+            if (targetChunk.x != _streamCenter.x || targetChunk.z != _streamCenter.z)
+                RefreshStreaming(targetChunk, loadRadius);
+        }
+
+        private void RefreshStreaming(Vector3Int center, int radius)
+        {
+            _streamCenter = new Vector3Int(center.x, 0, center.z);
+            _desiredChunks.Clear();
+            _loadQueue.Clear();
+
+            var missing = new List<Vector3Int>();
+            for (int z = -radius; z <= radius; z++)
+            for (int x = -radius; x <= radius; x++)
+            for (int y = highestChunkY; y >= lowestChunkY; y--)
+            {
+                var coordinate = new Vector3Int(_streamCenter.x + x, y, _streamCenter.z + z);
+                _desiredChunks.Add(coordinate);
+                if (!_chunks.ContainsKey(coordinate))
+                    missing.Add(coordinate);
+            }
+
+            missing.Sort((a, b) =>
+            {
+                int ax = a.x - _streamCenter.x;
+                int az = a.z - _streamCenter.z;
+                int bx = b.x - _streamCenter.x;
+                int bz = b.z - _streamCenter.z;
+                int distanceCompare = (ax * ax + az * az).CompareTo(bx * bx + bz * bz);
+                if (distanceCompare != 0)
+                    return distanceCompare;
+                return b.y.CompareTo(a.y); // Build surface chunks before deeper layers.
+            });
+
+            foreach (Vector3Int coordinate in missing)
+            {
+                _loadQueue.Enqueue(coordinate);
+            }
+
+            UnloadDistantChunks();
+        }
+
+        private void ProcessChunkLoads(int budget)
+        {
+            while (budget-- > 0 && _loadQueue.Count > 0)
+            {
+                Vector3Int coordinate = _loadQueue.Dequeue();
+
+                if (!_desiredChunks.Contains(coordinate) || _chunks.ContainsKey(coordinate))
+                    continue;
+
+                LoadChunk(coordinate);
+            }
+        }
+
+        private void LoadChunk(Vector3Int coordinate)
+        {
+            var chunk = new ChunkData(coordinate);
+            Vector3Int origin = chunk.WorldOrigin;
+
+            for (int y = 0; y < VoxelConstants.ChunkSize; y++)
+            for (int z = 0; z < VoxelConstants.ChunkSize; z++)
+            for (int x = 0; x < VoxelConstants.ChunkSize; x++)
+            {
+                VoxelType voxel = _terrain.Sample(origin.x + x, origin.y + y, origin.z + z);
+                if (voxel != VoxelType.Air)
+                    chunk.Set(x, y, z, voxel);
+            }
+
+            // A not-yet-written unload snapshot takes precedence over the disk copy.
+            if (_pendingSaves.TryGetValue(coordinate, out byte[] pendingSnapshot))
+                chunk.LoadRawData(pendingSnapshot);
+            else if (_saveStore.TryLoadChunk(coordinate, out byte[] savedSnapshot))
+                chunk.LoadRawData(savedSnapshot);
+
+            _chunks.Add(coordinate, chunk);
+            ChunkRenderData render = CreateChunkRenderData(coordinate);
+            _renderData.Add(coordinate, render);
+            RebuildChunk(coordinate);
+
+            MarkChunkDirty(coordinate + Vector3Int.left);
+            MarkChunkDirty(coordinate + Vector3Int.right);
+            MarkChunkDirty(coordinate + Vector3Int.up);
+            MarkChunkDirty(coordinate + Vector3Int.down);
+            MarkChunkDirty(coordinate + new Vector3Int(0, 0, -1));
+            MarkChunkDirty(coordinate + new Vector3Int(0, 0, 1));
+        }
+
+        private void UnloadDistantChunks()
+        {
+            var toUnload = new List<Vector3Int>();
+            foreach (Vector3Int coordinate in _chunks.Keys)
+            {
+                if (Mathf.Abs(coordinate.x - _streamCenter.x) > unloadRadius ||
+                    Mathf.Abs(coordinate.z - _streamCenter.z) > unloadRadius)
+                    toUnload.Add(coordinate);
+            }
+
+            foreach (Vector3Int coordinate in toUnload)
+                UnloadChunk(coordinate);
+        }
+
+        private void UnloadChunk(Vector3Int coordinate)
+        {
+            if (!_chunks.TryGetValue(coordinate, out ChunkData chunk))
+                return;
+
+            if (_modifiedChunks.Contains(coordinate))
+            {
+                _pendingSaves[coordinate] = chunk.CopyRawData();
+                _modifiedChunks.Remove(coordinate);
+            }
+
+            if (_renderData.TryGetValue(coordinate, out ChunkRenderData render))
+            {
+                if (render.MeshFilter != null && render.MeshFilter.sharedMesh != null)
+                    Destroy(render.MeshFilter.sharedMesh);
+                if (render.Root != null)
+                    Destroy(render.Root);
+                _renderData.Remove(coordinate);
+            }
+
+            _chunks.Remove(coordinate);
+            _dirtyChunks.Remove(coordinate);
+
+            MarkChunkDirty(coordinate + Vector3Int.left);
+            MarkChunkDirty(coordinate + Vector3Int.right);
+            MarkChunkDirty(coordinate + Vector3Int.up);
+            MarkChunkDirty(coordinate + Vector3Int.down);
+            MarkChunkDirty(coordinate + new Vector3Int(0, 0, -1));
+            MarkChunkDirty(coordinate + new Vector3Int(0, 0, 1));
+        }
+
+        private void ProcessDirtyChunks(int budget)
+        {
+            while (budget-- > 0 && _dirtyChunks.Count > 0)
+            {
+                Vector3Int coordinate = default;
+                foreach (Vector3Int candidate in _dirtyChunks)
                 {
-                    VoxelType voxel = _terrain.Sample(origin.x + x, origin.y + y, origin.z + z);
-                    if (voxel != VoxelType.Air)
-                        chunk.Set(x, y, z, voxel);
+                    coordinate = candidate;
+                    break;
                 }
 
-                _chunks.Add(coordinate, chunk);
+                _dirtyChunks.Remove(coordinate);
+                RebuildChunk(coordinate);
             }
         }
 
@@ -171,6 +370,7 @@ namespace Reclaim.VoxelWorld
 
             var render = new ChunkRenderData
             {
+                Root = root,
                 MeshFilter = root.AddComponent<MeshFilter>(),
                 MeshRenderer = root.AddComponent<MeshRenderer>(),
                 MeshCollider = root.AddComponent<MeshCollider>()
@@ -191,6 +391,7 @@ namespace Reclaim.VoxelWorld
             render.MeshFilter.sharedMesh = newMesh;
             render.MeshCollider.sharedMesh = null;
             render.MeshCollider.sharedMesh = newMesh;
+
             if (oldMesh != null)
                 Destroy(oldMesh);
         }
@@ -199,6 +400,43 @@ namespace Reclaim.VoxelWorld
         {
             if (_chunks.ContainsKey(coordinate))
                 _dirtyChunks.Add(coordinate);
+        }
+
+        private void QueueModifiedChunksForSave()
+        {
+            foreach (Vector3Int coordinate in _modifiedChunks)
+            {
+                if (_chunks.TryGetValue(coordinate, out ChunkData chunk))
+                    _pendingSaves[coordinate] = chunk.CopyRawData();
+            }
+        }
+
+        private void ProcessPendingSaves(int budget)
+        {
+            while (budget-- > 0 && _pendingSaves.Count > 0)
+            {
+                Vector3Int coordinate = default;
+                byte[] snapshot = null;
+                foreach (KeyValuePair<Vector3Int, byte[]> pair in _pendingSaves)
+                {
+                    coordinate = pair.Key;
+                    snapshot = pair.Value;
+                    break;
+                }
+
+                try
+                {
+                    _saveStore.SaveChunk(coordinate, snapshot);
+                    _pendingSaves.Remove(coordinate);
+                }
+                catch (Exception exception)
+                {
+                    Debug.LogError(
+                        $"Project Reclaim: failed to save chunk {coordinate}: {exception.Message}",
+                        this);
+                    break;
+                }
+            }
         }
 
         private void BuildMaterials()
@@ -214,40 +452,74 @@ namespace Reclaim.VoxelWorld
                 return;
             }
 
+            _textures = ProceduralVoxelTextures.CreateDefaultSet(worldSeed, 128);
             _materials = new[]
             {
-                CreateMaterial(shader, "Natural Stone", new Color(0.34f, 0.36f, 0.38f)),
-                CreateMaterial(shader, "Deep Rock", new Color(0.13f, 0.15f, 0.19f)),
-                CreateMaterial(shader, "Alien / Ore", new Color(0.29f, 0.22f, 0.31f)),
-                CreateMaterial(shader, "Factory", new Color(0.48f, 0.51f, 0.54f))
+                CreateMaterial(shader, "Natural Stone", _textures[0]),
+                CreateMaterial(shader, "Deep Rock", _textures[1]),
+                CreateMaterial(shader, "Alien Chitin", _textures[2]),
+                CreateMaterial(shader, "Industrial Metal", _textures[3])
             };
         }
 
-        private static Material CreateMaterial(Shader shader, string materialName, Color color)
+        private static Material CreateMaterial(Shader shader, string materialName, Texture2D texture)
         {
-            var material = new Material(shader) { name = materialName, color = color };
+            var material = new Material(shader)
+            {
+                name = materialName,
+                color = Color.white,
+                mainTexture = texture
+            };
+
+            if (material.HasProperty("_BaseMap"))
+                material.SetTexture("_BaseMap", texture);
             if (material.HasProperty("_BaseColor"))
-                material.SetColor("_BaseColor", color);
+                material.SetColor("_BaseColor", Color.white);
             if (material.HasProperty("_Smoothness"))
-                material.SetFloat("_Smoothness", 0.18f);
+                material.SetFloat("_Smoothness", materialName == "Industrial Metal" ? 0.42f : 0.16f);
+
             return material;
+        }
+
+        private void OnApplicationPause(bool pauseStatus)
+        {
+            if (pauseStatus)
+                SaveNow();
+        }
+
+        private void OnApplicationQuit()
+        {
+            SaveNow();
         }
 
         private void OnDestroy()
         {
+            SaveNow();
+
             foreach (ChunkRenderData render in _renderData.Values)
             {
                 if (render.MeshFilter != null && render.MeshFilter.sharedMesh != null)
                     Destroy(render.MeshFilter.sharedMesh);
+                if (render.Root != null)
+                    Destroy(render.Root);
             }
 
-            if (_materials == null)
-                return;
-
-            foreach (Material material in _materials)
+            if (_materials != null)
             {
-                if (material != null)
-                    Destroy(material);
+                foreach (Material material in _materials)
+                {
+                    if (material != null)
+                        Destroy(material);
+                }
+            }
+
+            if (_textures != null)
+            {
+                foreach (Texture2D texture in _textures)
+                {
+                    if (texture != null)
+                        Destroy(texture);
+                }
             }
         }
     }

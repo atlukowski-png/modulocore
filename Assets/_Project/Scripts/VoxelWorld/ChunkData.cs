@@ -38,6 +38,14 @@ namespace Reclaim.VoxelWorld
 
         public byte[] CopyRawData() => (byte[])_voxels.Clone();
 
+        public void LoadRawData(byte[] data)
+        {
+            if (data == null || data.Length != VoxelConstants.ChunkVolume)
+                throw new ArgumentException("A chunk snapshot must contain exactly 4096 bytes.", nameof(data));
+
+            Buffer.BlockCopy(data, 0, _voxels, 0, _voxels.Length);
+        }
+
         private static void ValidateLocalCoordinate(int x, int y, int z)
         {
             if ((uint)x >= VoxelConstants.ChunkSize ||
