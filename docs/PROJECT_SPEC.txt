@@ -1,0 +1,360 @@
+Read and strictly follow all rules, workflows, and architectural constraints in `AGENTS.md`, plus the design docs in `docs/GDD.md`, `docs/ARCHITECTURE.md`, and `docs/ROADMAP.md`.
+
+YourUnityProject/
+├── .gitignore
+├── AGENTS.md
+├── CLAUDE.md
+├── docs/
+│   ├── GDD.md
+│   ├── ARCHITECTURE.md
+│   └── ROADMAP.md
+└── Assets/
+    └── _Project/
+        └── Scripts/
+            ├── FactorySim/
+            │   ├── Reclaim.FactorySim.asmdef
+            │   └── FactoryContracts.cs
+            ├── VoxelWorld/
+            │   ├── Reclaim.VoxelWorld.asmdef
+            │   └── VoxelContracts.cs
+            └── Game/
+                └── Reclaim.Game.asmdef
+
+# Unity generated folders
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Bb]uild/
+/[Bb]uilds/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+
+# Memory captures & crash logs
+/[Mm]emoryCaptures/
+/[Rr]ecordings/
+sysinfo.txt
+crashlytics-build.properties
+
+# Asset Store & auto-generated IDE files
+*.csproj
+*.unityproj
+*.sln
+*.suo
+*.tmp
+*.user
+*.userprefs
+*.pidb
+*.booproj
+*.svd
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+*.pidb.meta
+*.pdb.meta
+*.mdb.meta
+
+# Visual Studio / Rider / VS Code / OS clutter
+.vs/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Builds & packages
+*.apk
+*.aab
+*.unitypackage
+*.app
+
+# Project Reclaim — AI Coding Agent Rules
+
+## Project Overview
+A 3D first-person factory automation and PvE extraction/world-clearing shooter built in **Unity 6.7 LTS (URP 3D)**.
+Before designing or modifying any major system, read:
+- `docs/GDD.md` (game design, enemy archetypes, reclamation loop)
+- `docs/ARCHITECTURE.md` (voxel rules, 2.5D factory layers, AI rules)
+- `docs/ROADMAP.md` (current milestone and acceptance criteria)
+
+## Mandatory Workflow: Read -> Plan -> Implement -> Verify
+1. **Read** the relevant docs and existing scripts before editing.
+2. **Plan** first: list the exact files you will create or modify and wait for user approval on multi-file changes.
+3. **Implement** one small, testable vertical slice at a time.
+4. **Verify** via Unity MCP / Console logs that the project compiles with zero errors or warnings before finishing.
+
+## Non-Negotiable Architecture Rules
+1. **NEVER spawn a GameObject per voxel.**
+   - Worlds are divided into `16x16x16` chunks stored in flat 1D `byte[]` arrays (`VoxelType`).
+   - Each chunk generates a single procedural `Mesh` and `MeshCollider` via a chunk mesher.
+2. **Terrain-Forming Auto-Tiling Is Visual-Only.**
+   - Logical voxel coordinates remain a crisp integer grid.
+   - During mesh generation, natural terrain voxels (`NaturalStone`, `DeepRock`) inspect 6-way neighbors to render sloped/beveled transitions when exposed to air.
+   - Placed industrial blocks (`FactoryFloor`, `FactoryWall`) always render flush cubes and force adjacent natural stone faces back to flat edges.
+3. **Strict 2.5D Factory Simulation Isolation.**
+   - All factory logic lives in `Assets/_Project/Scripts/FactorySim/` (`Reclaim.FactorySim.asmdef`).
+   - **ZERO `UnityEngine` references are allowed in `FactorySim`.** The assembly enforces `"noEngineReferences": true`.
+   - Factory machines exist strictly on flat 2D grids locked to fixed Y-height slices (`LayerHeight = 4` voxels per floor).
+   - Cross-layer transport happens exclusively via `LayerElevator` / `OreChute` nodes linking `(x, y, layerA)` to `(x, y, layerB)`.
+   - Never use Unity physics (`Rigidbody`) to move items on conveyor belts.
+4. **Standard C# First.**
+   - Write clean, readable C# for all systems first. Do NOT introduce ECS/Entities (`Unity.Entities`) unless explicitly requested.
+   - Only move chunk mesh generation into `Unity.Jobs` / `Burst` if profiling shows frame-time spikes during digging.
+5. **Unity 6 Conventions.**
+   - Use Unity's **New Input System** (`UnityEngine.InputSystem`), never legacy `UnityEngine.Input`.
+   - Use **URP** materials (`Universal Render Pipeline/Lit`).
+   - Keep `MonoBehaviour` classes thin: they read state from pure C# managers and push visuals/audio/colliders to Unity.
+   - Never hardcode magic numbers for chunk size or layer spacing; reference `VoxelConstants` and `FactoryConstants`.
+
+## Folder Rules
+- All custom code goes under `Assets/_Project/Scripts/` in its proper assembly folder (`FactorySim`, `VoxelWorld`, `Game`).
+- All scenes, prefabs, materials, and ScriptableObjects go under `Assets/_Project/` (`Scenes/`, `Prefabs/`, `Materials/`, `Data/`).
+- Never modify Unity's `Packages/` manifest unless required and confirmed by the user.
+
+# Game Design Document: Project Reclaim
+
+## 1. High Concept
+Restore a lost human space-mining export planet overrun by an ancient, bio-gothic alien faction. Combines **Factorio's** escalating strategic expansion, **Satisfactory's** 3D industrial scale, **Deep Rock Galactic's** cave-breaching combat, and **Destiny 2 Hive-style** tactical enemies.
+
+## 2. Core Gameplay Loop ("Reclamation")
+1. **Stage (Surface Foothold):** Craft ammo, turrets, repair kits, and mobility upgrades using resources from stabilized sites.
+2. **Breach & Clear:** Push across the surface or descend into overrun multi-layer extraction ruins. Fight tactical alien defenders in destructible voxel terrain.
+3. **Purge & Repair:** Blast away `AlienChitin` voxels clogging pre-built machinery, destroy alien ritual anchors, weld broken drills/elevators, and link the site to the power grid.
+4. **Survive Startup Wave:** Powering up a reclaimed site triggers a loud industrial startup wave.
+5. **Automate & Defend:** Stabilized infinite deep nodes pump processed resources up elevator shafts to the surface export grid while escalating enemy counter-attacks test your defenses.
+
+## 3. World & Factory Design
+- **Infinite Deep Nodes:** Unlimited ore deposits sit deep underground (`Layer -2` and lower).
+- **Pre-Built Ruined Sites vs. Scratch-Built:**
+  - *Reclaimed Ruins* hold large chunks of pre-built extraction/refining infrastructure for a fast jump in output, but sit in fixed, hazardous choke points.
+  - *Scratch-Built Outposts* are expensive and time-consuming from raw ore to finished goods, but let players pick ideal defensive terrain.
+- **2.5D Stacked Factory Layers:** All factory logistics run on flat 2D grids stacked vertically at fixed height intervals (`4` voxels apart). Vertical `LayerElevators` connect underground cave floors to surface export lines.
+
+## 4. Enemy Faction (Hive-Inspired Archetypes)
+- **Swarmers (Thrall):** Fast melee rushers; can climb vertical voxel walls to prevent trench cheese.
+- **Breachers (Cursed Thrall):** Volatile rushers that detonate to carve craters through voxel bunkers and expose power conduits.
+- **Infantry (Acolytes):** Ranged tactical units that take cover behind rocks and machines on both the surface and cavern floors.
+- **Line-Breakers (Knights):** Heavily armored heavies with temporary shields; smash machinery and carve through blocking terrain if pathing is obstructed.
+- **Vertical Disruptors (Wizards / Shriekers):** Hovering units and bio-turrets that fly down elevator shafts and punish players who only fortify ground level.
+
+## 5. Evolution & Tech Breakpoints
+- **Evolution Driver:** Driven primarily by **active total power draw / industrial output** (not a raw idle timer), so scaling production forces military readiness.
+- **Tech Counters:**
+  - Swarmers/Infantry -> Automated point-defense turrets, flamethrowers.
+  - Breachers/Line-Breakers -> Armor-piercing weapons, reinforced factory walls, seismic traps.
+  - Vertical Disruptors -> Flak turrets, grapple/jetpack mobility gear.
+
+# Technical Architecture
+
+## 1. Voxel World (`Reclaim.VoxelWorld`)
+- **Chunk Dimensions:** `16 x 16 x 16` voxels (`4096` bytes per chunk).
+- **Coordinate System:** 1 voxel = `1.0` Unity meter.
+- **Indexing:** `index = x + (z * 16) + (y * 256)`.
+- **Auto-Tiling / Terrain-Forming Rules:**
+  - Logical grid stays strictly blocky for fast raycasts, digging, and factory snapping.
+  - Only voxels flagged as `IsTerrainForming` (`NaturalStone`, `DeepRock`) apply visual smoothing during mesh build.
+  - *Smoothing Rule v1:* If a `NaturalStone` voxel has `Air` above (`+Y`) and `Air` on exactly one horizontal side (`+X`, `-X`, `+Z`, or `-Z`), and is NOT horizontally adjacent to a `FactoryFloor` or `FactoryWall`, generate a 45-degree sloped prism mesh instead of a cube.
+  - *Flush Snap Rule:* Any `NaturalStone` touching a `FactoryFloor` or `FactoryWall` reverts to a crisp cube so industrial foundations sit flush with zero gaps.
+- **Dirty Flagging:** Modifying a voxel marks only its chunk (and any boundary neighbor chunk if `x/y/z` is `0` or `15`) dirty for end-of-frame mesh rebuild.
+
+## 2. 2.5D Layered Factory Sim (`Reclaim.FactorySim`)
+- **Tick Rate:** Fixed `10` ticks per second (`0.1s` accumulator driven by a thin Unity runner).
+- **Layer Mapping:** `WorldY = LayerIndex * 4`.
+  - `Layer 0` (`Y = 0`): Surface foothold.
+  - `Layer -1` (`Y = -4`): Upper cavern refining floor.
+  - `Layer -2` (`Y = -8`): Deep extraction core.
+- **Simulation Graph:**
+  - Each active layer stores a `Dictionary<GridPos2D, FactoryNode>` for O(1) lookup.
+  - `InfiniteDrill` outputs `ItemType` at its configured rate when powered.
+  - `ConveyorBelt` holds a small discrete slot buffer and pushes items to the forward `GridPos2D`.
+  - `LayerElevator` transfers items between `(x, y, sourceLayer)` and `(x, y, targetLayer)`.
+  - `PowerGrid` sums active `PowerGenerator` capacity vs. machine demand and exposes `TotalPowerDraw` to the Enemy Evolution Director.
+- **Rendering Bridge (`Reclaim.Game`):**
+  - Unity queries visible `FactoryNode` positions and renders static machine prefabs and belt item meshes (eventually via `Graphics.RenderMeshInstanced`).
+
+## 3. Bipedal AI & Anti-Cheese Rules (`Reclaim.Game`)
+- **Dynamic Terrain Awareness:** Never rely solely on a pre-baked static NavMesh for destructible caves.
+- **Vertical Movement:** Swarmers can climb 1–2 voxel ledges; Wizards use direct 3D hover steering.
+- **Destruction Fallback:** If a Line-Breaker's path to its target machine or player is blocked by player-built walls or carved pits, it executes a heavy slam that destroys blocking voxels within a radius of `2`.
+
+# Vertical Slice Roadmap
+
+## Phase 1: Playable Blocky Voxel Sandbox
+- [ ] Implement `ChunkData` (`16x16x16` flat byte array) and `VoxelWorldManager` (`4x4` horizontal chunks, `3` chunks deep).
+- [ ] Generate rolling surface hills (`Layer 0`) and one hollow underground cavern (`Layer -2`) with Perlin noise.
+- [ ] Build naive face-culled `ChunkMesher` producing `Mesh` + `MeshCollider`.
+- [ ] Add FPS player controller (walk, sprint, jump, mouse look) with left-click dig and right-click place (`FactoryFloor`).
+- **Done When:** You can walk on the surface, dig down into the cave, place crisp floor tiles, and run at 60+ FPS with zero console errors.
+
+## Phase 2: Terrain-Forming Auto-Tiling
+- [ ] Upgrade `ChunkMesher` with 45-degree slope generation for exposed `NaturalStone` voxels.
+- [ ] Enforce the Flush Snap Rule so stone adjacent to `FactoryFloor` snaps back to crisp 90-degree edges.
+- [ ] Add basic vertex coloring or triplanar/URP material differentiating `NaturalStone`, `DeepRock`, `AlienChitin`, and `FactoryFloor`.
+- **Done When:** Natural hills and caves look smoothly beveled while player-built factory floors stay razor-sharp.
+
+## Phase 3: FPS Combat & First Hive Enemies
+- [ ] Add hitscan rifle (shoot, reload, muzzle flash, crosshair) and flashlight toggle.
+- [ ] Implement damageable health system (`IDamageable`) for player, enemies, and `AlienChitin` voxels.
+- [ ] Add two enemies: `Swarmer` (melee rusher that climbs 1-block steps) and `Infantry` (ranged shooter).
+- **Done When:** You can clear a squad of enemies in the dark cave using your flashlight and rifle.
+
+## Phase 4: 2.5D Stacked Factory Grid
+- [ ] Implement pure C# `FactorySimulation` ticking at 10 Hz (`InfiniteDrill`, `ConveyorBelt`, `PowerGenerator`, `LayerElevator`, `ExportTerminal`).
+- [ ] Add build-mode ghost preview snapped strictly to `Y = Layer * 4`.
+- [ ] Render moving ore meshes along belts and up an elevator from `Layer -2` to `Layer 0`.
+- **Done When:** Ore mined in the underground cave rides belts, ascends an elevator shaft, and scores in the surface Export Terminal.
+
+## Phase 5: First Full Reclamation Site
+- [ ] Spawn a pre-built ruined underground drill site coated in breakable `AlienChitin` voxels and a damaged `InfiniteDrill`.
+- [ ] Add repair tool interaction to weld the drill and link power from the surface.
+- [ ] Trigger a 3-wave Hive defense encounter when the drill powers on, plus a buildable auto-turret.
+- **Done When:** The full 10-minute loop (breach -> clear chitin -> repair -> survive startup wave -> automated export) plays start to finish.
+
+
+{
+  "name": "Reclaim.FactorySim",
+  "rootNamespace": "Reclaim.FactorySim",
+  "references": [],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": true
+}
+
+{
+  "name": "Reclaim.VoxelWorld",
+  "rootNamespace": "Reclaim.VoxelWorld",
+  "references": [],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}
+
+{
+  "name": "Reclaim.Game",
+  "rootNamespace": "Reclaim.Game",
+  "references": [
+    "Reclaim.FactorySim",
+    "Reclaim.VoxelWorld",
+    "Unity.InputSystem"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}
+
+namespace Reclaim.VoxelWorld
+{
+    public enum VoxelType : byte
+    {
+        Air = 0,
+        NaturalStone = 1,
+        DeepRock = 2,
+        AlienChitin = 3,
+        FactoryFloor = 4,
+        FactoryWall = 5,
+        OreVein = 6
+    }
+
+    public static class VoxelConstants
+    {
+        public const int ChunkSize = 16;
+        public const int ChunkVolume = ChunkSize * ChunkSize * ChunkSize;
+        public const int LayerHeight = 4;
+
+        public static bool IsSolid(VoxelType type) => type != VoxelType.Air;
+
+        public static bool IsTerrainForming(VoxelType type) =>
+            type == VoxelType.NaturalStone || type == VoxelType.DeepRock;
+
+        public static bool IsIndustrial(VoxelType type) =>
+            type == VoxelType.FactoryFloor || type == VoxelType.FactoryWall;
+
+        public static int GetIndex(int x, int y, int z) =>
+            x + (z * ChunkSize) + (y * ChunkSize * ChunkSize);
+    }
+}
+
+using System;
+
+namespace Reclaim.FactorySim
+{
+    public static class FactoryConstants
+    {
+        public const float TickIntervalSeconds = 0.1f; // 10 Hz factory simulation
+        public const int VoxelsPerLayer = 4;
+    }
+
+    public enum CardinalDir : byte
+    {
+        North = 0, // +Z
+        East = 1,  // +X
+        South = 2, // -Z
+        West = 3   // -X
+    }
+
+    public enum ItemType : byte
+    {
+        None = 0,
+        RawOre = 1,
+        RefinedAlloy = 2,
+        PowerCell = 3,
+        AmmoPack = 4
+    }
+
+    public enum BuildingType : byte
+    {
+        InfiniteDrill = 0,
+        ConveyorBelt = 1,
+        PowerGenerator = 2,
+        LayerElevator = 3,
+        ExportTerminal = 4,
+        DefenseTurret = 5
+    }
+
+    public readonly struct GridPos2D : IEquatable<GridPos2D>
+    {
+        public readonly int X;
+        public readonly int Z;
+        public readonly int Layer;
+
+        public GridPos2D(int x, int z, int layer)
+        {
+            X = x;
+            Z = z;
+            Layer = layer;
+        }
+
+        public GridPos2D Step(CardinalDir dir) => dir switch
+        {
+            CardinalDir.North => new GridPos2D(X, Z + 1, Layer),
+            CardinalDir.East => new GridPos2D(X + 1, Z, Layer),
+            CardinalDir.South => new GridPos2D(X, Z - 1, Layer),
+            CardinalDir.West => new GridPos2D(X - 1, Z, Layer),
+            _ => this
+        };
+
+        public GridPos2D ToLayer(int targetLayer) => new GridPos2D(X, Z, targetLayer);
+
+        public bool Equals(GridPos2D other) => X == other.X && Z == other.Z && Layer == other.Layer;
+        public override bool Equals(object obj) => obj is GridPos2D other && Equals(other);
+        public override int GetHashCode() => HashCode.Combine(X, Z, Layer);
+        public override string ToString() => $"({X}, {Z}, L{Layer})";
+    }
+}

@@ -1,0 +1,35 @@
+PROJECT RECLAIM — FAST AI CONTEXT
+
+READ ORDER
+1. Read this file.
+2. Read AGENTS.md.
+3. Read only relevant sections of docs/GDD.md, docs/ARCHITECTURE.md, and docs/ROADMAP.md.
+4. Inspect only the scripts/assets needed for the task. Search for symbol references before opening broad folders.
+
+DO NOT SPEND CONTEXT ON GENERATED OR INCIDENTAL FILES
+Treat these as generated/local output; do not inspect them unless the task is specifically about build/import/cache/editor state:
+- Library/, Temp/, Obj/, Logs/, UserSettings/
+- Builds/, Build/, MemoryCaptures/, Recordings/
+- .vs/, .idea/, .vscode/
+
+Normally ignore generated IDE files: *.sln, *.slnx, *.csproj, *.unityproj, *.suo, *.tmp, *.user, *.userprefs, *.pdb, *.mdb, *.opendb, *.VC.db.
+
+UNITY FILE READING RULES
+- Do not recursively read all of Assets/. Locate the owning scene, prefab, script, or ScriptableObject first.
+- Do not read Packages/manifest.json or packages-lock.json unless investigating a missing/incorrect dependency or package version.
+- Do not inspect every .meta file. Read one only when GUID/reference/import behavior is relevant.
+- Do not read binary textures, meshes, audio, or generated Library content as text.
+- Prefer targeted search and short line ranges over dumping large files.
+- Never treat a package cache as proof that a package is declared by the project.
+
+IMPLEMENTATION RULES
+- Keep the 16x16x16 chunk and flat byte-array architecture.
+- Never create a GameObject per voxel.
+- Keep FactorySim independent of UnityEngine.
+- Use Unity's New Input System, not legacy UnityEngine.Input.
+- Do not add packages or change ProjectSettings/Packages without a clear need and explicit approval.
+- Avoid broad refactors; follow the narrowest vertical slice that solves the request.
+- Check existing symbols and call sites before creating new types.
+- Do not claim a Unity compile, Play Mode test, or performance result unless it was actually run and observed.
+
+For design intent, see docs/GDD.md. For technical contracts, see docs/ARCHITECTURE.md. For current scope, see docs/ROADMAP.md.
