@@ -15,6 +15,20 @@
 - [ ] Verify chunk seams at all six boundaries while moving quickly across chunk edges.
 - [ ] Profile chunk streaming and play at 60+ FPS on target hardware.
 
+
+## Phase 1.5 — Inventory, construction, and starter equipment
+
+- [x] 27-slot storage and 9-slot hotbar with stack limits and selected-slot input.
+- [x] Cursor-stack pickup/place/swap, right-click split/place-one, shift-click quick move, drop, and pickup.
+- [x] 2 x 2 crafting grid with starter shaped recipes and output collection.
+- [x] Basic construction materials and runtime procedural tile textures.
+- [x] Placeable dynamite block with five-second fuse, voxel blast, particle flash, and chain reaction.
+- [x] First-person 9mm pistol view model, hitscan firing, ammunition consumption, and damage interface.
+- [x] JSON inventory persistence with 20-second autosave and pause/quit/F5 flush.
+- [ ] Verify inventory controls, stack movement, crafting recipes, and persistence in Unity 6.7.
+- [ ] Verify dynamite timers, chunk streaming, chain reactions, and blast boundaries in Play Mode.
+- [ ] Verify pistol firing, ammo consumption, hit effects, and damage interface against a test target.
+
 ## Phase 2 — Terrain-forming auto-tiling
 - [ ] Add visual-only 45-degree slopes to exposed NaturalStone and DeepRock.
 - [ ] Enforce flush snap beside FactoryFloor and FactoryWall.

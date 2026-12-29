@@ -22,8 +22,12 @@ Project Reclaim is a Unity 6.7 first-person factory-automation, voxel-world, and
 | Jump | Space |
 | Sprint | Left Shift |
 | Dig voxel | Left mouse button |
-| Place FactoryFloor | Right mouse button |
-| Save modified chunks now | F5 |
+| Place selected block | Right mouse button |
+| Mine block / fire pistol | Left mouse button |
+| Open / close inventory | E |
+| Select hotbar slot | 1-9 or mouse wheel |
+| Drop selected item | Q (Shift + Q drops the stack) |
+| Save world and inventory now | F5 |
 | Unlock cursor | Escape |
 | Re-lock cursor | Left click while unlocked |
 
@@ -37,6 +41,17 @@ Project Reclaim is a Unity 6.7 first-person factory-automation, voxel-world, and
 
 ## Procedural materials
 Four tileable 128 x 128 textures are generated at runtime from the world seed. Chunk face UVs span one texture tile per voxel face. No external image assets or new packages are required.
+
+
+## Inventory, crafting, and combat prototype
+- Minecraft-style 36-slot inventory: 27 storage slots plus a 9-slot hotbar, stack limits, left-click pickup/place/swap, right-click half-stack and single-item placement, shift-click quick move, item drops, and world pickups.
+- Press E to open the inventory. The screen includes a 2 x 2 crafting grid and output slot. The cursor stack is returned to inventory on close, or dropped if the inventory is full.
+- Starter recipes: one wood block -> four planks; two planks in a line -> four sticks; four stone blocks -> four bricks; two gunpowder over two sand -> two dynamite blocks; two metal ingots plus gunpowder -> twelve 9mm rounds.
+- The starter kit includes common block types, dynamite, a 9mm pistol, and ammunition so the systems can be tested immediately.
+- Place Dynamite with right click. Its five-second fuse destroys nearby voxels in a spherical radius and can trigger nearby dynamite. Explosions create a short particle and light effect.
+- Select the 9mm pistol in the hotbar and left-click to fire a hitscan round. Each shot consumes one 9mm round from inventory; hitscan targets can implement IReclaimDamageable. This is a prototype view model and damage bridge, not a complete enemy/combat system.
+- Inventory state is saved to player_inventory.json in the current world's save directory, autosaved every 20 seconds, and flushed on pause, quit, disable, and F5.
+- Basic building blocks include stone, deep rock, dirt, grass, sand, gravel, wood, planks, brick, factory floor/wall, alien chitin, ore vein, and dynamite. Their tile textures are procedurally generated at runtime.
 
 ## Project navigation
 - AI_CONTEXT.txt — short context-loading instructions for coding agents; read first.

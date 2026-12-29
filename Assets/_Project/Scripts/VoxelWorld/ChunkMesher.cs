@@ -7,7 +7,8 @@ namespace Reclaim.VoxelWorld
 {
     /// <summary>
     /// Builds a face-culled mesh. Material slots:
-    /// 0 NaturalStone, 1 DeepRock, 2 AlienChitin/OreVein, 3 industrial.
+    /// 0 stone, 1 deep rock, 2 chitin/ore, 3 industrial, 4 dirt, 5 grass,
+    /// 6 sand/gravel, 7 wood/planks, 8 brick, 9 dynamite.
     /// Every voxel face receives a full 0-1 UV tile for procedural materials.
     /// </summary>
     public static class ChunkMesher
@@ -19,7 +20,6 @@ namespace Reclaim.VoxelWorld
             new Vector3Int(0, 0, 1), new Vector3Int(0, 0, -1)
         };
 
-        // For each face, (0,1,2) and (0,2,3) wind toward the outward normal.
         private static readonly Vector3[][] FaceCorners =
         {
             new[] { new Vector3(1,0,0), new Vector3(1,1,0), new Vector3(1,1,1), new Vector3(1,0,1) },
@@ -45,7 +45,7 @@ namespace Reclaim.VoxelWorld
 
             var vertices = new List<Vector3>(4096);
             var uvs = new List<Vector2>(4096);
-            var trianglesByMaterial = new List<int>[4];
+            var trianglesByMaterial = new List<int>[10];
             for (int i = 0; i < trianglesByMaterial.Length; i++)
                 trianglesByMaterial[i] = new List<int>(4096);
 
@@ -71,7 +71,8 @@ namespace Reclaim.VoxelWorld
 
             var mesh = new Mesh
             {
-                name = $"ChunkMesh_{chunk.Coordinate.x}_{chunk.Coordinate.y}_{chunk.Coordinate.z}",
+                name = "ChunkMesh_" + chunk.Coordinate.x + "_" +
+                       chunk.Coordinate.y + "_" + chunk.Coordinate.z,
                 indexFormat = IndexFormat.UInt32,
                 subMeshCount = trianglesByMaterial.Length
             };
@@ -119,6 +120,14 @@ namespace Reclaim.VoxelWorld
                 case VoxelType.OreVein: return 2;
                 case VoxelType.FactoryFloor:
                 case VoxelType.FactoryWall: return 3;
+                case VoxelType.Dirt: return 4;
+                case VoxelType.Grass: return 5;
+                case VoxelType.Sand:
+                case VoxelType.Gravel: return 6;
+                case VoxelType.Wood:
+                case VoxelType.Planks: return 7;
+                case VoxelType.Brick: return 8;
+                case VoxelType.Dynamite: return 9;
                 default: return 0;
             }
         }

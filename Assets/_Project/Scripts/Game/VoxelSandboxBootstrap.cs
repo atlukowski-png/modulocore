@@ -46,6 +46,8 @@ namespace Reclaim.Game
 
             var worldRoot = new GameObject("Voxel World");
             VoxelWorldManager world = worldRoot.AddComponent<VoxelWorldManager>();
+            DynamiteSystem dynamite = worldRoot.AddComponent<DynamiteSystem>();
+            dynamite.Initialize(world);
 
             while (world != null && !world.IsReady)
                 yield return null;
@@ -95,9 +97,18 @@ namespace Reclaim.Game
             playerCamera.farClipPlane = 500f;
             cameraObject.AddComponent<AudioListener>();
 
+            PlayerInventory inventory = playerRoot.AddComponent<PlayerInventory>();
+            inventory.Initialize(world);
+
+            InventoryUI inventoryUI = playerRoot.AddComponent<InventoryUI>();
+            inventoryUI.Initialize(inventory);
+
+            GlockWeapon weapon = playerRoot.AddComponent<GlockWeapon>();
+            weapon.Initialize(playerCamera, inventory);
+
             FirstPersonPlayerController controller =
                 playerRoot.AddComponent<FirstPersonPlayerController>();
-            controller.Initialize(world, playerCamera);
+            controller.Initialize(world, playerCamera, inventory, inventoryUI, weapon);
             world.SetStreamingTarget(playerRoot.transform);
 
             Cursor.lockState = CursorLockMode.Locked;

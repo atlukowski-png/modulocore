@@ -55,6 +55,9 @@ namespace Reclaim.VoxelWorld
         private bool _initialized;
 
         public bool IsReady { get; private set; }
+        public int WorldSeed => worldSeed;
+        public event Action<ChunkData> ChunkLoaded;
+        public event Action<Vector3Int, VoxelType, VoxelType> VoxelChanged;
         public int LoadedChunkCount => _chunks.Count;
         public int PendingSaveCount => _pendingSaves.Count;
         public string SaveDirectory => _saveStore != null ? _saveStore.WorldDirectory : string.Empty;
@@ -152,6 +155,9 @@ namespace Reclaim.VoxelWorld
             return new Vector3(initialSpawnX + 0.5f, surface + 1.08f, initialSpawnZ + 0.5f);
         }
 
+        public bool IsChunkLoadedAt(Vector3Int worldPosition) =>
+            _chunks.ContainsKey(WorldToChunkCoordinate(worldPosition));
+
         public VoxelType GetVoxel(Vector3Int worldPosition)
         {
             Vector3Int chunkCoordinate = WorldToChunkCoordinate(worldPosition);
@@ -169,6 +175,7 @@ namespace Reclaim.VoxelWorld
                 return false;
 
             Vector3Int local = WorldToLocalCoordinate(worldPosition, chunkCoordinate);
+            VoxelType previousType = chunk.Get(local.x, local.y, local.z);
             if (!chunk.Set(local.x, local.y, local.z, type))
                 return false;
 
@@ -180,6 +187,7 @@ namespace Reclaim.VoxelWorld
             if (local.y == VoxelConstants.ChunkSize - 1) MarkChunkDirty(chunkCoordinate + Vector3Int.up);
             if (local.z == 0) MarkChunkDirty(chunkCoordinate + new Vector3Int(0, 0, -1));
             if (local.z == VoxelConstants.ChunkSize - 1) MarkChunkDirty(chunkCoordinate + new Vector3Int(0, 0, 1));
+            VoxelChanged?.Invoke(worldPosition, previousType, type);
             return true;
         }
 
@@ -292,6 +300,7 @@ namespace Reclaim.VoxelWorld
             ChunkRenderData render = CreateChunkRenderData(coordinate);
             _renderData.Add(coordinate, render);
             RebuildChunk(coordinate);
+            ChunkLoaded?.Invoke(chunk);
 
             MarkChunkDirty(coordinate + Vector3Int.left);
             MarkChunkDirty(coordinate + Vector3Int.right);
@@ -448,7 +457,7 @@ namespace Reclaim.VoxelWorld
             if (shader == null)
             {
                 Debug.LogError("Project Reclaim: no supported shader found for voxel materials.", this);
-                _materials = new Material[4];
+                _materials = new Material[10];
                 return;
             }
 
@@ -458,7 +467,13 @@ namespace Reclaim.VoxelWorld
                 CreateMaterial(shader, "Natural Stone", _textures[0]),
                 CreateMaterial(shader, "Deep Rock", _textures[1]),
                 CreateMaterial(shader, "Alien Chitin", _textures[2]),
-                CreateMaterial(shader, "Industrial Metal", _textures[3])
+                CreateMaterial(shader, "Industrial Metal", _textures[3]),
+                CreateMaterial(shader, "Dirt", _textures[4]),
+                CreateMaterial(shader, "Grass", _textures[5]),
+                CreateMaterial(shader, "Sand and Gravel", _textures[6]),
+                CreateMaterial(shader, "Wood and Planks", _textures[7]),
+                CreateMaterial(shader, "Brick", _textures[8]),
+                CreateMaterial(shader, "Dynamite", _textures[9])
             };
         }
 

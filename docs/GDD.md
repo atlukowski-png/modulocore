@@ -26,5 +26,8 @@ Restore a lost human space-mining export planet overrun by an ancient bio-gothic
 ## Progression pressure
 Enemy evolution should be driven primarily by active power draw and industrial output, rather than an idle timer. Increased production should require stronger military readiness.
 
+## Starter inventory and crafting slice
+The first sandbox inventory uses 27 storage slots, a nine-slot hotbar, stack management, item drops/pickups, and a 2 x 2 player crafting grid. The initial item set includes basic terrain and industrial blocks, wood/planks/bricks, dynamite, gunpowder, metal ingots, 9mm rounds, and a compact 9mm sidearm. Dynamite is a placeable timed voxel explosive with a five-second fuse. The sidearm is a basic hitscan prototype; full enemy combat and weapon progression remain future work.
+
 ## Current prototype focus
 The first playable milestone is smaller than the full game: a first-person player, a chunked voxel world, rolling Perlin terrain, a cavern, and basic dig/place interaction. Combat, enemies, and factory logistics follow later.

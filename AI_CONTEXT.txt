@@ -15,6 +15,12 @@ CODE MAP — OPEN ONLY WHAT MATCHES THE TASK
 - Mesh faces, material slots, and UVs: Assets/_Project/Scripts/VoxelWorld/ChunkMesher.cs
 - Player, input, and manual save key: Assets/_Project/Scripts/Game/FirstPersonPlayerController.cs
 - Runtime scene startup/player creation: Assets/_Project/Scripts/Game/VoxelSandboxBootstrap.cs
+- Player inventory data, item catalog, stacks, and inventory persistence: Assets/_Project/Scripts/Game/PlayerInventory.cs
+- Inventory hotbar, 2x2 crafting UI, and controls: Assets/_Project/Scripts/Game/InventoryUI.cs
+- Shaped 2x2 crafting recipes: Assets/_Project/Scripts/Game/CraftingRecipeBook.cs
+- Dropped item world pickups: Assets/_Project/Scripts/Game/DroppedItemPickup.cs
+- 9mm pistol view model, hitscan, and damage interface: Assets/_Project/Scripts/Game/GlockWeapon.cs
+- Dynamite voxel fuses and area explosions: Assets/_Project/Scripts/Game/DynamiteSystem.cs
 
 DO NOT SPEND CONTEXT ON GENERATED OR INCIDENTAL FILES
 Treat these as generated/local output; do not inspect them unless the task is specifically about build/import/cache/editor state:

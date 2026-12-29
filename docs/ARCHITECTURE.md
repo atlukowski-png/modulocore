@@ -60,5 +60,16 @@ A seeded 2D Perlin height field creates rolling terrain. It fills solid material
 ## Player prototype
 The starter player uses CharacterController and the New Input System. The camera is a child transform; yaw belongs to the player root and pitch belongs to the camera. A camera ray hits the chunk MeshCollider. The hit face normal selects the voxel to dig or the adjacent cell in which to place FactoryFloor. F5 manually saves modified chunks.
 
+## Player inventory, crafting, and equipment
+- Player-facing item data lives in Reclaim.Game, not Reclaim.FactorySim. ItemKind and ItemStack are separate from VoxelType; ItemCatalog maps placeable item stacks to logical voxel IDs.
+- Inventory slots 0-26 are storage; slots 27-35 are the nine hotbar positions. Stacks respect per-item limits, the pistol is non-stackable, and the cursor stack supports left/right click transfer, merging, swapping, and half-stack splitting.
+- The UI uses Unity IMGUI so the prototype needs no additional package or serialized scene asset. It includes hotbar selection, shift-click quick move, dropping/pickups, and a four-cell (2 x 2) crafting grid.
+- CraftingRecipeBook contains shaped 2 x 2 recipes. Craft outputs are moved directly into available inventory slots; shift-click crafts repeatedly while ingredients and output capacity remain.
+- Player inventory and crafting-grid contents are JSON-saved beside the current world's chunk snapshots as player_inventory.json. The save uses a temporary file and replacement; autosave runs every 20 seconds, with pause/quit/disable and F5 flushes.
+- Dynamite is a VoxelType stored in normal chunk snapshots. DynamiteSystem listens for voxel changes and chunk loads, tracks fuses by world voxel coordinate rather than chunk GameObject, and therefore keeps active fuses while chunks stream out. A saved dynamite block starts a new five-second fuse when loaded in a later game session.
+- The dynamite blast removes solid voxels in a spherical radius and arms nearby dynamite for a short chain reaction. It does not yet damage the player or enemies.
+- The 9mm pistol is a generated first-person view model. It fires hitscan rays, consumes one Ammo9mm item per shot, and calls IReclaimDamageable on hit components. Magazine/reload behavior, weapon spread, enemy targets, and player damage are future combat work.
+- VoxelType IDs 0-6 are unchanged; basic construction materials and Dynamite are appended as IDs 7-14. Existing chunk snapshots therefore retain their previous voxel meanings.
+
 ## Performance boundaries
 Do not allocate a GameObject per voxel. Keep one object per loaded chunk and start with straightforward face-culled meshes. Consider Jobs/Burst or instancing only after profiling demonstrates a need. Procedural textures are generated once per world instance and shared by all chunk renderers.

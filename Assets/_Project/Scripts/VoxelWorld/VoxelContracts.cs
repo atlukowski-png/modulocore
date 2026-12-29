@@ -8,7 +8,15 @@ namespace Reclaim.VoxelWorld
         AlienChitin = 3,
         FactoryFloor = 4,
         FactoryWall = 5,
-        OreVein = 6
+        OreVein = 6,
+        Dirt = 7,
+        Grass = 8,
+        Sand = 9,
+        Gravel = 10,
+        Wood = 11,
+        Planks = 12,
+        Brick = 13,
+        Dynamite = 14
     }
 
     public static class VoxelConstants
@@ -18,8 +26,15 @@ namespace Reclaim.VoxelWorld
         public const int LayerHeight = 4;
 
         public static bool IsSolid(VoxelType type) => type != VoxelType.Air;
+
         public static bool IsTerrainForming(VoxelType type) =>
-            type == VoxelType.NaturalStone || type == VoxelType.DeepRock;
+            type == VoxelType.NaturalStone ||
+            type == VoxelType.DeepRock ||
+            type == VoxelType.Dirt ||
+            type == VoxelType.Grass ||
+            type == VoxelType.Sand ||
+            type == VoxelType.Gravel;
+
         public static bool IsIndustrial(VoxelType type) =>
             type == VoxelType.FactoryFloor || type == VoxelType.FactoryWall;
 

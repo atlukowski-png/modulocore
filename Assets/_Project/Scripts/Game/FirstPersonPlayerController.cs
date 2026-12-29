@@ -24,13 +24,24 @@ namespace Reclaim.Game
         private CharacterController _characterController;
         private VoxelWorldManager _world;
         private Camera _viewCamera;
+        private PlayerInventory _inventory;
+        private InventoryUI _inventoryUI;
+        private GlockWeapon _weapon;
         private float _verticalVelocity;
         private float _pitch;
 
-        public void Initialize(VoxelWorldManager world, Camera viewCamera)
+        public void Initialize(
+            VoxelWorldManager world,
+            Camera viewCamera,
+            PlayerInventory inventory,
+            InventoryUI inventoryUI,
+            GlockWeapon weapon)
         {
             _world = world;
             _viewCamera = viewCamera;
+            _inventory = inventory;
+            _inventoryUI = inventoryUI;
+            _weapon = weapon;
             _characterController = GetComponent<CharacterController>();
         }
 
@@ -41,16 +52,28 @@ namespace Reclaim.Game
 
         private void Update()
         {
+            if (_inventoryUI != null && _inventoryUI.IsOpen)
+            {
+                _verticalVelocity = 0f;
+                return;
+            }
+
             Keyboard keyboard = Keyboard.current;
             Mouse mouse = Mouse.current;
 
             if (keyboard != null && keyboard.escapeKey.wasPressedThisFrame)
+            {
                 Cursor.lockState = CursorLockMode.None;
+                Cursor.visible = true;
+            }
 
             if (keyboard != null && keyboard.f5Key.wasPressedThisFrame && _world != null)
             {
                 _world.SaveNow();
-                Debug.Log($"Project Reclaim: saved modified chunks to {_world.SaveDirectory}");
+                if (_inventory != null)
+                    _inventory.SaveNow();
+                Debug.Log("Project Reclaim: world and player inventory saved to " +
+                          _world.SaveDirectory, this);
             }
 
             if (mouse != null && mouse.leftButton.wasPressedThisFrame &&
@@ -61,10 +84,15 @@ namespace Reclaim.Game
                 return;
             }
 
+            bool pistolEquipped = _inventory != null &&
+                                  _inventory.SelectedItem == ItemKind.Glock9mm;
+            if (_weapon != null)
+                _weapon.SetEquipped(pistolEquipped);
+
             if (Cursor.lockState == CursorLockMode.Locked)
             {
                 HandleLook(mouse);
-                HandleVoxelInput(mouse);
+                HandleVoxelInput(mouse, pistolEquipped);
             }
 
             HandleMovement(keyboard);
@@ -107,15 +135,22 @@ namespace Reclaim.Game
             _characterController.Move((horizontal + Vector3.up * _verticalVelocity) * Time.deltaTime);
         }
 
-        private void HandleVoxelInput(Mouse mouse)
+        private void HandleVoxelInput(Mouse mouse, bool pistolEquipped)
         {
             if (mouse == null || _viewCamera == null || _world == null || !_world.IsReady)
                 return;
 
             if (mouse.leftButton.wasPressedThisFrame)
-                TryDig();
+            {
+                if (pistolEquipped)
+                    _weapon.Fire();
+                else
+                    TryDig();
+            }
             else if (mouse.rightButton.wasPressedThisFrame)
-                TryPlaceFloor();
+            {
+                TryPlaceSelectedBlock();
+            }
         }
 
         private void TryDig()
@@ -134,12 +169,24 @@ namespace Reclaim.Game
 
             Vector3 pointInsideBlock = hit.point - hit.normal * 0.025f;
             Vector3Int voxelPosition = Vector3Int.FloorToInt(pointInsideBlock);
-            if (_world.GetVoxel(voxelPosition) != VoxelType.Air)
-                _world.TrySetVoxel(voxelPosition, VoxelType.Air);
+            VoxelType voxel = _world.GetVoxel(voxelPosition);
+            if (voxel == VoxelType.Air || !_world.TrySetVoxel(voxelPosition, VoxelType.Air))
+                return;
+
+            if (_inventory != null && ItemCatalog.TryGetItemForVoxel(voxel, out ItemKind item))
+            {
+                int remaining = _inventory.AddItem(item, 1);
+                if (remaining > 0)
+                    DroppedItemPickup.Spawn(item, remaining, hit.point + hit.normal * 0.2f, hit.normal);
+            }
         }
 
-        private void TryPlaceFloor()
+        private void TryPlaceSelectedBlock()
         {
+            if (_inventory == null || _inventory.SelectedStack.IsEmpty ||
+                !ItemCatalog.TryGetVoxelType(_inventory.SelectedItem, out VoxelType voxel))
+                return;
+
             if (!Physics.Raycast(
                 _viewCamera.transform.position,
                 _viewCamera.transform.forward,
@@ -161,7 +208,11 @@ namespace Reclaim.Game
             if (_characterController != null && _characterController.bounds.Intersects(blockBounds))
                 return;
 
-            _world.TrySetVoxel(targetPosition, VoxelType.FactoryFloor);
+            if (!_world.TrySetVoxel(targetPosition, voxel))
+                return;
+
+            if (!_inventory.TryConsumeSelected(1))
+                _world.TrySetVoxel(targetPosition, VoxelType.Air);
         }
 
         private void OnDisable()
