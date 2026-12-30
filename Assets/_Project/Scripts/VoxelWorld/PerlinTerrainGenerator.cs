@@ -80,6 +80,11 @@ namespace Reclaim.VoxelWorld
 
         public int GetSurfaceHeight(int worldX, int worldZ)
         {
+            int spawnDx = worldX - _spawnX;
+            int spawnDz = worldZ - _spawnZ;
+            if (spawnDx * spawnDx + spawnDz * spawnDz <= 40 * 40)
+                return _baseHeight;
+
             TerrainBiome biome = GetBiome(worldX, worldZ);
             float broad = Mathf.PerlinNoise(
                 (worldX + _seed * 0.173f) * Mathf.Max(0.002f, _noiseScale * 0.35f),
@@ -92,9 +97,12 @@ namespace Reclaim.VoxelWorld
             {
                 case TerrainBiome.Mountains:
                 {
-                    float ridge = 1f - Mathf.Abs(broad * 2f - 1f);
-                    float peaks = Mathf.Pow(Mathf.Clamp01(ridge), 2.1f) * 23f;
-                    float shoulders = detail * 5f;
+                    float mountainField = Mathf.PerlinNoise(
+                        (worldX - _seed * 5.37f) * 0.0032f,
+                        (worldZ + _seed * 9.17f) * 0.0032f);
+                    float ridge = 1f - Mathf.Abs(mountainField * 2f - 1f);
+                    float peaks = Mathf.Pow(Mathf.Clamp01(ridge), 2.1f) * 20f;
+                    float shoulders = detail * 4f;
                     return _baseHeight + 5 + Mathf.RoundToInt(peaks + shoulders);
                 }
                 case TerrainBiome.Ocean:
@@ -102,7 +110,7 @@ namespace Reclaim.VoxelWorld
                 case TerrainBiome.River:
                     return _baseHeight - 4 + Mathf.FloorToInt(detail * 3f);
                 default:
-                    int variation = Mathf.RoundToInt((broad - 0.5f) * 2f);
+                    int variation = Mathf.RoundToInt((broad - 0.5f) * _heightRange);
                     return _baseHeight + variation;
             }
         }
