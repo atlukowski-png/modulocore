@@ -13,7 +13,7 @@ namespace Reclaim.Game
     {
         private const float RefreshInterval = 0.20f;
         private const float PanelWidth = 790f;
-        private const float PanelHeight = 397f;
+        private const float PanelHeight = 418f;
         private const float LineHeight = 21f;
 
         private bool _visible = true;
@@ -24,7 +24,7 @@ namespace Reclaim.Game
         private GUIStyle _headerStyle;
         private GUIStyle _bodyStyle;
         private GUIStyle _footerStyle;
-        private readonly string[] _lines = new string[14];
+        private readonly string[] _lines = new string[15];
 
         private ProfilerRecorder _mainThread;
         private ProfilerRecorder _renderThread;
@@ -105,6 +105,7 @@ namespace Reclaim.Game
             _lines[11] = $"ONE OP peak  Chunk gen {VoxelWorldDiagnostics.PeakChunkGenerationMs:F3} ms | Mesh build {VoxelWorldDiagnostics.PeakMeshBuildMs:F3} ms | Save snapshot {VoxelWorldDiagnostics.AverageSaveSnapshotQueueMs:F3}/{VoxelWorldDiagnostics.PeakSaveSnapshotQueueMs:F3} | Restore {VoxelWorldDiagnostics.AverageSnapshotRestoreMs:F3}/{VoxelWorldDiagnostics.PeakSnapshotRestoreMs:F3}";
             _lines[12] = $"QUEUE PACE  Load every {VoxelWorldDiagnostics.ChunkLoadIntervalMs:F0} ms | Dirty rebuild every {VoxelWorldDiagnostics.DirtyRebuildIntervalMs:F0} ms | Minimum gap {VoxelWorldDiagnostics.MinimumChunkWorkSpacingMs:F0} ms";
             _lines[13] = $"GREEDY MESH Faces {VoxelWorldDiagnostics.LastGreedySourceFaces:N0} -> quads {VoxelWorldDiagnostics.LastGreedyQuads:N0} | Saved ~{VoxelWorldDiagnostics.LastGreedyVerticesSaved:N0} verts / {VoxelWorldDiagnostics.LastGreedyTrianglesSaved:N0} tris | Solid-chunk fast path {(VoxelWorldDiagnostics.LastUsedSolidChunkFastPath ? "YES" : "no")}";
+            _lines[14] = $"DRAW MODE   Terrain texture-array material {(VoxelWorldDiagnostics.SingleMaterialTerrainRendering ? "ACTIVE: 1 material / 1 submesh per chunk" : "OFF: legacy material submeshes")} | Water remains separate";
         }
 
         private static string FormatTime(ProfilerRecorder recorder)

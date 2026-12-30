@@ -66,8 +66,12 @@ namespace Reclaim.VoxelWorld
         private PerlinTerrainGenerator _terrain;
         private ChunkSaveStore _saveStore;
         private Material[] _materials;
+        private Material _terrainTextureArrayMaterial;
+        private Material[] _terrainTextureArrayMaterials;
         private Texture2D[] _textures;
         private Texture2D[] _normalTextures;
+        private Texture2DArray _terrainAlbedoArray;
+        private Texture2DArray _terrainNormalArray;
         private Transform _streamingTarget;
         private Vector3Int _streamCenter;
         private int _activeChunkColliderCount;
@@ -846,7 +850,7 @@ namespace Reclaim.VoxelWorld
 
             // Most generated chunks are dry. Create the water child only when a
             // water voxel is actually present and exposed during a mesh rebuild.
-            render.MeshRenderer.sharedMaterials = _materials;
+            render.MeshRenderer.sharedMaterials = GetChunkRenderMaterials();
             return render;
         }
 
@@ -879,9 +883,12 @@ namespace Reclaim.VoxelWorld
                 _renderData.Add(coordinate, render);
             }
             long meshBuildTimer = VoxelWorldDiagnostics.StartTimer();
+            render.MeshRenderer.sharedMaterials = GetChunkRenderMaterials();
             Mesh newMesh = _factoryLayerViewActive
                 ? ChunkMesher.BuildLayerSlice(chunk, _factoryLayerViewY)
-                : ChunkMesher.Build(chunk, GetVoxel, GetHammerState);
+                : ChunkMesher.Build(
+                    chunk, GetVoxel, GetHammerState,
+                    _terrainTextureArrayMaterial != null);
             Mesh newWaterMesh = _factoryLayerViewActive || !chunk.HasWater
                 ? null : ChunkMesher.BuildWater(chunk, GetVoxel);
             VoxelWorldDiagnostics.RecordMeshBuild(
@@ -1031,34 +1038,136 @@ namespace Reclaim.VoxelWorld
             if (shader == null)
             {
                 Debug.LogError("Project Reclaim: no supported shader found for voxel materials.", this);
-                _materials = new Material[15];
+                _materials = new Material[VoxelMaterialCatalog.Count + 1];
+                VoxelWorldDiagnostics.SetSingleMaterialTerrainRendering(false);
                 return;
             }
 
             _textures = ProceduralVoxelTextures.CreateDefaultSet(worldSeed, 128);
             _normalTextures = ProceduralVoxelTextures.CreateNormalSet(worldSeed, 128);
-            if (_textures == null || _textures.Length != 14 ||
-                _normalTextures == null || _normalTextures.Length != 14)
+            if (_textures == null || _textures.Length != VoxelMaterialCatalog.Count ||
+                _normalTextures == null || _normalTextures.Length != VoxelMaterialCatalog.Count)
                 throw new InvalidOperationException("Procedural texture regeneration did not return all 14 albedo and normal maps.");
-            Debug.Log($"Project Reclaim: regenerated 14 albedo and 14 normal maps for world seed {worldSeed}.", this);
-            _materials = new[]
+
+            Debug.Log($"Project Reclaim: regenerated {VoxelMaterialCatalog.Count} albedo and normal maps for world seed {worldSeed}.", this);
+            _materials = new Material[VoxelMaterialCatalog.Count + 1];
+            for (int i = 0; i < VoxelMaterialCatalog.Count; i++)
             {
-                CreateMaterial(shader, "Natural Stone", _textures[0], _normalTextures[0], 1.35f, 0.04f, 0.25f),
-                CreateMaterial(shader, "Deep Rock", _textures[1], _normalTextures[1], 1.55f, 0.08f, 0.30f),
-                CreateMaterial(shader, "Alien Chitin", _textures[2], _normalTextures[2], 1.45f, 0.18f, 0.42f),
-                CreateMaterial(shader, "Industrial Metal", _textures[3], _normalTextures[3], 1.10f, 0.78f, 0.68f),
-                CreateMaterial(shader, "Dirt", _textures[4], _normalTextures[4], 1.35f, 0.00f, 0.08f),
-                CreateMaterial(shader, "Grass", _textures[5], _normalTextures[5], 1.05f, 0.00f, 0.08f),
-                CreateMaterial(shader, "Sand and Gravel", _textures[6], _normalTextures[6], 0.80f, 0.00f, 0.12f),
-                CreateMaterial(shader, "Wood and Planks", _textures[7], _normalTextures[7], 1.35f, 0.05f, 0.30f),
-                CreateMaterial(shader, "Brick", _textures[8], _normalTextures[8], 1.60f, 0.00f, 0.18f),
-                CreateMaterial(shader, "Dynamite", _textures[9], _normalTextures[9], 0.80f, 0.12f, 0.30f),
-                CreateMaterial(shader, "Iron Ore Node", _textures[10], _normalTextures[10], 1.65f, 0.24f, 0.44f),
-                CreateMaterial(shader, "Miner Housing", _textures[11], _normalTextures[11], 1.05f, 0.58f, 0.50f),
-                CreateMaterial(shader, "Conveyor Belt", _textures[12], _normalTextures[12], 0.90f, 0.34f, 0.34f),
-                CreateMaterial(shader, "Storage Container", _textures[13], _normalTextures[13], 1.05f, 0.62f, 0.50f),
-                CreateWaterMaterial(shader)
+                Vector3 properties = VoxelMaterialCatalog.GetSurfaceProperties(i);
+                _materials[i] = CreateMaterial(
+                    shader, VoxelMaterialCatalog.GetName(i),
+                    _textures[i], _normalTextures[i],
+                    properties.x, properties.y, properties.z);
+            }
+            _materials[VoxelMaterialCatalog.Count] = CreateWaterMaterial(shader);
+
+            TryBuildTerrainTextureArrayMaterial();
+        }
+
+        private Material[] GetChunkRenderMaterials()
+        {
+            return !_factoryLayerViewActive && _terrainTextureArrayMaterials != null
+                ? _terrainTextureArrayMaterials
+                : _materials;
+        }
+
+        private void TryBuildTerrainTextureArrayMaterial()
+        {
+            _terrainTextureArrayMaterial = null;
+            _terrainTextureArrayMaterials = null;
+            VoxelWorldDiagnostics.SetSingleMaterialTerrainRendering(false);
+
+            if (!SystemInfo.supports2DArrayTextures ||
+                (SystemInfo.copyTextureSupport & UnityEngine.Rendering.CopyTextureSupport.Basic) == 0)
+            {
+                Debug.LogWarning(
+                    "Project Reclaim: this graphics device cannot create the terrain texture arrays; using the legacy per-material chunk renderer.",
+                    this);
+                return;
+            }
+
+            Shader shader = Shader.Find("Reclaim/VoxelTextureArrayLit");
+            if (shader == null || !shader.isSupported)
+            {
+                Debug.LogWarning(
+                    "Project Reclaim: Reclaim/VoxelTextureArrayLit is unavailable; using the legacy per-material chunk renderer.",
+                    this);
+                return;
+            }
+
+            try
+            {
+                _terrainAlbedoArray = CreateTextureArray(_textures, "Terrain Albedo Array");
+                _terrainNormalArray = CreateTextureArray(_normalTextures, "Terrain Normal Array");
+
+                _terrainTextureArrayMaterial = new Material(shader)
+                {
+                    name = "Terrain Texture Array Material",
+                    renderQueue = (int)UnityEngine.Rendering.RenderQueue.Geometry
+                };
+                _terrainTextureArrayMaterial.SetTexture("_BaseMapArray", _terrainAlbedoArray);
+                _terrainTextureArrayMaterial.SetTexture("_NormalMapArray", _terrainNormalArray);
+                _terrainTextureArrayMaterial.SetColor("_BaseColor", Color.white);
+
+                _terrainTextureArrayMaterials = new[] { _terrainTextureArrayMaterial };
+                VoxelWorldDiagnostics.SetSingleMaterialTerrainRendering(true);
+                Debug.Log(
+                    "Project Reclaim: terrain texture arrays enabled; ordinary chunks now render with one shared material and one submesh.",
+                    this);
+            }
+            catch (Exception exception)
+            {
+                Debug.LogWarning(
+                    "Project Reclaim: could not build terrain texture arrays; reverting to the legacy per-material chunk renderer. " +
+                    exception.Message,
+                    this);
+
+                if (_terrainTextureArrayMaterial != null)
+                    Destroy(_terrainTextureArrayMaterial);
+                if (_terrainAlbedoArray != null)
+                    Destroy(_terrainAlbedoArray);
+                if (_terrainNormalArray != null)
+                    Destroy(_terrainNormalArray);
+
+                _terrainTextureArrayMaterial = null;
+                _terrainTextureArrayMaterials = null;
+                _terrainAlbedoArray = null;
+                _terrainNormalArray = null;
+                VoxelWorldDiagnostics.SetSingleMaterialTerrainRendering(false);
+            }
+        }
+
+        private static Texture2DArray CreateTextureArray(Texture2D[] source, string textureName)
+        {
+            if (source == null || source.Length != VoxelMaterialCatalog.Count || source[0] == null)
+                throw new ArgumentException("Texture array source must contain all terrain textures.", nameof(source));
+
+            Texture2D first = source[0];
+            var array = new Texture2DArray(
+                first.width, first.height, source.Length,
+                first.format, first.mipmapCount > 1, first.format == TextureFormat.RGBA32 && textureName.Contains("Normal"))
+            {
+                name = textureName,
+                wrapMode = TextureWrapMode.Repeat,
+                filterMode = FilterMode.Trilinear,
+                anisoLevel = 4
             };
+
+            for (int slice = 0; slice < source.Length; slice++)
+            {
+                Texture2D texture = source[slice];
+                if (texture == null ||
+                    texture.width != first.width ||
+                    texture.height != first.height ||
+                    texture.format != first.format ||
+                    texture.mipmapCount != first.mipmapCount)
+                    throw new InvalidOperationException("Terrain texture-array slices must have matching size, format, and mip count.");
+
+                for (int mip = 0; mip < first.mipmapCount; mip++)
+                    Graphics.CopyTexture(texture, 0, mip, array, slice, mip);
+            }
+
+            return array;
         }
 
         private static Material CreateWaterMaterial(Shader shader)
@@ -1159,6 +1268,13 @@ namespace Reclaim.VoxelWorld
                 if (render.Root != null)
                     Destroy(render.Root);
             }
+
+            if (_terrainTextureArrayMaterial != null)
+                Destroy(_terrainTextureArrayMaterial);
+            if (_terrainAlbedoArray != null)
+                Destroy(_terrainAlbedoArray);
+            if (_terrainNormalArray != null)
+                Destroy(_terrainNormalArray);
 
             if (_materials != null)
             {

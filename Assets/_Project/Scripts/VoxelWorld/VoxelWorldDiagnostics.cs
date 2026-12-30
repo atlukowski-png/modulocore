@@ -58,6 +58,7 @@ namespace Reclaim.VoxelWorld
         public static float ChunkLoadsPerSecond { get; private set; }
         public static float ChunkRebuildsPerSecond { get; private set; }
 
+        public static bool SingleMaterialTerrainRendering { get; private set; }
         public static int LoadedChunks { get; private set; }
         public static int RenderedChunks { get; private set; }
         public static int EmptyChunks => LoadedChunks - RenderedChunks;
@@ -74,6 +75,11 @@ namespace Reclaim.VoxelWorld
         public static float ChunkLoadIntervalMs { get; private set; }
         public static float DirtyRebuildIntervalMs { get; private set; }
         public static float MinimumChunkWorkSpacingMs { get; private set; }
+
+        public static void SetSingleMaterialTerrainRendering(bool enabled)
+        {
+            SingleMaterialTerrainRendering = enabled;
+        }
 
         public static void ConfigureWorkPacing(
             float loadIntervalSeconds, float rebuildIntervalSeconds, float minimumSpacingSeconds)

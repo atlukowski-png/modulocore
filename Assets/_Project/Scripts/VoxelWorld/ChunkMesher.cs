@@ -53,7 +53,9 @@ namespace Reclaim.VoxelWorld
             public readonly List<Vector2> Uvs;
             public readonly List<Vector3> Normals;
             public readonly List<Vector4> Tangents;
+            public readonly List<Vector4> MaterialParameters;
             public readonly List<int>[] TrianglesByMaterial;
+            public readonly List<int> CombinedTriangles;
             public readonly List<int> Triangles;
 
             public MeshBuildBuffers(int materialCount, int vertexCapacity, int triangleCapacity)
@@ -62,6 +64,8 @@ namespace Reclaim.VoxelWorld
                 Uvs = new List<Vector2>(vertexCapacity);
                 Normals = new List<Vector3>(vertexCapacity);
                 Tangents = new List<Vector4>(vertexCapacity);
+                MaterialParameters = new List<Vector4>(vertexCapacity);
+                CombinedTriangles = new List<int>(triangleCapacity);
                 TrianglesByMaterial = new List<int>[materialCount];
                 for (int i = 0; i < materialCount; i++)
                     TrianglesByMaterial[i] = new List<int>(triangleCapacity);
@@ -74,6 +78,8 @@ namespace Reclaim.VoxelWorld
                 Uvs.Clear();
                 Normals.Clear();
                 Tangents.Clear();
+                MaterialParameters.Clear();
+                CombinedTriangles.Clear();
                 Triangles.Clear();
                 for (int i = 0; i < TrianglesByMaterial.Length; i++)
                     TrianglesByMaterial[i].Clear();
@@ -163,6 +169,15 @@ namespace Reclaim.VoxelWorld
             Func<Vector3Int, VoxelType> sampleWorldVoxel,
             Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
         {
+            return Build(chunk, sampleWorldVoxel, sampleWorldHammerState, false);
+        }
+
+        public static Mesh Build(
+            ChunkData chunk,
+            Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState,
+            bool useSingleTextureArrayMaterial)
+        {
             if (chunk == null) throw new ArgumentNullException(nameof(chunk));
             if (sampleWorldVoxel == null) throw new ArgumentNullException(nameof(sampleWorldVoxel));
             if (sampleWorldHammerState == null) throw new ArgumentNullException(nameof(sampleWorldHammerState));
@@ -221,21 +236,75 @@ namespace Reclaim.VoxelWorld
             LastGreedyVerticesSaved = 4 * (LastGreedySourceFaces - LastGreedyQuads);
             LastGreedyTrianglesSaved = 2 * (LastGreedySourceFaces - LastGreedyQuads);
 
+            int subMeshCount = trianglesByMaterial.Length;
+            if (useSingleTextureArrayMaterial)
+            {
+                BuildSingleMaterialIndexBuffer(
+                    vertices.Count,
+                    trianglesByMaterial,
+                    TerrainBuffers.MaterialParameters,
+                    TerrainBuffers.CombinedTriangles);
+                subMeshCount = 1;
+            }
+
             var mesh = new Mesh
             {
                 name = "ChunkMesh_" + chunk.Coordinate.x + "_" +
                        chunk.Coordinate.y + "_" + chunk.Coordinate.z,
                 indexFormat = vertices.Count > 65535 ? IndexFormat.UInt32 : IndexFormat.UInt16,
-                subMeshCount = trianglesByMaterial.Length
+                subMeshCount = subMeshCount
             };
             mesh.SetVertices(vertices);
             mesh.SetUVs(0, uvs);
             mesh.SetNormals(normals);
             mesh.SetTangents(tangents);
-            for (int i = 0; i < trianglesByMaterial.Length; i++)
-                mesh.SetTriangles(trianglesByMaterial[i], i, false);
+            if (useSingleTextureArrayMaterial)
+            {
+                mesh.SetUVs(1, TerrainBuffers.MaterialParameters);
+                mesh.SetTriangles(TerrainBuffers.CombinedTriangles, 0, false);
+            }
+            else
+            {
+                for (int i = 0; i < trianglesByMaterial.Length; i++)
+                    mesh.SetTriangles(trianglesByMaterial[i], i, false);
+            }
             mesh.RecalculateBounds();
             return mesh;
+        }
+
+
+        /// <summary>
+        /// Combines all terrain material index lists into one index buffer. Each emitted
+        /// vertex belongs to one material only, so TEXCOORD1 can safely carry that
+        /// material's texture-array slice and PBR scalars without changing geometry.
+        /// </summary>
+        private static void BuildSingleMaterialIndexBuffer(
+            int vertexCount,
+            List<int>[] trianglesByMaterial,
+            List<Vector4> materialParameters,
+            List<int> combinedTriangles)
+        {
+            materialParameters.Clear();
+            for (int i = 0; i < vertexCount; i++)
+                materialParameters.Add(Vector4.zero);
+
+            combinedTriangles.Clear();
+            for (int materialIndex = 0;
+                 materialIndex < VoxelMaterialCatalog.Count && materialIndex < trianglesByMaterial.Length;
+                 materialIndex++)
+            {
+                List<int> source = trianglesByMaterial[materialIndex];
+                Vector4 payload = VoxelMaterialCatalog.GetVertexPayload(materialIndex);
+                for (int i = 0; i < source.Count; i++)
+                {
+                    int vertexIndex = source[i];
+                    if ((uint)vertexIndex >= (uint)vertexCount)
+                        continue;
+
+                    materialParameters[vertexIndex] = payload;
+                    combinedTriangles.Add(vertexIndex);
+                }
+            }
         }
 
         /// <summary>
