@@ -86,6 +86,56 @@ namespace Reclaim.VoxelWorld
             return mesh;
         }
 
+        /// <summary>
+        /// Builds a top-down, single-voxel-height factory floor slice. Only the upper faces
+        /// of solid cells on worldY are emitted, so terrain and structures above/below the
+        /// selected factory floor cannot occlude the 2D build view.
+        /// </summary>
+        public static Mesh BuildLayerSlice(ChunkData chunk, int worldY)
+        {
+            if (chunk == null)
+                throw new ArgumentNullException(nameof(chunk));
+
+            var vertices = new List<Vector3>(1024);
+            var uvs = new List<Vector2>(1024);
+            var trianglesByMaterial = new List<int>[14];
+            for (int i = 0; i < trianglesByMaterial.Length; i++)
+                trianglesByMaterial[i] = new List<int>(1024);
+
+            Vector3Int origin = chunk.WorldOrigin;
+            int localY = worldY - origin.y;
+            if ((uint)localY < VoxelConstants.ChunkSize)
+            {
+                for (int z = 0; z < VoxelConstants.ChunkSize; z++)
+                for (int x = 0; x < VoxelConstants.ChunkSize; x++)
+                {
+                    VoxelType voxel = chunk.Get(x, localY, z);
+                    if (!VoxelConstants.IsSolid(voxel) || IsStandaloneFactoryModel(voxel))
+                        continue;
+
+                    AddFace(
+                        vertices, uvs, trianglesByMaterial[GetMaterialIndex(voxel)],
+                        new Vector3(x, localY, z), 2);
+                }
+            }
+
+            var mesh = new Mesh
+            {
+                name = "FactoryLayerSlice_" + chunk.Coordinate.x + "_" +
+                       chunk.Coordinate.y + "_" + chunk.Coordinate.z + "_Y" + worldY,
+                indexFormat = IndexFormat.UInt32,
+                subMeshCount = trianglesByMaterial.Length
+            };
+
+            mesh.SetVertices(vertices);
+            mesh.SetUVs(0, uvs);
+            for (int i = 0; i < trianglesByMaterial.Length; i++)
+                mesh.SetTriangles(trianglesByMaterial[i], i, false);
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            return mesh;
+        }
+
         private static void AddFace(
             List<Vector3> vertices,
             List<Vector2> uvs,
