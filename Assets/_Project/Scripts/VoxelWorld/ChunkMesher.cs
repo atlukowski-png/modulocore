@@ -6,10 +6,9 @@ using UnityEngine.Rendering;
 namespace Reclaim.VoxelWorld
 {
     /// <summary>
-    /// Builds a face-culled mesh. Material slots:
-    /// 0 stone, 1 deep rock, 2 chitin/ore, 3 industrial, 4 dirt, 5 grass,
-    /// 6 sand/gravel, 7 wood/planks, 8 brick, 9 dynamite.
-    /// Every voxel face receives a full 0-1 UV tile for procedural materials.
+    /// Builds a face-culled terrain mesh. Factory machine voxel IDs remain logically solid,
+    /// but their visible geometry is supplied by oriented 3D machine models.
+    /// Every terrain voxel face receives a full 0-1 UV tile for procedural materials.
     /// </summary>
     public static class ChunkMesher
     {
@@ -55,14 +54,15 @@ namespace Reclaim.VoxelWorld
             for (int x = 0; x < VoxelConstants.ChunkSize; x++)
             {
                 VoxelType voxel = chunk.Get(x, y, z);
-                if (!VoxelConstants.IsSolid(voxel))
+                if (!VoxelConstants.IsSolid(voxel) || IsStandaloneFactoryModel(voxel))
                     continue;
 
                 Vector3Int worldCell = origin + new Vector3Int(x, y, z);
                 int material = GetMaterialIndex(voxel);
                 for (int face = 0; face < FaceDirections.Length; face++)
                 {
-                    if (VoxelConstants.IsSolid(sampleWorldVoxel(worldCell + FaceDirections[face])))
+                    VoxelType neighbor = sampleWorldVoxel(worldCell + FaceDirections[face]);
+                    if (VoxelConstants.IsSolid(neighbor) && !IsStandaloneFactoryModel(neighbor))
                         continue;
 
                     AddFace(vertices, uvs, trianglesByMaterial[material], new Vector3(x, y, z), face);
@@ -108,6 +108,20 @@ namespace Reclaim.VoxelWorld
             triangles.Add(first);
             triangles.Add(first + 2);
             triangles.Add(first + 3);
+        }
+
+        private static bool IsStandaloneFactoryModel(VoxelType type)
+        {
+            switch (type)
+            {
+                case VoxelType.InfiniteIronOreNode:
+                case VoxelType.Miner:
+                case VoxelType.ConveyorBelt:
+                case VoxelType.StorageContainer:
+                    return true;
+                default:
+                    return false;
+            }
         }
 
         private static int GetMaterialIndex(VoxelType type)

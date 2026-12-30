@@ -23,7 +23,7 @@ CODE MAP — OPEN ONLY WHAT MATCHES THE TASK
 - 9mm pistol view model, hitscan, and damage interface: Assets/_Project/Scripts/Game/GlockWeapon.cs
 - Dynamite voxel fuses and area explosions: Assets/_Project/Scripts/Game/DynamiteSystem.cs
 - Pure deterministic factory machine/inventory simulation: Assets/_Project/Scripts/FactorySim/FactoryContracts.cs and FactorySimulation.cs
-- Factory machine placement, port orientation, world visuals, and factory state persistence: Assets/_Project/Scripts/Game/FactoryGridController.cs
+- Factory machine placement, port orientation, procedural 3D machine models/colliders, and factory state persistence: Assets/_Project/Scripts/Game/FactoryGridController.cs (factory voxels stay logically solid but are omitted from the terrain chunk mesh)
 
 DO NOT SPEND CONTEXT ON GENERATED OR INCIDENTAL FILES
 Treat these as generated/local output; do not inspect them unless the task is specifically about build/import/cache/editor state:

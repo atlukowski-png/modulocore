@@ -197,11 +197,11 @@ namespace Reclaim.Game
                 {
                     if (cargo == null)
                     {
-                        GameObject ore = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                        GameObject ore = GameObject.CreatePrimitive(PrimitiveType.Sphere);
                         ore.name = "IronOreCargo";
                         ore.transform.SetParent(beltRoot.transform, false);
                         ore.transform.localPosition = new Vector3(0f, -0.005f, 0f);
-                        ore.transform.localScale = new Vector3(0.24f, 0.17f, 0.24f);
+                        ore.transform.localScale = new Vector3(0.23f, 0.17f, 0.23f);
                         ore.transform.localRotation = Quaternion.Euler(12f, 18f, 7f);
 
                         Collider collider = ore.GetComponent<Collider>();
@@ -341,85 +341,248 @@ namespace Reclaim.Game
                     break;
             }
 
+            AddMachineCollider(root, machine.Type);
             _visuals.Add(position, root);
         }
 
         private void BuildOreNode(Transform root)
         {
-            AddCube(root, "Ore seam cap", new Vector3(0f, 0.06f, 0f),
-                new Vector3(0.82f, 0.72f, 0.82f), _machineMaterial);
-            AddCube(root, "Iron seam 1", new Vector3(-0.20f, 0.20f, -0.18f),
-                new Vector3(0.26f, 0.14f, 0.25f), _ironMaterial);
-            AddCube(root, "Iron seam 2", new Vector3(0.18f, -0.03f, 0.17f),
-                new Vector3(0.30f, 0.16f, 0.27f), _ironMaterial);
-            AddCube(root, "Iron seam 3", new Vector3(0.12f, 0.28f, -0.20f),
-                new Vector3(0.18f, 0.12f, 0.20f), _ironMaterial);
+            // A fractured boulder cluster, with exposed metallic seams and a few raised ore
+            // crystals. It reads as a natural infinite deposit instead of a painted cube.
+            AddSphere(root, "Main ore boulder", new Vector3(0f, -0.15f, 0f),
+                new Vector3(0.86f, 0.70f, 0.88f), _machineMaterial,
+                Quaternion.Euler(4f, 18f, -6f));
+            AddSphere(root, "Left rock shoulder", new Vector3(-0.25f, -0.23f, -0.13f),
+                new Vector3(0.52f, 0.48f, 0.53f), _darkMaterial,
+                Quaternion.Euler(8f, 32f, 12f));
+            AddSphere(root, "Right rock shoulder", new Vector3(0.24f, -0.23f, 0.16f),
+                new Vector3(0.48f, 0.43f, 0.50f), _machineMaterial,
+                Quaternion.Euler(-5f, 12f, -10f));
+
+            AddSphere(root, "Exposed iron seam A", new Vector3(-0.19f, 0.08f, -0.29f),
+                new Vector3(0.31f, 0.12f, 0.14f), _ironMaterial,
+                Quaternion.Euler(12f, 18f, -18f));
+            AddSphere(root, "Exposed iron seam B", new Vector3(0.21f, -0.01f, 0.28f),
+                new Vector3(0.29f, 0.13f, 0.15f), _ironMaterial,
+                Quaternion.Euler(-8f, -24f, 16f));
+            AddSphere(root, "Iron crystal", new Vector3(0.08f, 0.19f, -0.03f),
+                new Vector3(0.13f, 0.24f, 0.13f), _ironMaterial,
+                Quaternion.Euler(8f, 0f, -18f));
+            AddCube(root, "Small exposed vein", new Vector3(-0.31f, -0.02f, 0.12f),
+                new Vector3(0.19f, 0.075f, 0.13f), Quaternion.Euler(12f, 22f, -12f),
+                _ironMaterial);
         }
 
         private void BuildMiner(Transform root)
         {
-            AddCube(root, "Miner housing", new Vector3(0f, 0.03f, 0f),
-                new Vector3(0.72f, 0.72f, 0.66f), _machineMaterial);
-            AddCube(root, "Miner top", new Vector3(0f, 0.39f, 0f),
-                new Vector3(0.48f, 0.08f, 0.46f), _darkMaterial);
+            // Output is +Z and the large circular intake faces -Z. The machine has a tracked
+            // chassis, motor housing, rear intake auger and a distinct forward ore chute.
+            AddCube(root, "Lower chassis", new Vector3(0f, -0.27f, 0f),
+                new Vector3(0.75f, 0.17f, 0.76f), _darkMaterial);
+            AddCube(root, "Left crawler track", new Vector3(-0.37f, -0.29f, 0f),
+                new Vector3(0.17f, 0.23f, 0.82f), _beltMaterial);
+            AddCube(root, "Right crawler track", new Vector3(0.37f, -0.29f, 0f),
+                new Vector3(0.17f, 0.23f, 0.82f), _beltMaterial);
 
-            // Input is behind the miner; output is in its forward/facing direction.
-            AddCube(root, "Input port", new Vector3(0f, 0f, -0.43f),
-                new Vector3(0.38f, 0.28f, 0.16f), _accentMaterial);
-            AddCube(root, "Output chute", new Vector3(0f, -0.13f, 0.42f),
-                new Vector3(0.44f, 0.22f, 0.19f), _ironMaterial);
-            AddCube(root, "Status panel", new Vector3(0f, 0.10f, 0.02f),
-                new Vector3(0.27f, 0.20f, 0.035f), _darkMaterial);
+            for (int side = -1; side <= 1; side += 2)
+            for (int axle = -1; axle <= 1; axle++)
+            {
+                AddCylinder(root, "Track wheel",
+                    new Vector3(side * 0.38f, -0.29f, axle * 0.27f),
+                    new Vector3(0.17f, 0.10f, 0.17f),
+                    Quaternion.Euler(0f, 0f, 90f), _ironMaterial);
+            }
+
+            AddCube(root, "Armored motor housing", new Vector3(0f, 0.015f, 0f),
+                new Vector3(0.65f, 0.55f, 0.59f), _machineMaterial);
+            AddCube(root, "Top service cover", new Vector3(0f, 0.32f, -0.015f),
+                new Vector3(0.51f, 0.12f, 0.46f), _darkMaterial);
+            AddCylinder(root, "Motor vent", new Vector3(0f, 0.405f, 0.04f),
+                new Vector3(0.19f, 0.08f, 0.19f), Quaternion.identity, _accentMaterial);
+            AddCylinder(root, "Exhaust left", new Vector3(-0.20f, 0.39f, 0.16f),
+                new Vector3(0.07f, 0.13f, 0.07f), Quaternion.identity, _darkMaterial);
+            AddCylinder(root, "Exhaust right", new Vector3(0.20f, 0.39f, 0.16f),
+                new Vector3(0.07f, 0.13f, 0.07f), Quaternion.identity, _darkMaterial);
+
+            // Intake: the dark center is visible from the ore-node side.
+            AddCylinder(root, "Rear intake collar", new Vector3(0f, 0.015f, -0.365f),
+                new Vector3(0.46f, 0.15f, 0.46f), Quaternion.Euler(90f, 0f, 0f),
+                _accentMaterial);
+            AddCylinder(root, "Intake opening", new Vector3(0f, 0.015f, -0.448f),
+                new Vector3(0.32f, 0.055f, 0.32f), Quaternion.Euler(90f, 0f, 0f),
+                _darkMaterial);
+            AddCylinder(root, "Intake auger hub", new Vector3(0f, 0.015f, -0.485f),
+                new Vector3(0.105f, 0.10f, 0.105f), Quaternion.Euler(90f, 0f, 0f),
+                _ironMaterial);
+            AddCube(root, "Intake upper guard", new Vector3(0f, 0.275f, -0.33f),
+                new Vector3(0.42f, 0.07f, 0.16f), _machineMaterial);
+
+            // Output: a silver chute and a highlighted discharge lip point toward the belt.
+            AddCube(root, "Ore discharge chute", new Vector3(0f, -0.20f, 0.365f),
+                new Vector3(0.42f, 0.18f, 0.27f), _ironMaterial);
+            AddCylinder(root, "Output collar", new Vector3(0f, -0.15f, 0.485f),
+                new Vector3(0.25f, 0.09f, 0.25f), Quaternion.Euler(90f, 0f, 0f),
+                _accentMaterial);
+            AddCylinder(root, "Output mouth", new Vector3(0f, -0.15f, 0.535f),
+                new Vector3(0.16f, 0.035f, 0.16f), Quaternion.Euler(90f, 0f, 0f),
+                _darkMaterial);
+
+            AddCube(root, "Status display", new Vector3(0f, 0.10f, 0.306f),
+                new Vector3(0.28f, 0.16f, 0.035f), _darkMaterial);
+            AddSphere(root, "Status lamp", new Vector3(-0.075f, 0.11f, 0.329f),
+                Vector3.one * 0.055f, _accentMaterial);
+            AddSphere(root, "Power lamp", new Vector3(0.075f, 0.11f, 0.329f),
+                Vector3.one * 0.055f, _ironMaterial);
         }
 
         private void BuildConveyor(Transform root)
         {
-            AddCube(root, "Conveyor frame", new Vector3(0f, -0.24f, 0f),
-                new Vector3(0.94f, 0.16f, 0.94f), _machineMaterial);
-            AddCube(root, "Belt surface", new Vector3(0f, -0.13f, 0f),
-                new Vector3(0.78f, 0.06f, 0.80f), _beltMaterial);
+            // An unmistakably low belt: rollers, rubber bed, raised side guides and feet.
+            AddCube(root, "Conveyor underframe", new Vector3(0f, -0.355f, 0f),
+                new Vector3(0.78f, 0.15f, 0.91f), _machineMaterial);
+            AddCube(root, "Belt rubber", new Vector3(0f, -0.105f, 0f),
+                new Vector3(0.68f, 0.045f, 0.84f), _beltMaterial);
+            AddCube(root, "Left side guide", new Vector3(-0.39f, -0.12f, 0f),
+                new Vector3(0.075f, 0.18f, 0.94f), _accentMaterial);
+            AddCube(root, "Right side guide", new Vector3(0.39f, -0.12f, 0f),
+                new Vector3(0.075f, 0.18f, 0.94f), _accentMaterial);
 
             for (int i = -1; i <= 1; i++)
             {
-                AddCube(root, "Belt roller", new Vector3(0f, -0.08f, i * 0.29f),
-                    new Vector3(0.80f, 0.075f, 0.08f), _darkMaterial);
+                AddCylinder(root, "Conveyor roller", new Vector3(0f, -0.13f, i * 0.31f),
+                    new Vector3(0.77f, 0.065f, 0.065f),
+                    Quaternion.Euler(0f, 0f, 90f), _ironMaterial);
             }
 
-            AddCube(root, "Direction marker", new Vector3(0f, -0.045f, 0.03f),
-                new Vector3(0.20f, 0.025f, 0.30f), _accentMaterial);
-            AddCube(root, "Direction tip", new Vector3(0f, -0.03f, 0.25f),
-                new Vector3(0.32f, 0.03f, 0.10f), _accentMaterial);
+            for (int side = -1; side <= 1; side += 2)
+            for (int end = -1; end <= 1; end += 2)
+            {
+                AddCylinder(root, "Support foot", new Vector3(side * 0.29f, -0.265f, end * 0.32f),
+                    new Vector3(0.07f, 0.14f, 0.07f), Quaternion.identity, _darkMaterial);
+            }
+
+            // The arrow lies on the belt surface and points in the machine's +Z direction.
+            AddCube(root, "Direction arrow shaft", new Vector3(0f, -0.077f, -0.13f),
+                new Vector3(0.095f, 0.025f, 0.25f), _accentMaterial);
+            AddCube(root, "Direction arrow left", new Vector3(-0.075f, -0.075f, 0.075f),
+                new Vector3(0.075f, 0.025f, 0.22f), Quaternion.Euler(0f, -42f, 0f),
+                _accentMaterial);
+            AddCube(root, "Direction arrow right", new Vector3(0.075f, -0.075f, 0.075f),
+                new Vector3(0.075f, 0.025f, 0.22f), Quaternion.Euler(0f, 42f, 0f),
+                _accentMaterial);
         }
 
         private void BuildStorageContainer(Transform root)
         {
-            AddCube(root, "Storage body", new Vector3(0f, 0.02f, 0f),
-                new Vector3(0.80f, 0.78f, 0.80f), _machineMaterial);
-            AddCube(root, "Storage lid", new Vector3(0f, 0.43f, 0f),
-                new Vector3(0.88f, 0.08f, 0.88f), _darkMaterial);
-            AddCube(root, "Storage label", new Vector3(0f, 0.02f, 0.414f),
-                new Vector3(0.42f, 0.23f, 0.025f), _ironMaterial);
+            // A ribbed industrial bin. Its rear face is the input; the capped front face is
+            // deliberately the inactive output port.
+            AddCube(root, "Storage bin body", new Vector3(0f, -0.005f, 0f),
+                new Vector3(0.76f, 0.70f, 0.74f), _machineMaterial);
+            AddCube(root, "Heavy top lid", new Vector3(0f, 0.365f, 0f),
+                new Vector3(0.87f, 0.10f, 0.84f), _darkMaterial);
 
-            // Rear panel is the input. Front hatch is deliberately capped (output disabled).
-            AddCube(root, "Storage input", new Vector3(0f, -0.04f, -0.425f),
-                new Vector3(0.36f, 0.26f, 0.07f), _accentMaterial);
-            AddCube(root, "Output cap", new Vector3(0f, -0.04f, 0.425f),
-                new Vector3(0.34f, 0.22f, 0.05f), _beltMaterial);
+            for (int side = -1; side <= 1; side += 2)
+            for (int frontBack = -1; frontBack <= 1; frontBack += 2)
+            {
+                AddCylinder(root, "Corner reinforcement",
+                    new Vector3(side * 0.355f, -0.005f, frontBack * 0.345f),
+                    new Vector3(0.075f, 0.73f, 0.075f), Quaternion.identity, _ironMaterial);
+            }
+
+            AddCube(root, "Front status panel", new Vector3(0f, 0.16f, 0.385f),
+                new Vector3(0.39f, 0.22f, 0.035f), _darkMaterial);
+            AddCube(root, "Stored ore indicator", new Vector3(0f, 0.16f, 0.409f),
+                new Vector3(0.19f, 0.055f, 0.015f), _ironMaterial);
+            AddSphere(root, "Storage status lamp", new Vector3(0.145f, 0.16f, 0.414f),
+                Vector3.one * 0.06f, _accentMaterial);
+
+            // Rear input port.
+            AddCylinder(root, "Storage input collar", new Vector3(0f, -0.07f, -0.385f),
+                new Vector3(0.39f, 0.11f, 0.39f), Quaternion.Euler(90f, 0f, 0f),
+                _accentMaterial);
+            AddCylinder(root, "Storage input opening", new Vector3(0f, -0.07f, -0.448f),
+                new Vector3(0.25f, 0.045f, 0.25f), Quaternion.Euler(90f, 0f, 0f),
+                _darkMaterial);
+
+            // Front output port has a heavy cap until storage output is implemented.
+            AddCylinder(root, "Inactive output collar", new Vector3(0f, -0.07f, 0.385f),
+                new Vector3(0.35f, 0.10f, 0.35f), Quaternion.Euler(90f, 0f, 0f),
+                _darkMaterial);
+            AddCylinder(root, "Inactive output cap", new Vector3(0f, -0.07f, 0.445f),
+                new Vector3(0.22f, 0.045f, 0.22f), Quaternion.Euler(90f, 0f, 0f),
+                _beltMaterial);
+        }
+
+        private static void AddMachineCollider(GameObject root, BuildingType type)
+        {
+            BoxCollider collider = root.AddComponent<BoxCollider>();
+            switch (type)
+            {
+                case BuildingType.InfiniteIronOreNode:
+                    collider.center = new Vector3(0f, -0.08f, 0f);
+                    collider.size = new Vector3(0.92f, 0.84f, 0.92f);
+                    break;
+                case BuildingType.Miner:
+                    collider.center = new Vector3(0f, -0.01f, 0f);
+                    collider.size = new Vector3(0.94f, 0.86f, 0.94f);
+                    break;
+                case BuildingType.ConveyorBelt:
+                    collider.center = new Vector3(0f, -0.27f, 0f);
+                    collider.size = new Vector3(0.94f, 0.38f, 0.96f);
+                    break;
+                case BuildingType.StorageContainer:
+                    collider.center = Vector3.zero;
+                    collider.size = new Vector3(0.91f, 0.86f, 0.91f);
+                    break;
+            }
         }
 
         private static void AddCube(
             Transform parent, string partName, Vector3 localPosition, Vector3 localScale,
             Material material)
         {
-            GameObject part = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            AddPart(parent, partName, PrimitiveType.Cube, localPosition, localScale,
+                Quaternion.identity, material);
+        }
+
+        private static void AddCube(
+            Transform parent, string partName, Vector3 localPosition, Vector3 localScale,
+            Quaternion localRotation, Material material)
+        {
+            AddPart(parent, partName, PrimitiveType.Cube, localPosition, localScale,
+                localRotation, material);
+        }
+
+        private static void AddCylinder(
+            Transform parent, string partName, Vector3 localPosition, Vector3 localScale,
+            Quaternion localRotation, Material material)
+        {
+            AddPart(parent, partName, PrimitiveType.Cylinder, localPosition, localScale,
+                localRotation, material);
+        }
+
+        private static void AddSphere(
+            Transform parent, string partName, Vector3 localPosition, Vector3 localScale,
+            Material material, Quaternion localRotation = default)
+        {
+            AddPart(parent, partName, PrimitiveType.Sphere, localPosition, localScale,
+                localRotation, material);
+        }
+
+        private static void AddPart(
+            Transform parent, string partName, PrimitiveType primitive, Vector3 localPosition,
+            Vector3 localScale, Quaternion localRotation, Material material)
+        {
+            GameObject part = GameObject.CreatePrimitive(primitive);
             part.name = partName;
             part.transform.SetParent(parent, false);
             part.transform.localPosition = localPosition;
             part.transform.localScale = localScale;
+            part.transform.localRotation = localRotation;
 
-            Collider collider = part.GetComponent<Collider>();
-            if (collider != null)
-                Destroy(collider);
+            Collider partCollider = part.GetComponent<Collider>();
+            if (partCollider != null)
+                Destroy(partCollider);
 
             Renderer renderer = part.GetComponent<Renderer>();
             renderer.sharedMaterial = material;
