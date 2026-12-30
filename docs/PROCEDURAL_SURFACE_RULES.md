@@ -52,9 +52,11 @@ The classifier's fixed local rule contract covers these occupancy cases:
 - Flat exposed floor and flat cave ceiling -> FullBlock geometry (no packed shape state).
 - Isolated exposed floor / ceiling with no horizontal support in the stencil -> bottom / top half slab.
 - A one-voxel neighboring step -> packed corner shape using the minimum floor height / maximum ceiling height at each shared vertex.
-- A mixed lower-and-upper corner spanning two voxels -> FullBlock fallback for that voxel.
-- An empty adjacent column -> neutral sample; it does not create a half-height corner.
+- A mixed lower-and-upper corner spanning two voxels at one shared vertex -> FullBlock fallback for that voxel. This is intentional: a single-cell shape cannot reach outside the current cell without creating a stretched or phantom vertex.
+- An empty adjacent column -> neutral sample; it does not create a ramp into open air.
 - The same occupancy pattern is independent of terrain biome and noise source because the classifier consumes only the captured 27-bit mask.
+
+The high-slope rule was checked with mirrored floor and ceiling fixtures: flat surfaces stay FullBlock; a one-voxel cardinal step produces a packed corner layout; and a two-voxel mixed corner falls back to FullBlock. This preserves the low-slope behavior while making the supported limit explicit. These are deterministic neighborhood-rule checks, not Unity mesh or collision tests.
 
 These are deterministic rule expectations, not a claim that Unity compilation, mesh-collider behavior, or Play Mode visual tests have been run.
 

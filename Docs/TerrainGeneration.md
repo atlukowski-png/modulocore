@@ -4,11 +4,11 @@
 
 The broad regional field still controls the five main plateau levels (sea level ±2 chunk layers). A second, shorter-scale warp field modifies the regional layer coordinate before terrace selection. This changes where neighboring flat regions meet without replacing the original large-scale biome layout.
 
-Each of the five terrace layers uses its own deterministic Perlin detail field. Adjacent layer fields blend by the continuous regional coordinate, avoiding a noise discontinuity when the selected flat-layer index changes. Detail is multiplied by the transition/hill mask, so broad flat interiors retain their exact chunk-bottom heights. The detail becomes visible around terraces and rolling regions rather than roughening every factory platform.
+Each of the five terrace layers now owns an independent two-scale Perlin height field. A broad octave (1/78 world-unit frequency) gives each layer its own regional displacement; a finer octave (1/27) breaks up long, uniform cliff segments. The two adjacent layer heights are constructed separately, including their own noise offsets, and only then blended by the continuous regional coordinate. This is important: adding one shared noise offset to both sides would move the two surfaces together without changing their relative height or steepness. The default amplitude remains 4.2 voxels, so the two fields can change adjacent-layer spacing while preserving vertical order. The noise weight is multiplied by the transition/hill mask and by the spawn-protection mask, so broad flat interiors retain their exact chunk-bottom heights.
 
 ## Cliff transitions and overhangs
 
-The regional layer field and the resulting surface heights are sampled around each column. Cliff strength uses the stronger of the broad regional-layer gradient and the actual surface-height gradient, so the independently blended per-layer detail can help a terrace transition become steep enough to form a cliff corridor. The corridor position and tangent still follow the regional layer field, keeping its edge coherent instead of allowing local noise to make the cliff wander unpredictably. The corridor follows the warped field's contour, so its edge can bend and switch back rather than forming a straight line.
+The regional layer field and the resulting surface heights are sampled around each column. Cliff strength uses the stronger of the broad regional-layer gradient and the actual surface-height gradient. Because each neighboring terrace now has its own independently displaced elevation, their noise difference changes the actual transition slope instead of merely shifting both sides together. That local slope can raise the cliff strength enough to form a cliff corridor. The corridor position and tangent still follow the regional layer field, keeping its edge coherent instead of allowing local noise to make the cliff wander unpredictably. The corridor follows the warped field's contour, so its edge can bend and switch back rather than forming a straight line.
 
 Across selected cliff corridors, a separate upper rock layer spans the boundary and tapers down on both sides. Its upper surface follows the higher adjacent terrace, anchoring the lip into that landmass instead of leaving a floating shelf. This is stored in the column profile separately from the primary ground height, allowing the voxel sampler to produce actual overhang geometry instead of filling every voxel below one height value.
 
@@ -16,7 +16,7 @@ Some overhang segments receive an arch opening. The opening is swept along the l
 
 ## Erosion / weathering pass
 
-A deterministic thermal transfer pass compares the central raw height with four samples around it. Material moves away from differences above the configured talus threshold, with a capped transfer amount. The pairwise transfer rule is symmetric, and flat regions have no height differences to erode.
+A deterministic thermal transfer pass runs inside `GetColumnProfile` before any voxel types or hammer states are produced. It compares the central raw height with four samples around it. Material moves away from differences above the configured talus threshold, with a capped transfer amount. The pairwise transfer rule is symmetric, and flat regions have no height differences to erode. The manager fills all terrain voxels from these eroded profiles first, then performs the 3x3x3 hammer classification as the final generated-shape pass.
 
 The current pass is intentionally restrained: it softens abrupt height changes and noisy transition edges without washing away plateau interiors. It is a procedural generation pass, not a simulated rainfall or sediment-water transport system.
 
@@ -25,7 +25,7 @@ The current pass is intentionally restrained: it softens abrupt height changes a
 The controls are serialized on VoxelWorldManager:
 
 - layerWarpAmplitude = 1.15: displacement in regional layer units before the five terrace levels are chosen.
-- layerDetailAmplitude = 4.2: per-layer local detail in voxel-height units (sample frequency 1/50); masked off in flat plateau interiors. This detail also contributes to local cliff-strength detection.
+- layerDetailAmplitude = 4.2: per-layer height displacement in voxel units, composed of independent broad (1/78) and fine (1/27) Perlin octaves with separate salts for each of the five terrace layers. Each layer's offset is applied to its own elevation before adjacent layers are blended; masked off in flat plateau interiors. The resulting surface gradient contributes to cliff-strength detection.
 - cliffOverhangDepth = 13: maximum horizontal reach of upper cliff lips.
 - thermalErosionStrength = 0.18: fraction of above-talus height difference transferred per sample pair.
 - thermalErosionTalus = 1.35: height difference below which the thermal pass does nothing.

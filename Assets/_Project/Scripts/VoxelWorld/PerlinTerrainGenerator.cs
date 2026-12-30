@@ -51,10 +51,10 @@ namespace Reclaim.VoxelWorld
 
     /// <summary>
     /// Generates broad chunk-aligned terraces, shorter warped transition fields,
-    /// independent detail noise per terrace layer, supported cliff lips and shallow
-    /// arch openings. A deterministic thermal pass transfers material downhill where
-    /// neighbor height differences exceed a talus threshold; flat plateau interiors
-    /// remain unchanged because they have no such differences.
+    /// independent two-scale Perlin height fields per terrace layer, supported cliff
+    /// lips and shallow arch openings. A deterministic thermal pass transfers material
+    /// downhill where neighbor height differences exceed a talus threshold; flat
+    /// plateau interiors remain unchanged because their layer-noise mask is zero.
     /// </summary>
     public sealed class PerlinTerrainGenerator
     {
@@ -80,11 +80,13 @@ namespace Reclaim.VoxelWorld
         private readonly float _layerWarpFrequency;
         private readonly float _layerWarpAmplitude;
         private readonly float _layerDetailFrequency;
+        private readonly float _layerFineDetailFrequency;
         private readonly float _layerDetailAmplitude;
         private readonly float _cliffOverhangDepth;
         private readonly float _thermalErosionStrength;
         private readonly float _thermalErosionTalus;
-        private readonly float[] _seedOffsetCache = new float[32];
+        // Salts 15-19 are reserved for the second Perlin octave of each terrace.
+        private readonly float[] _seedOffsetCache = new float[48];
 
         private struct BaseSurfaceProfile
         {
@@ -120,7 +122,8 @@ namespace Reclaim.VoxelWorld
             _rollingHillAmplitude = Mathf.Clamp(rollingHillAmplitude, 0f, 12f);
             _layerWarpFrequency = 1f / 165f;
             _layerWarpAmplitude = Mathf.Clamp(layerWarpAmplitude, 0f, 2f);
-            _layerDetailFrequency = 1f / 50f;
+            _layerDetailFrequency = 1f / 78f;
+            _layerFineDetailFrequency = 1f / 27f;
             _layerDetailAmplitude = Mathf.Clamp(layerDetailAmplitude, 0f, 5f);
             _cliffOverhangDepth = Mathf.Clamp(cliffOverhangDepth, 0f, 24f);
             _thermalErosionStrength = Mathf.Clamp(thermalErosionStrength, 0f, 0.5f);
@@ -394,17 +397,45 @@ namespace Reclaim.VoxelWorld
 
             float detailWeight = Mathf.Max(layerTransition, broadHillWeight) *
                                  (1f - spawnBlend);
-            // Blend between independent adjacent layer fields using the continuous
-            // regional coordinate. This keeps the per-layer detail continuous where
-            // the discrete flatLayer index changes at a terrace boundary.
-            float layerDetail = GetBlendedLayerDetailNoise(
-                worldX, worldZ, continuousLayer);
-            float detailOffset = layerDetail * detailWeight;
 
+            // Each terrace owns a different height field. Sample the two layers
+            // surrounding the continuous regional coordinate independently, add
+            // their own offsets to their own base elevations, then blend those
+            // elevations. This changes the spacing and steepness of the transition;
+            // a shared offset added to both sides would only move them together.
+            int lowerLayer = Mathf.Clamp(
+                Mathf.FloorToInt(continuousLayer),
+                -MaximumRegionLayerOffset,
+                MaximumRegionLayerOffset - 1);
+            int upperLayer = Mathf.Min(
+                MaximumRegionLayerOffset, lowerLayer + 1);
+            float layerFraction = Mathf.Clamp01(continuousLayer - lowerLayer);
+            float layerBlend = Mathf.SmoothStep(0f, 1f, layerFraction);
+
+            float lowerLayerNoise = 0f;
+            float upperLayerNoise = 0f;
+            if (detailWeight > SurfaceTransitionEpsilon)
+            {
+                lowerLayerNoise = GetLayerDetailNoise(
+                    worldX, worldZ, lowerLayer);
+                upperLayerNoise = GetLayerDetailNoise(
+                    worldX, worldZ, upperLayer);
+            }
+
+            float flatLayerNoise = flatLayer == lowerLayer
+                ? lowerLayerNoise
+                : upperLayerNoise;
             float flatHeight =
-                _baseHeight + flatLayer * LayersPerTerrace + detailOffset;
-            float continuousRegionalHeight =
-                _baseHeight + continuousLayer * LayersPerTerrace + detailOffset;
+                _baseHeight + flatLayer * LayersPerTerrace +
+                flatLayerNoise * detailWeight;
+            float lowerLayerHeight =
+                _baseHeight + lowerLayer * LayersPerTerrace +
+                lowerLayerNoise * detailWeight;
+            float upperLayerHeight =
+                _baseHeight + upperLayer * LayersPerTerrace +
+                upperLayerNoise * detailWeight;
+            float continuousRegionalHeight = Mathf.Lerp(
+                lowerLayerHeight, upperLayerHeight, layerBlend);
             float rollingWeight = Mathf.Max(layerTransition, broadHillWeight);
             float height = flatHeight;
             if (rollingWeight > 0f)
@@ -454,29 +485,19 @@ namespace Reclaim.VoxelWorld
 
         private float GetLayerDetailNoise(int worldX, int worldZ, int layer)
         {
-            int salt = 10 + Mathf.Clamp(
+            int layerSlot = Mathf.Clamp(
                 layer + MaximumRegionLayerOffset, 0, 4);
-            return (SampleNoise(
-                worldX, worldZ, _layerDetailFrequency, salt) - 0.5f) *
-                2f * _layerDetailAmplitude;
-        }
+            int broadSalt = 10 + layerSlot;
+            int fineSalt = 15 + layerSlot;
 
-
-        private float GetBlendedLayerDetailNoise(
-            int worldX, int worldZ, float continuousLayer)
-        {
-            int lowerLayer = Mathf.Clamp(
-                Mathf.FloorToInt(continuousLayer),
-                -MaximumRegionLayerOffset,
-                MaximumRegionLayerOffset - 1);
-            int upperLayer = Mathf.Min(
-                MaximumRegionLayerOffset, lowerLayer + 1);
-            float fraction = Mathf.Clamp01(continuousLayer - lowerLayer);
-            float blend = Mathf.SmoothStep(0f, 1f, fraction);
-
-            float lower = GetLayerDetailNoise(worldX, worldZ, lowerLayer);
-            float upper = GetLayerDetailNoise(worldX, worldZ, upperLayer);
-            return Mathf.Lerp(lower, upper, blend);
+            // A broad layer-specific field sets the regional displacement; a
+            // smaller, shorter-scale field breaks up long uniform cliff segments.
+            float broad = SampleNoise(
+                worldX, worldZ, _layerDetailFrequency, broadSalt) - 0.5f;
+            float fine = SampleNoise(
+                worldX, worldZ, _layerFineDetailFrequency, fineSalt) - 0.5f;
+            return (broad * 0.72f + fine * 0.28f) *
+                   2f * _layerDetailAmplitude;
         }
 
         private float ThermalTransfer(float centerHeight, float neighborHeight)
