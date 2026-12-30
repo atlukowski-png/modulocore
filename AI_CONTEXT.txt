@@ -15,6 +15,7 @@ CODE MAP — OPEN ONLY WHAT MATCHES THE TASK
 - Mesh faces, material slots, and UVs: Assets/_Project/Scripts/VoxelWorld/ChunkMesher.cs
 - Player, input, and manual save key: Assets/_Project/Scripts/Game/FirstPersonPlayerController.cs
 - Runtime scene startup/player creation: Assets/_Project/Scripts/Game/VoxelSandboxBootstrap.cs
+- Full active-scene rebuild window (timestamped backup + runtime bootstrap): Assets/Editor/ProjectReclaimSceneBuilder.cs
 - Player inventory data, item catalog, stacks, and inventory persistence: Assets/_Project/Scripts/Game/PlayerInventory.cs
 - Runtime isometric item thumbnails rendered from miniature 3D models: Assets/_Project/Scripts/Game/ItemIconAtlas.cs
 - Inventory hotbar, item-name hover tooltips, 2x2 crafting UI, and controls: Assets/_Project/Scripts/Game/InventoryUI.cs

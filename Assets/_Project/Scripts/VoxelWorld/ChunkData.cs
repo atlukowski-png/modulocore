@@ -55,7 +55,10 @@ namespace Reclaim.VoxelWorld
         {
             ValidateLocalCoordinate(x, y, z);
             int index = VoxelConstants.GetIndex(x, y, z);
-            byte value = (byte)(state < VoxelHammerState.Count ? state : VoxelHammerState.FullBlock);
+            byte rawState = (byte)state;
+            byte value = rawState < (byte)VoxelHammerState.Count
+                ? rawState
+                : (byte)VoxelHammerState.FullBlock;
             if (_hammerStates[index] == value)
                 return false;
             _hammerStates[index] = value;

@@ -117,3 +117,10 @@ Factory save format v4 persists smelter input/output buffers, processing time re
 - Conveyor belts use an L-shaped elbow model when exactly one incoming belt feeds the cell from a perpendicular side; its blue port is the side input and orange path points to the forward output.
 - New factory machinery faces its orange output toward the player on placement. Aim at an existing machine and press R to rotate it clockwise; in top-down build mode R targets the cursor cell on the selected layer.
 - Block and factory placement ghosts are 80% scale and 50% alpha. Ordinary block ghosts use the same voxel texture/material, while factory ghosts use the actual procedural machine models.
+
+
+## Unity scene rebuild tool and deeper procedural materials
+
+Open **Tools → Project Reclaim → Scene Builder** to replace the active scene with a clean runtime-bootstrap scene. The tool first creates a timestamped backup under the scene's `Backups` folder, then saves a scene containing `VoxelSandboxBootstrap`. Enter Play Mode to regenerate the voxel world, factory systems and player from the currently imported code. It does not modify Build Settings or Project Settings.
+
+Procedural voxel materials now use stronger albedo contrast plus seamless generated tangent-space normal maps. Stone fractures, rock striations, brick mortar, timber grain, soil clumps, ore veins, and industrial panel/roller relief respond to scene lighting. Material-specific metallic and smoothness values distinguish stone, organic surfaces, rubber, and metal.

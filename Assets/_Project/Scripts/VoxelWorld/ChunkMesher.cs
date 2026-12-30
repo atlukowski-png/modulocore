@@ -435,8 +435,19 @@ namespace Reclaim.VoxelWorld
         private static bool IsInnerCorner(VoxelHammerState state) =>
             TryGetCornerRamp(state, out bool inner, out _, out _) && inner;
 
-        private static bool IsCeilingCardinalRamp(VoxelHammerState state) =>
-            state >= VoxelHammerState.RampCeilingNorth && state <= VoxelHammerState.RampCeilingWest;
+        private static bool IsCeilingCardinalRamp(VoxelHammerState state)
+        {
+            switch (state)
+            {
+                case VoxelHammerState.RampCeilingNorth:
+                case VoxelHammerState.RampCeilingEast:
+                case VoxelHammerState.RampCeilingSouth:
+                case VoxelHammerState.RampCeilingWest:
+                    return true;
+                default:
+                    return false;
+            }
+        }
 
         private static int GetCardinalRampTurns(VoxelHammerState state)
         {
@@ -472,10 +483,15 @@ namespace Reclaim.VoxelWorld
             for (int i = 0; i < quarterTurns; i++)
                 direction = new Vector3(direction.z, direction.y, -direction.x);
 
+            Vector3Int rotatedDirection = new Vector3Int(
+                Mathf.RoundToInt(direction.x),
+                Mathf.RoundToInt(direction.y),
+                Mathf.RoundToInt(direction.z));
             for (int i = 0; i < FaceDirections.Length; i++)
-                if (FaceDirections[i] == new Vector3Int(
-                    Mathf.RoundToInt(direction.x), Mathf.RoundToInt(direction.y), Mathf.RoundToInt(direction.z)))
+            {
+                if (FaceDirections[i] == rotatedDirection)
                     return i;
+            }
             return face;
         }
 

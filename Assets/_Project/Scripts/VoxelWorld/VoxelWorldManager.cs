@@ -49,6 +49,7 @@ namespace Reclaim.VoxelWorld
         private ChunkSaveStore _saveStore;
         private Material[] _materials;
         private Texture2D[] _textures;
+        private Texture2D[] _normalTextures;
         private Transform _streamingTarget;
         private Vector3Int _streamCenter;
         private float _autosaveTimer;
@@ -717,22 +718,23 @@ namespace Reclaim.VoxelWorld
             }
 
             _textures = ProceduralVoxelTextures.CreateDefaultSet(worldSeed, 128);
+            _normalTextures = ProceduralVoxelTextures.CreateNormalSet(worldSeed, 128);
             _materials = new[]
             {
-                CreateMaterial(shader, "Natural Stone", _textures[0]),
-                CreateMaterial(shader, "Deep Rock", _textures[1]),
-                CreateMaterial(shader, "Alien Chitin", _textures[2]),
-                CreateMaterial(shader, "Industrial Metal", _textures[3]),
-                CreateMaterial(shader, "Dirt", _textures[4]),
-                CreateMaterial(shader, "Grass", _textures[5]),
-                CreateMaterial(shader, "Sand and Gravel", _textures[6]),
-                CreateMaterial(shader, "Wood and Planks", _textures[7]),
-                CreateMaterial(shader, "Brick", _textures[8]),
-                CreateMaterial(shader, "Dynamite", _textures[9]),
-                CreateMaterial(shader, "Iron Ore Node", _textures[10]),
-                CreateMaterial(shader, "Miner Housing", _textures[11]),
-                CreateMaterial(shader, "Conveyor Belt", _textures[12]),
-                CreateMaterial(shader, "Storage Container", _textures[13]),
+                CreateMaterial(shader, "Natural Stone", _textures[0], _normalTextures[0], 1.35f, 0.04f, 0.25f),
+                CreateMaterial(shader, "Deep Rock", _textures[1], _normalTextures[1], 1.55f, 0.08f, 0.30f),
+                CreateMaterial(shader, "Alien Chitin", _textures[2], _normalTextures[2], 1.45f, 0.18f, 0.42f),
+                CreateMaterial(shader, "Industrial Metal", _textures[3], _normalTextures[3], 1.10f, 0.78f, 0.68f),
+                CreateMaterial(shader, "Dirt", _textures[4], _normalTextures[4], 1.35f, 0.00f, 0.08f),
+                CreateMaterial(shader, "Grass", _textures[5], _normalTextures[5], 1.05f, 0.00f, 0.08f),
+                CreateMaterial(shader, "Sand and Gravel", _textures[6], _normalTextures[6], 0.80f, 0.00f, 0.12f),
+                CreateMaterial(shader, "Wood and Planks", _textures[7], _normalTextures[7], 1.35f, 0.05f, 0.30f),
+                CreateMaterial(shader, "Brick", _textures[8], _normalTextures[8], 1.60f, 0.00f, 0.18f),
+                CreateMaterial(shader, "Dynamite", _textures[9], _normalTextures[9], 0.80f, 0.12f, 0.30f),
+                CreateMaterial(shader, "Iron Ore Node", _textures[10], _normalTextures[10], 1.65f, 0.24f, 0.44f),
+                CreateMaterial(shader, "Miner Housing", _textures[11], _normalTextures[11], 1.05f, 0.58f, 0.50f),
+                CreateMaterial(shader, "Conveyor Belt", _textures[12], _normalTextures[12], 0.90f, 0.34f, 0.34f),
+                CreateMaterial(shader, "Storage Container", _textures[13], _normalTextures[13], 1.05f, 0.62f, 0.50f),
                 CreateWaterMaterial(shader)
             };
         }
@@ -781,7 +783,9 @@ namespace Reclaim.VoxelWorld
             return material;
         }
 
-        private static Material CreateMaterial(Shader shader, string materialName, Texture2D texture)
+        private static Material CreateMaterial(
+            Shader shader, string materialName, Texture2D texture, Texture2D normalTexture,
+            float normalScale, float metallic, float smoothness)
         {
             var material = new Material(shader)
             {
@@ -794,8 +798,17 @@ namespace Reclaim.VoxelWorld
                 material.SetTexture("_BaseMap", texture);
             if (material.HasProperty("_BaseColor"))
                 material.SetColor("_BaseColor", Color.white);
+            if (material.HasProperty("_BumpMap") && normalTexture != null)
+            {
+                material.SetTexture("_BumpMap", normalTexture);
+                if (material.HasProperty("_BumpScale"))
+                    material.SetFloat("_BumpScale", normalScale);
+                material.EnableKeyword("_NORMALMAP");
+            }
+            if (material.HasProperty("_Metallic"))
+                material.SetFloat("_Metallic", metallic);
             if (material.HasProperty("_Smoothness"))
-                material.SetFloat("_Smoothness", materialName == "Industrial Metal" ? 0.42f : 0.16f);
+                material.SetFloat("_Smoothness", smoothness);
 
             return material;
         }
@@ -837,6 +850,15 @@ namespace Reclaim.VoxelWorld
             if (_textures != null)
             {
                 foreach (Texture2D texture in _textures)
+                {
+                    if (texture != null)
+                        Destroy(texture);
+                }
+            }
+
+            if (_normalTextures != null)
+            {
+                foreach (Texture2D texture in _normalTextures)
                 {
                     if (texture != null)
                         Destroy(texture);
