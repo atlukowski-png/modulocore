@@ -48,7 +48,7 @@ namespace Reclaim.VoxelWorld
     /// <summary>
     /// Baked vertex-mask classifier. Each of the voxel's eight geometric vertices
     /// is checked against the eight voxels that share that world-space vertex.
-    /// Vertices shared by fewer than four solid voxels set a bit in an 8-bit mask.
+    /// Vertices shared by fewer than five solid voxels set a bit in an 8-bit mask.
     /// The mask selects a pre-authored hammer shape from a complete 256-entry table.
     /// </summary>
     public static class VoxelHammerClassifier
