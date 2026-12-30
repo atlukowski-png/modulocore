@@ -231,10 +231,11 @@ namespace Reclaim.VoxelWorld
 
         public static bool IsFloorOrCeilingInnerCorner(VoxelHammerState state)
         {
-            return (state >= VoxelHammerState.RampInnerNorthEast &&
-                    state <= VoxelHammerState.RampInnerNorthWest) ||
-                   (state >= VoxelHammerState.RampCeilingInnerNorthEast &&
-                    state <= VoxelHammerState.RampCeilingInnerNorthWest);
+            int value = (byte)state;
+            return (value >= (int)VoxelHammerState.RampInnerNorthEast &&
+                    value <= (int)VoxelHammerState.RampInnerNorthWest) ||
+                   (value >= (int)VoxelHammerState.RampCeilingInnerNorthEast &&
+                    value <= (int)VoxelHammerState.RampCeilingInnerNorthWest);
         }
 
         private static bool TryGetInnerCorner(
