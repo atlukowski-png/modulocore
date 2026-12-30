@@ -21,7 +21,7 @@ Unity-facing runtime components: player control, input, scene bootstrap, and lat
 
 ## Streaming lifecycle
 - The world streams horizontal chunk columns around the player. Default load radius is 3 chunks; unload radius is 4 chunks to provide a retention buffer.
-- The vertical range is currently fixed to chunk Y = -2 through +2 so the 10-voxel factory stack has room above and below the spawn layer.
+- The vertical range is fixed to chunk Y = -3 through +2. The extra lower chunk provides the foundation row for the lowest chunk-bottom factory floor.
 - The initial 3 x 3 horizontal area is prioritized; the player spawns once the center surface chunk exists. The wider neighborhood then streams in.
 - Missing chunks are generated from the world seed and global voxel coordinates, so terrain remains continuous at chunk boundaries and consistent when revisited.
 - Chunk generation and mesh rebuilds are budgeted per frame.
@@ -42,22 +42,22 @@ Unity-facing runtime components: player control, input, scene bootstrap, and lat
 - A voxel edit dirties its own chunk and a neighbor only when the edited local coordinate is on that boundary.
 - Dirty chunks rebuild incrementally.
 - Chunk faces receive one 0-1 UV tile each, allowing procedural textures to repeat per voxel face.
-- Fourteen deterministic 128 x 128 tile textures are generated at runtime for stone, deep rock, alien chitin, industrial metal, dirt, grass, sand/gravel, wood/planks, brick, dynamite, iron ore nodes, miners, conveyor belts, and storage containers.
-- The current mesher uses crisp cube faces. Visual terrain bevels are a later milestone and must not change logical voxel coordinates.
+- Fourteen deterministic 128 x 128 tile textures are generated at runtime for terrain, industrial, and machine surfaces. Water uses a separate translucent material and non-colliding mesh.
+The terrain mesher uses crisp cube faces. Factory build view uses a horizontal support-layer slice. Water is rendered as a separate translucent surface/shoreline mesh. Visual terrain bevels remain a later milestone.
 - Industrial FactoryFloor and FactoryWall blocks remain flush, crisp cubes.
 
 ## Procedural terrain
-A seeded 2D Perlin height field creates rolling terrain. It fills solid material below the surface, uses DeepRock at depth, and carves a noisy cavern chamber in the lower chunk layer. Sampling uses global world coordinates, so neighboring chunks share exactly the same terrain function.
+Biome selection is deterministic from the world seed. Plains average at terrain Y=15 and the initial 40-voxel-radius spawn site is flattened at Y=15, placing the first factory build plane at Y=16. Mountains use ridged Perlin peaks rising above the plains. Ocean seabeds are lowered and filled with Water to sea level Y=15; rivers are warped Perlin channels with gravel beds filled to the same waterline. Water is VoxelType.Water, is excluded from IsSolid and voxel DDA mining/targeting, and renders via an exposed-surface/shoreline mesh without a MeshCollider. The seeded underground cavern remains. Sampling uses global world coordinates, so neighboring chunks share exactly the same biome and terrain functions.
 
 ## Factory grid
 - The first surface factory loop uses integer world-voxel positions (GridPos3D) so machines can sit beside one another on the actual terrain grid. The pure Reclaim.FactorySim assembly owns machine types, item buffers, cardinal directions, and the deterministic tick simulation; it has no UnityEngine references.
 - CardinalDir is North (+Z), East (+X), South (-Z), West (-X). R cycles the selected factory item's facing clockwise. A machine's Facing is its forward/output direction; the input is the opposite cell.
 - InfiniteIronOreNode is a non-consuming, infinite IronOre source. A Miner produces one IronOre each second only when an InfiniteIronOreNode is immediately behind it and a ConveyorBelt is immediately in front of it with the same facing.
-- Conveyor belts have a one-item buffer. Every 0.1-second simulation tick moves a buffered item at most one belt cell forward to an aligned conveyor, or transfers IronOre into a StorageContainer at the next cell.
+- Conveyor belts have a one-item buffer. Every 0.1-second tick moves an item at most one belt cell along its facing. A destination belt may be aligned or turned 90 degrees; its own facing controls the next direction. Immediate 180-degree reversals are rejected. Aligned StorageContainers accept IronOre at the next cell.
 - StorageContainer accepts IronOre from the cell behind it when its Facing aligns with the incoming belt. Capacity is 256 IronOre. Its forward output port is modeled but disabled (N/A) in this starter milestone.
 - Machine orientation, miner cooldowns, conveyor buffer contents, and stored IronOre persist to factory_buildings.json beside the voxel chunk saves. Chunk load/unload events create and destroy only the local machine visuals; simulation state survives streaming.
-- Factory logistics are discrete 2D grids stacked at fixed world Y. Layer spacing is 10 voxels. Layer 0 is anchored to the voxel row immediately above the deterministic spawn surface; layers -3..+3 map to Y = originY + layerIndex * 10.
-- Every newly placed factory machine must be placed on the selected layer's exact Y plane and must have a non-Air support voxel immediately below its cell. Elevated layers therefore require a constructed floor/platform. Legacy factory-save v1 machines are retained at their original world coordinates and assigned to their nearest layer during migration.
+- Factory logistics are discrete 2D grids stacked at fixed world Y. Each layer aligns to the bottom of a 16-voxel chunk: world Y = layerIndex * 16. Available indices -2..+2 map to Y=-32,-16,0,16,32; chunk Y=-3 provides support below the lowest layer.
+- The starting plains site is flat at terrain Y=15, so the first build plane is Y=16 (layer 1). Every new machine must occupy the selected chunk-bottom plane and have a solid voxel immediately below its cell. Elevated floors need constructed platforms. Legacy v1/v2 saves retain positions and contents while assigning old machines to the nearest chunk-bottom layer.
 - FactoryMachine stores an explicit layer index, and miner/belt/storage transfer checks are layer-local. Cross-layer movement still requires an explicit elevator/chute node.
 - Press B to enter the orthographic top-down factory build view. WASD pans, mouse wheel zooms, Page Up/Down switches layers, R rotates facing, left click places the selected factory machine, right click removes it, and B/Escape exits. Machine models assigned to other floors are hidden in this view. Horizontal chunk streaming follows the build camera while this mode is active.
 - The legacy GridPos2D contract remains for pure 2D factory coordinates and future logistics; Unity presentation retains GridPos3D so every machine maps to its exact voxel cell.

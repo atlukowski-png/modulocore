@@ -23,7 +23,7 @@ CODE MAP — OPEN ONLY WHAT MATCHES THE TASK
 - 9mm pistol view model, hitscan, and damage interface: Assets/_Project/Scripts/Game/GlockWeapon.cs
 - Dynamite voxel fuses and area explosions: Assets/_Project/Scripts/Game/DynamiteSystem.cs
 - Pure deterministic factory machine/inventory simulation: Assets/_Project/Scripts/FactorySim/FactoryContracts.cs and FactorySimulation.cs
-- Factory machine placement, 10-voxel layer assignment/foundation checks, active-layer visuals, top-down build mode bridge, and state persistence: Assets/_Project/Scripts/Game/FactoryGridController.cs
+- Factory machine placement, chunk-bottom 16-voxel layer assignment/foundation checks, active-layer visuals, top-down build mode bridge, save migration, and state persistence: Assets/_Project/Scripts/Game/FactoryGridController.cs
 
 DO NOT SPEND CONTEXT ON GENERATED OR INCIDENTAL FILES
 Treat these as generated/local output; do not inspect them unless the task is specifically about build/import/cache/editor state:
@@ -42,10 +42,12 @@ UNITY FILE READING RULES
 - Never treat a package cache as proof that a package is declared by the project.
 
 FACTORY LAYERS AND BUILD MODE
-- Factory layer spacing is 10 world voxels, anchored to the voxel row immediately above the deterministic player spawn surface. Layer indices -3..+3 map to build-cell Y = layerOriginY + layerIndex * 10.
-- Newly placed factory machines must occupy that selected layer plane and have a non-Air voxel directly beneath the machine cell. Higher/lower layers require a constructed supporting floor.
+- Factory layers align to the bottom Y boundary of 16-voxel chunks: build-cell Y = layerIndex * 16. Available indices are -2..+2; chunk Y=-3 is streamed to provide support beneath the lowest floor.
+- The protected starting plains site is flat at terrain Y=15, placing its first build plane at Y=16. New machines must occupy the selected chunk-bottom plane and have solid ground directly underneath.
 - B toggles an orthographic top-down factory build view. WASD pans, mouse wheel zooms, Page Up/Down changes layer, R rotates facing, left click places the selected factory machine, right click removes a factory machine, and B/Escape exits.
-- The top-down view hides machine models assigned to other layers; simulation transfers remain within the same explicit layer. Existing v1 factory save files are migrated by deriving their nearest layer while preserving their stored machine positions and contents.
+- The top-down view hides other-layer machine models and renders a horizontal floor slice. Simulation transfers remain layer-local. Existing v1/v2 saves retain machine voxel positions and contents while migrating to chunk-layer metadata.
+- Belts can feed a perpendicular next belt for a 90-degree turn; immediate 180-degree reversals are rejected.
+- Terrain includes Plains, Mountains, Ocean, and River biomes. Water is non-solid and rendered separately without a MeshCollider.
 
 IMPLEMENTATION RULES
 - Keep the 16x16x16 chunk and flat byte-array architecture.

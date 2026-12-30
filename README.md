@@ -4,8 +4,8 @@ Project Reclaim is a Unity 6.7 first-person factory-automation, voxel-world, and
 
 ## Current playable slice
 - Player-centered horizontal chunk streaming with 16 x 16 x 16 voxel chunks.
-- A configurable fixed vertical band, now chunk Y = -2 through +2 to support stacked factory layers.
-- Seeded Perlin rolling terrain and a noisy underground cavern.
+- A configurable fixed vertical band, now chunk Y = -3 through +2; the extra lower chunk provides support for the lowest factory floor.
+- Deterministic Plains, Mountains, Ocean, and River biomes, seeded Perlin terrain, sea-level water, and a noisy underground cavern.
 - One face-culled mesh and MeshCollider per loaded chunk. No GameObject-per-voxel system.
 - First-person CharacterController with mouse look, walking, sprinting, jumping, digging, and FactoryFloor placement.
 - Runtime-generated tile textures for the basic block set, including natural stone, deep rock, dirt, grass, sand, gravel, wood, planks, brick, dynamite, alien chitin, and industrial metal.
@@ -46,8 +46,15 @@ Project Reclaim is a Unity 6.7 first-person factory-automation, voxel-world, and
 - Modified chunks autosave every 25 seconds, when unloaded, on application pause/quit, or manually with F5.
 - Save directory: Application.persistentDataPath/ProjectReclaim/World_<seed>/.
 
+## Terrain biomes and water
+- **Plains:** mostly level grassland; the protected starting area is flat at Y=15, aligned to the Y=16 factory floor.
+- **Mountains:** broad rocky ridges and peaks above the plains.
+- **Ocean:** lowered sandy seabeds filled with water to Y=15.
+- **Rivers:** warped, winding gravel channels filled to the same waterline.
+- Water uses appended voxel ID 19, is non-solid for support and raycast logic, and is rendered in a separate translucent surface/shoreline mesh without a MeshCollider.
+
 ## Procedural materials
-Fourteen tileable 128 x 128 textures are generated at runtime from the world seed for terrain, industrial, explosive, and factory machine material families. Chunk face UVs span one texture tile per voxel face. No external image assets or new packages are required.
+Fourteen tileable 128 x 128 textures are generated at runtime from the world seed for terrain, industrial, explosive, and factory machine material families. Water uses its own translucent material.
 
 
 ## Inventory, crafting, and combat prototype
@@ -62,8 +69,8 @@ Fourteen tileable 128 x 128 textures are generated at runtime from the world see
 - Inventory thumbnails are captured once at runtime from 3D block/item models with a transparent background and a fixed isometric orthographic view. The gameplay camera excludes the dedicated preview layer.
 
 ## Stacked factory layers and build mode
-- Factory layers are separated by 10 voxel levels. Layer 0 is anchored to the first spawn surface; layers -3 through +3 are available in the current streamed vertical band.
-- Newly placed factory machines must occupy the active layer height and have a solid voxel directly underneath. Build a solid platform before placing machines on an elevated layer.
+- Factory layers sit at the bottom Y boundary of every 16-voxel chunk: world Y = layer index x 16. Available build layers are -2 through +2; chunk Y=-3 is streamed to support the lowest floor.
+- The starting plains site is flat at terrain Y=15, so the first build plane is Y=16. Machines must occupy the active chunk-bottom plane and have solid ground directly underneath. Build a solid platform before placing machines on an elevated layer.
 - Press B for a Factorio-style orthographic top-down view. WASD pans, the mouse wheel zooms, Page Up/Down changes the active layer, R changes machine facing, left click places the selected factory machine, and right click removes a machine.
 - The top-down view shows machine models for the selected layer only. Factory transfers are layer-local; machines cannot pass items between floors without a future elevator/chute system.
 
@@ -71,7 +78,7 @@ Fourteen tileable 128 x 128 textures are generated at runtime from the world see
 - Factory blocks: Infinite Iron Ore Node, Miner, Conveyor Belt, and Storage Container. They are placeable inventory items and use a separate machine-state save file, while their block occupancy is still part of the saved voxel chunks.
 - Press R while holding a factory block to cycle its facing North -> East -> South -> West. For the Miner, facing is the output direction; its input is directly behind it. Place an Infinite Iron Ore Node behind the Miner and a Conveyor Belt directly in front, with the belt facing the same way.
 - A Miner produces one Iron Ore item per second when the input node and aligned output belt are present. It does not consume the infinite node.
-- Each Conveyor Belt has a one-item buffer and moves iron forward one adjacent belt per 0.1-second factory tick. A visible iron nugget appears on a belt while its buffer is occupied. Belts must face the same direction to connect.
+- Each Conveyor Belt has a one-item buffer and moves iron one adjacent cell per 0.1-second tick. A belt outputs along its facing; the next belt can face a different direction to make a 90-degree corner, and its facing sets onward flow. Immediate 180-degree reversals are rejected. A visible iron nugget appears while occupied.
 - A Storage Container faces the same direction as the incoming belt. Its input port is on the back side; it accepts Iron Ore from the belt in front of that input, and stores up to 256 ore. The forward output port is present but disabled for now.
 - The top-left factory HUD reports the total Iron Ore currently stored across containers.
 - Machine direction, miner cooldown, conveyor contents, and storage counts are saved in factory_buildings.json beside world chunk saves. Machines remain in the simulation while their terrain chunks stream out. Existing version 1 inventory saves are upgraded without replacing the existing player items.

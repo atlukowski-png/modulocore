@@ -28,7 +28,7 @@ Before changing a major system, consult:
 ### Factory simulation
 - All factory simulation logic belongs in Assets/_Project/Scripts/FactorySim and Reclaim.FactorySim.
 - FactorySim must have no UnityEngine references and keep noEngineReferences enabled.
-- Factory logistics use 2D grids on fixed Y layers. Layer spacing is ten voxels; every placed machine requires a solid support voxel directly below it.
+- Factory logistics use 2D grids on fixed Y layers. Each layer is aligned to the bottom Y boundary of a 16-voxel chunk; every placed machine requires a solid support voxel directly below it.
 - Cross-layer movement uses explicit elevator/chute nodes, not arbitrary physics.
 - Conveyor item movement is simulation-driven, not Rigidbody-driven.
 

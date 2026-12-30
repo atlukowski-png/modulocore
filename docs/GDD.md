@@ -14,7 +14,7 @@ Restore a lost human space-mining export planet overrun by an ancient bio-gothic
 - Infinite deep ore nodes provide long-term resource supply.
 - Reclaimed ruins offer pre-built extraction/refining infrastructure at hazardous fixed locations.
 - Scratch-built outposts cost more but allow better placement and defensive layouts.
-- Factory logistics are 2.5D: discrete 2D grids stacked every 10 voxel levels. Each layer is a fixed horizontal build plane and every machine requires a solid floor voxel beneath it. Elevated floors need constructed support; explicit elevators and chutes will connect layers.
+- Factory logistics are 2.5D: discrete 2D grids stacked at the bottom Y boundary of each 16-voxel chunk. Every machine requires a solid floor voxel beneath it. Elevated floors need constructed support; explicit elevators and chutes will connect layers.
 
 ## Enemy archetypes
 - **Swarmers:** fast melee rushers that can climb short voxel ledges.
@@ -30,7 +30,7 @@ Enemy evolution should be driven primarily by active power draw and industrial o
 The first sandbox inventory uses 27 storage slots, a nine-slot hotbar, stack management, item drops/pickups, and a 2 x 2 player crafting grid. The initial item set includes basic terrain and industrial blocks, wood/planks/bricks, dynamite, gunpowder, metal ingots, 9mm rounds, and a compact 9mm sidearm. Dynamite is a placeable timed voxel explosive with a five-second fuse. The sidearm is a basic hitscan prototype; full enemy combat and weapon progression remain future work.
 
 ## First factory extraction prototype
-The first factory network is a simple cardinal-direction grid assigned to explicit 10-voxel vertical layers, with a Factorio-style top-down build mode for working on one layer at a time. An Infinite Iron Ore Node acts as an inexhaustible deposit. A Miner placed next to it takes its input from the cell behind its facing and sends Iron Ore to a matching Conveyor Belt in front. Belts move items along their facing direction. Storage Containers accept items through their rear input port and retain stock; their forward output is present but inactive in this first milestone.
+The first factory network is a cardinal-direction grid assigned to chunk-bottom vertical layers, with a Factorio-style top-down build mode for working on one layer at a time. Conveyor belts can route through 90-degree turns as the next belt's facing sets onward direction.
 
 ## Current prototype focus
-The current playable prototype includes a first-person player, streamed voxel terrain, inventory/crafting, starter equipment, a cardinal-direction iron extraction chain, 10-voxel factory layers, and a top-down layer build view. Elevators/chutes for cross-layer logistics, power networks, and combat enemies remain later milestones.
+The current playable prototype includes a first-person player, streamed voxel terrain with Plains, Mountains, Ocean, and River biomes, translucent non-solid water, inventory/crafting, starter equipment, a turning iron-conveyor chain, chunk-bottom factory layers, and a top-down layer build view. Elevators/chutes for cross-layer logistics, power networks, and combat enemies remain later milestones.
