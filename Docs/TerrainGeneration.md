@@ -4,7 +4,7 @@
 
 The broad regional field still controls the five main plateau levels (sea level ±2 chunk layers). A second, shorter-scale warp field modifies the regional layer coordinate before terrace selection. This changes where neighboring flat regions meet without replacing the original large-scale biome layout.
 
-Each of the five terrace layers uses its own deterministic Perlin detail field. Detail is multiplied by the transition/hill mask, so broad flat interiors retain their exact chunk-bottom heights. The detail becomes visible around terraces and rolling regions rather than roughening every factory platform.
+Each of the five terrace layers uses its own deterministic Perlin detail field. Adjacent layer fields blend by the continuous regional coordinate, avoiding a noise discontinuity when the selected flat-layer index changes. Detail is multiplied by the transition/hill mask, so broad flat interiors retain their exact chunk-bottom heights. The detail becomes visible around terraces and rolling regions rather than roughening every factory platform.
 
 ## Cliff transitions and overhangs
 
