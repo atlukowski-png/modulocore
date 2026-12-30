@@ -11,6 +11,8 @@ namespace Reclaim.FactorySim
         public const int MinerProductionIntervalTicks = 10;
         public const int ConveyorBufferCapacity = 1;
         public const int StorageContainerCapacity = 256;
+        public const int SmelterInputCapacity = 1;
+        public const int SmelterProcessingIntervalTicks = 30;
     }
 
     public enum CardinalDir : byte
@@ -37,7 +39,8 @@ namespace Reclaim.FactorySim
         RefinedAlloy = 2,
         PowerCell = 3,
         AmmoPack = 4,
-        IronOre = 5
+        IronOre = 5,
+        IronIngot = 6
     }
 
     public enum BuildingType : byte
@@ -50,7 +53,8 @@ namespace Reclaim.FactorySim
         DefenseTurret = 5,
         InfiniteIronOreNode = 6,
         Miner = 7,
-        StorageContainer = 8
+        StorageContainer = 8,
+        Smelter = 9
     }
 
     /// <summary>Legacy 2.5D position for layer-based factory logistics.</summary>
