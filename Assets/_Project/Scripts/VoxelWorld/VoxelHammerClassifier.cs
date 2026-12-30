@@ -230,6 +230,90 @@ namespace Reclaim.VoxelWorld
         }
 
         /// <summary>
+        /// Matches two perpendicular cardinal ramps whose high edges both face the
+        /// same exposed FullBlock. Both ramps become point/outer corners at the shared
+        /// world vertex; the FullBlock becomes the matching inner/L corner.
+        /// The same mapping is mirrored for cave ceilings.
+        /// </summary>
+        public static bool TryBuildTwoCardinalRampConvergence(
+            int centerX, int centerY, int centerZ,
+            int firstDirection, int secondDirection,
+            Func<int, int, int, bool> isSolid,
+            Func<int, int, int, VoxelHammerState> getBaseState,
+            out VoxelHammerState centerShape,
+            out VoxelHammerState firstRampShape,
+            out VoxelHammerState secondRampShape)
+        {
+            centerShape = VoxelHammerState.FullBlock;
+            firstRampShape = VoxelHammerState.FullBlock;
+            secondRampShape = VoxelHammerState.FullBlock;
+
+            if ((uint)firstDirection >= 4u ||
+                (uint)secondDirection >= 4u ||
+                firstDirection == secondDirection ||
+                isSolid == null || getBaseState == null)
+                return false;
+
+            int directionDifference = Math.Abs(firstDirection - secondDirection);
+            if (directionDifference != 1 && directionDifference != 3)
+                return false;
+
+            if (!isSolid(centerX, centerY, centerZ) ||
+                getBaseState(centerX, centerY, centerZ) != VoxelHammerState.FullBlock ||
+                !TryGetExposedSurfaceOrientation(
+                    centerX, centerY, centerZ, isSolid, out bool ceiling))
+                return false;
+
+            int firstDx = DirectionX[firstDirection];
+            int firstDz = DirectionZ[firstDirection];
+            int secondDx = DirectionX[secondDirection];
+            int secondDz = DirectionZ[secondDirection];
+            int firstX = centerX - firstDx;
+            int firstZ = centerZ - firstDz;
+            int secondX = centerX - secondDx;
+            int secondZ = centerZ - secondDz;
+
+            if (!isSolid(firstX, centerY, firstZ) ||
+                !isSolid(secondX, centerY, secondZ) ||
+                !TryGetCardinalRamp(
+                    getBaseState(firstX, centerY, firstZ),
+                    out bool firstCeiling, out int firstRampDirection) ||
+                !TryGetCardinalRamp(
+                    getBaseState(secondX, centerY, secondZ),
+                    out bool secondCeiling, out int secondRampDirection) ||
+                firstRampDirection != firstDirection ||
+                secondRampDirection != secondDirection ||
+                firstCeiling != ceiling || secondCeiling != ceiling)
+                return false;
+
+            // Incoming East meets the center's west edge; incoming North meets
+            // the center's south edge. The perpendicular pair defines one corner.
+            int centerCornerX =
+                firstDirection == 1 || secondDirection == 1 ? 0 : 1;
+            int centerCornerZ =
+                firstDirection == 0 || secondDirection == 0 ? 0 : 1;
+            int centerCorner = GetCornerIndex(centerCornerX, centerCornerZ);
+
+            // Move the shared world-space vertex into each ramp's local coordinates.
+            int firstCornerX = centerCornerX + firstDx;
+            int firstCornerZ = centerCornerZ + firstDz;
+            int secondCornerX = centerCornerX + secondDx;
+            int secondCornerZ = centerCornerZ + secondDz;
+            if ((uint)firstCornerX > 1u || (uint)firstCornerZ > 1u ||
+                (uint)secondCornerX > 1u || (uint)secondCornerZ > 1u)
+                return false;
+
+            centerShape = GetInnerCornerState(ceiling, centerCorner);
+            firstRampShape = GetOuterCornerState(
+                ceiling, GetCornerIndex(firstCornerX, firstCornerZ));
+            secondRampShape = GetOuterCornerState(
+                ceiling, GetCornerIndex(secondCornerX, secondCornerZ));
+            return centerShape != VoxelHammerState.FullBlock &&
+                   firstRampShape != VoxelHammerState.FullBlock &&
+                   secondRampShape != VoxelHammerState.FullBlock;
+        }
+
+        /// <summary>
         /// Detects a 45-degree diagonal over-extension pattern inside a 2x2 X/Z
         /// footprint. Two opposite cells are inner/L corners whose low corner points
         /// to the footprint's shared center vertex; the other two cells are exposed

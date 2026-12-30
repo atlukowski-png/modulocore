@@ -982,6 +982,55 @@ namespace Reclaim.VoxelWorld
                 }
             }
 
+            // Two perpendicular cardinal ramps rising into the same exposed
+            // FullBlock become two point corners and one inner/L corner.
+            // The one-cell X/Z margin catches triples split across chunk boundaries.
+            for (int y = 0; y < VoxelConstants.ChunkSize; y++)
+            for (int z = origin.z - 1;
+                 z <= origin.z + VoxelConstants.ChunkSize;
+                 z++)
+            for (int x = origin.x - 1;
+                 x <= origin.x + VoxelConstants.ChunkSize;
+                 x++)
+            {
+                for (int firstDirection = 0; firstDirection < 4; firstDirection++)
+                for (int secondDirection = firstDirection + 1;
+                     secondDirection < 4;
+                     secondDirection++)
+                {
+                    if (!VoxelHammerTransitionRules.TryBuildTwoCardinalRampConvergence(
+                            x, origin.y + y, z,
+                            firstDirection, secondDirection,
+                            isSolidForTransition, baseHammerSampler,
+                            out VoxelHammerState centerShape,
+                            out VoxelHammerState firstRampShape,
+                            out VoxelHammerState secondRampShape))
+                        continue;
+
+                    int firstDx = firstDirection == 1 ? 1 :
+                                  firstDirection == 3 ? -1 : 0;
+                    int firstDz = firstDirection == 0 ? 1 :
+                                  firstDirection == 2 ? -1 : 0;
+                    int secondDx = secondDirection == 1 ? 1 :
+                                   secondDirection == 3 ? -1 : 0;
+                    int secondDz = secondDirection == 0 ? 1 :
+                                   secondDirection == 2 ? -1 : 0;
+
+                    RecordTransitionOverride(
+                        x, origin.y + y, z, centerShape,
+                        origin, _transitionHammerOverrideScratch,
+                        _transitionHammerOverrideFlagsScratch);
+                    RecordTransitionOverride(
+                        x - firstDx, origin.y + y, z - firstDz, firstRampShape,
+                        origin, _transitionHammerOverrideScratch,
+                        _transitionHammerOverrideFlagsScratch);
+                    RecordTransitionOverride(
+                        x - secondDx, origin.y + y, z - secondDz, secondRampShape,
+                        origin, _transitionHammerOverrideScratch,
+                        _transitionHammerOverrideFlagsScratch);
+                }
+            }
+
             for (int y = 0; y < VoxelConstants.ChunkSize; y++)
             for (int z = 0; z < VoxelConstants.ChunkSize; z++)
             for (int x = 0; x < VoxelConstants.ChunkSize; x++)

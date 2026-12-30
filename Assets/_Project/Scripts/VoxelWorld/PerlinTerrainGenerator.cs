@@ -336,6 +336,11 @@ namespace Reclaim.VoxelWorld
                     : VoxelType.DeepRock;
             }
 
+            // Deterministic winding caves are carved only well below the ground.
+            // Global coordinates make tunnel paths continuous across chunk boundaries.
+            if (IsSpaghettiCave(worldX, worldY, worldZ, profile))
+                return VoxelType.Air;
+
             if (worldY >= -30 && worldY <= -18)
             {
                 float dx = (worldX - _spawnX) / 14f;
@@ -352,6 +357,44 @@ namespace Reclaim.VoxelWorld
             if (worldY >= profile.SurfaceHeight - 2)
                 return VoxelType.Dirt;
             return worldY <= -9 ? VoxelType.DeepRock : VoxelType.NaturalStone;
+        }
+
+        private bool IsSpaghettiCave(
+            int worldX, int worldY, int worldZ, ColumnProfile profile)
+        {
+            const int minimumRoofThickness = 8;
+            const int maximumCaveDepth = 42;
+            const int minimumWorldY = -42;
+            const float caveFrequency = 1f / 46f;
+            const float tunnelTolerance = 0.052f;
+
+            int depthBelowSurface = profile.SurfaceHeight - worldY;
+            if (depthBelowSurface < minimumRoofThickness ||
+                depthBelowSurface > maximumCaveDepth ||
+                worldY < minimumWorldY)
+                return false;
+
+            int spawnDx = worldX - _spawnX;
+            int spawnDz = worldZ - _spawnZ;
+            if (spawnDx * spawnDx + spawnDz * spawnDz < 60 * 60)
+                return false;
+
+            // Three differently seeded Perlin projections are skewed through the
+            // third world axis. Intersections of the two difference bands form
+            // narrow winding 3D curves instead of broad cellular chambers.
+            float x = worldX;
+            float y = worldY;
+            float z = worldZ;
+            float fieldXY = SampleNoise(
+                x + z * 0.31f, y - z * 0.23f, caveFrequency, 20);
+            float fieldYZ = SampleNoise(
+                y + x * 0.27f, z - x * 0.31f, caveFrequency, 21);
+            float fieldZX = SampleNoise(
+                z + y * 0.19f, x - y * 0.29f, caveFrequency, 22);
+
+            float ridgeA = Mathf.Abs(fieldXY - fieldYZ);
+            float ridgeB = Mathf.Abs(fieldYZ - fieldZX);
+            return ridgeA < tunnelTolerance && ridgeB < tunnelTolerance;
         }
 
         private BaseSurfaceProfile GetBaseSurfaceProfile(int worldX, int worldZ)
