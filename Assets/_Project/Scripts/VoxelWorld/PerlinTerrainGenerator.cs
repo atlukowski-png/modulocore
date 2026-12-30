@@ -251,10 +251,24 @@ namespace Reclaim.VoxelWorld
 
             bool aboveSolid = VoxelConstants.IsSolid(sampleVoxel(worldX, worldY + 1, worldZ));
             bool belowSolid = VoxelConstants.IsSolid(sampleVoxel(worldX, worldY - 1, worldZ));
-            bool floorSurface = !aboveSolid && belowSolid;
-            bool caveCeiling = !belowSolid && aboveSolid;
-            if (!floorSurface && !caveCeiling)
+            if (aboveSolid == belowSolid)
                 return VoxelHammerState.FullBlock;
+
+            return GetHammerStateForSurface(
+                worldX, worldY, worldZ, aboveSolid, sampleVoxel);
+        }
+
+        /// <summary>
+        /// Classifies a voxel already known by the caller to be solid with exactly
+        /// one solid vertical neighbor. The chunk builder uses direct local reads for
+        /// that inexpensive exposure test, avoiding delegate calls for interior voxels.
+        /// </summary>
+        public VoxelHammerState GetHammerStateForSurface(
+            int worldX, int worldY, int worldZ, bool caveCeiling,
+            System.Func<int, int, int, VoxelType> sampleVoxel)
+        {
+            if (sampleVoxel == null)
+                sampleVoxel = Sample;
 
             if (!HasSurfaceNeighborWithinOneStep(
                     worldX, worldY, worldZ, caveCeiling, sampleVoxel))

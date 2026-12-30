@@ -611,17 +611,31 @@ namespace Reclaim.VoxelWorld
                 return sampled;
             };
 
-            // Classify all generated exposed surfaces, not only the world-height surface.
-            // This deliberately includes cave floors and cave ceilings for visual testing.
+            // Classify only exposed floors and cave ceilings. Most voxels are interior
+            // rock, so detect exposure with direct local ChunkData reads before calling
+            // the expensive shared-corner classifier.
             for (int y = 0; y < VoxelConstants.ChunkSize; y++)
             for (int z = 0; z < VoxelConstants.ChunkSize; z++)
             for (int x = 0; x < VoxelConstants.ChunkSize; x++)
             {
                 if (!VoxelConstants.IsSolid(chunk.Get(x, y, z)))
                     continue;
-                Vector3Int worldPosition = origin + new Vector3Int(x, y, z);
-                VoxelHammerState state = _terrain.GetHammerState(
-                    worldPosition.x, worldPosition.y, worldPosition.z, chunkSampler);
+
+                int worldX = origin.x + x;
+                int worldY = origin.y + y;
+                int worldZ = origin.z + z;
+                bool aboveSolid = y + 1 < VoxelConstants.ChunkSize
+                    ? VoxelConstants.IsSolid(chunk.Get(x, y + 1, z))
+                    : VoxelConstants.IsSolid(chunkSampler(worldX, worldY + 1, worldZ));
+                bool belowSolid = y > 0
+                    ? VoxelConstants.IsSolid(chunk.Get(x, y - 1, z))
+                    : VoxelConstants.IsSolid(chunkSampler(worldX, worldY - 1, worldZ));
+
+                if (aboveSolid == belowSolid)
+                    continue;
+
+                VoxelHammerState state = _terrain.GetHammerStateForSurface(
+                    worldX, worldY, worldZ, aboveSolid, chunkSampler);
                 if (state != VoxelHammerState.FullBlock)
                     chunk.SetHammerState(x, y, z, state);
             }
