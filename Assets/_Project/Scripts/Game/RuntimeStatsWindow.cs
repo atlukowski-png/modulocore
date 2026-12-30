@@ -107,7 +107,7 @@ namespace Reclaim.Game
             _lines[13] = $"GREEDY MESH Faces {VoxelWorldDiagnostics.LastGreedySourceFaces:N0} -> quads {VoxelWorldDiagnostics.LastGreedyQuads:N0} | Saved ~{VoxelWorldDiagnostics.LastGreedyVerticesSaved:N0} verts / {VoxelWorldDiagnostics.LastGreedyTrianglesSaved:N0} tris | Solid-chunk fast path {(VoxelWorldDiagnostics.LastUsedSolidChunkFastPath ? "YES" : "no")}";
             _lines[14] = $"DRAW MODE   Terrain texture-array material {(VoxelWorldDiagnostics.SingleMaterialTerrainRendering ? "ACTIVE: 1 material / 1 submesh per chunk" : "OFF: legacy material submeshes")} | Water remains separate";
             _lines[15] = $"COLUMN BATCH  Render groups {VoxelWorldDiagnostics.RenderColumnGroups:N0} | vertical chunks consolidated by X/Z | Combine avg/peak {VoxelWorldDiagnostics.AverageColumnCombineMs:F3}/{VoxelWorldDiagnostics.PeakColumnCombineMs:F3} ms";
-            _lines[16] = $"BINARY/BURST  {(ChunkMesher.LastBurstJobUsed ? "JOB ACTIVE" : "SCALAR FALLBACK")} | Compiler {(ChunkMesher.LastBurstCompilerEnabled ? "ON" : "OFF")} | Tasks {ChunkMesher.LastBurstTaskCount:N0} | Job {ChunkMesher.LastBurstJobMilliseconds:F3} ms | Visible cells {ChunkMesher.LastBinaryVisibleFaces:N0}";
+            _lines[16] = $"BINARY/BURST  {(ChunkMesher.LastBurstJobUsed ? "JOB COMPLETED" : "SCALAR FALLBACK")} | Burst setting {(ChunkMesher.LastBurstCompilerEnabled ? "ON" : "OFF")} | Rows {ChunkMesher.LastBurstTaskCount:N0} | Job span {ChunkMesher.LastBurstJobMilliseconds:F3} ms | Visible cells {ChunkMesher.LastBinaryVisibleFaces:N0}";
         }
 
         private static string FormatTime(ProfilerRecorder recorder)
