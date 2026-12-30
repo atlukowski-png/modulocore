@@ -124,7 +124,12 @@ namespace Reclaim.VoxelWorld
                 return false;
             }
 
-            encoded = Mathf.Clamp(Mathf.RoundToInt(MedianFour(a, b, c, d) * 2f), 0, 2);
+            // A shared floor vertex is the lowest compatible height across its
+            // four incident columns. A shared cave-ceiling vertex is the highest.
+            // Median averaging invents unsupported half-voxel vertices and makes
+            // neighboring slopes disagree about their common corner.
+            int sharedLevel = ceiling ? max : min;
+            encoded = Mathf.Clamp(sharedLevel * 2, 0, 2);
             return true;
         }
 
@@ -149,19 +154,5 @@ namespace Reclaim.VoxelWorld
             return 0;
         }
 
-        private static float MedianFour(int a, int b, int c, int d)
-        {
-            if (a > b) Swap(ref a, ref b);
-            if (c > d) Swap(ref c, ref d);
-            if (a > c) Swap(ref a, ref c);
-            if (b > d) Swap(ref b, ref d);
-            if (b > c) Swap(ref b, ref c);
-            return (b + c) * 0.5f;
-        }
-
-        private static void Swap(ref int a, ref int b)
-        {
-            int t = a; a = b; b = t;
-        }
     }
 }

@@ -16,14 +16,26 @@ Inspect all 8 horizontally adjacent columns (cardinals and diagonals) across the
 
 ## Four-corner rule
 
-Each of the four corners (SW, SE, NE, NW) has a fixed baked list of the four X/Z columns meeting at that grid vertex. Their local vertical occupancy is reduced to a relative surface level:
+Each of the four corners (SW, SE, NE, NW) has a fixed baked list of the four X/Z columns meeting at that grid vertex. The ordering matches the mesher's original spatial corners exactly:
 
-- Floors: a solid cell at Y+1 is level 2, a solid cell at Y is level 1, a solid cell only at Y-1 is level 0. An empty column is neutral at level 1.
-- Cave ceilings: a solid cell at Y-1 is level -1, a solid cell at Y is level 0, and a solid cell only at Y+1 is level 1. An empty column is neutral at level 0.
+- SW -> local (0, 0, 0)
+- SE -> local (1, 0, 0)
+- NE -> local (1, 0, 1)
+- NW -> local (0, 0, 1)
 
-For each corner, the rule sorts the four levels and takes the median (the mean of the two middle values). It clamps that median to the current voxel's vertical interval and quantizes it to the existing packed corner values 0, 1, or 2 (base, half, top). A corner whose four samples span more than one voxel is invalid; any invalid corner makes the entire voxel FullBlock, leaving a vertical cliff instead of fabricating an intersecting ramp. All-flat floor/ceiling patterns use FullBlock directly. Empty columns do not pull the surface into open air.
+For each of those four columns, the 3x3x3 stencil provides a relative integer surface level:
 
-This is a fixed local rule evaluator, not an exhaustive 2^27-entry lookup table. Its input is exactly one 3x3x3 occupancy mask; its output is one existing VoxelHammerState. The generated state is baked into chunk data during generation and persists through the existing chunk snapshot format.
+- Floors: below-only = 0, same-level = 1, above = 2. Empty columns are neutral at 1.
+- Cave ceilings: below = -1, same-level = 0, above = 1. Empty columns are neutral at 0.
+
+The four samples must span no more than one voxel (max - min <= 1). The shared vertex is not an average:
+
+- Floor corner = the **minimum** of the four levels.
+- Cave-ceiling corner = the **maximum** of the four levels.
+
+This is the common intersection height needed by all cells sharing that grid vertex. The selected level is encoded as 0 or 2 (base or top). Generated occupancy rules do not invent half-height (1) vertices; those are reserved for manually authored hammer states. If the four columns span two or more voxels, the corner is invalid and that voxel remains FullBlock. Empty columns are neutral, so they do not create an artificial midpoint.
+
+All four corners must be valid for the voxel to receive a packed corner shape. This keeps the rule local, deterministic, and independent of terrain-noise or biome information.
 
 ## Geometry and persistence
 
@@ -39,9 +51,9 @@ The classifier's fixed local rule contract covers these occupancy cases:
 
 - Flat exposed floor and flat cave ceiling -> FullBlock geometry (no packed shape state).
 - Isolated exposed floor / ceiling with no horizontal support in the stencil -> bottom / top half slab.
-- A one-voxel neighboring step -> packed corner shape when every corner's four samples fit within a one-voxel range.
+- A one-voxel neighboring step -> packed corner shape using the minimum floor height / maximum ceiling height at each shared vertex.
 - A mixed lower-and-upper corner spanning two voxels -> FullBlock fallback for that voxel.
-- An empty adjacent column -> neutral sample; no ramp extends into open air.
+- An empty adjacent column -> neutral sample; it does not create a half-height corner.
 - The same occupancy pattern is independent of terrain biome and noise source because the classifier consumes only the captured 27-bit mask.
 
 These are deterministic rule expectations, not a claim that Unity compilation, mesh-collider behavior, or Play Mode visual tests have been run.
