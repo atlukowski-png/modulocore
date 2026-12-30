@@ -453,11 +453,11 @@ namespace Reclaim.VoxelWorld
         {
             return state switch
             {
-                VoxelHammerState.RampEast:
+                VoxelHammerState.RampEast => 1,
                 VoxelHammerState.RampCeilingEast => 1,
-                VoxelHammerState.RampSouth:
+                VoxelHammerState.RampSouth => 2,
                 VoxelHammerState.RampCeilingSouth => 2,
-                VoxelHammerState.RampWest:
+                VoxelHammerState.RampWest => 3,
                 VoxelHammerState.RampCeilingWest => 3,
                 _ => 0
             };
