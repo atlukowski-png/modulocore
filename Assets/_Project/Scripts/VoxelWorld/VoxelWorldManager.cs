@@ -1470,6 +1470,7 @@ namespace Reclaim.VoxelWorld
         private void OnDestroy()
         {
             SaveNow();
+            ChunkMesher.ReleaseJobBuffers();
 
             foreach (ChunkRenderData render in _renderData.Values)
             {

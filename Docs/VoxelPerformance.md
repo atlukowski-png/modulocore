@@ -15,8 +15,9 @@
 2. **Greedy meshing** — implemented. Coplanar full-block faces with matching materials are merged into rectangles; shaped voxels remain on the detailed path.
 3. **Empty and full chunk fast paths** — implemented. Empty chunks do not create render objects; all-full chunks only inspect boundary slices.
 4. **Vertical render aggregation** — implemented. Up to six vertical chunk meshes in one X/Z column combine into one renderer; source colliders and water remain independent.
-5. **Burst/Jobs + MeshData** — a strong future candidate for reducing CPU time in chunk meshing. It requires a data-oriented, UnityEngine-free meshing core and worker-safe buffers. The current mesher has static main-thread scratch buffers and must not be moved to jobs until those are removed or made per-job.
-6. **Binary/bitset face masks** — a strong future candidate for accelerating visibility and greedy-mask generation. Benchmark it against the current small 16³ chunk; bit tricks are not automatically faster for small chunks.
+5. **Binary face masks** — implemented. Each 16-bit row stores visible cells across a 16-wide chunk face. Greedy rectangles are extracted using bit runs and row-mask intersections rather than a per-cell byte mask.
+6. **Burst Jobs for visibility masks** — implemented. A Burst-compiled IJobFor processes face rows in parallel using native arrays. The job overlaps the existing main-thread ramp/corner emission; chunk-border and shaped-neighbor coverage still use the exact existing managed checks.
+7. **Burst + MeshData vertex emission** — future candidate. Shape polygon creation and final Mesh population remain on the main thread. A full MeshData rewrite should be measured separately and must preserve current normal, tangent, UV and diagonal behavior.
 7. **Occlusion culling** — potentially useful in enclosed caves but less predictable in open terrain. Measure before adding a portal or hierarchical occlusion system.
 8. **Larger horizontal mesh groups** — not enabled. Larger bounds reduce draw calls further but can make Unity draw hidden geometry whenever any part of a group is visible.
 9. **LOD / reduced detail** — not enabled because current requirements preserve full voxel geometry and material detail.
