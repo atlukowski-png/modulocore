@@ -7,7 +7,7 @@ namespace Reclaim.FactorySim
         public GridPos3D Position { get; }
         public int Layer { get; }
         public BuildingType Type { get; }
-        public CardinalDir Facing { get; }
+        public CardinalDir Facing { get; private set; }
         public ItemType BufferedItem { get; private set; }
         public int BufferCount { get; private set; }
         public ItemType InputBufferedItem { get; private set; }
@@ -55,6 +55,8 @@ namespace Reclaim.FactorySim
             BufferCount += count;
             return true;
         }
+
+        internal void SetFacing(CardinalDir facing) => Facing = facing;
 
         public void ClearBuffer() { BufferedItem = ItemType.None; BufferCount = 0; }
         public void ClearInputBuffer() { InputBufferedItem = ItemType.None; InputBufferCount = 0; }
@@ -134,6 +136,14 @@ namespace Reclaim.FactorySim
         public int BuildingCount => _buildings.Count;
         public bool TryGet(GridPos3D pos, out FactoryMachine machine) => _buildings.TryGetValue(pos, out machine);
         public bool Remove(GridPos3D pos) => _buildings.Remove(pos);
+
+        public bool TrySetFacing(GridPos3D pos, CardinalDir facing)
+        {
+            if (!_buildings.TryGetValue(pos, out FactoryMachine machine))
+                return false;
+            machine.SetFacing(facing);
+            return true;
+        }
 
         public bool TryPlace(
             GridPos3D pos, BuildingType type, CardinalDir facing,
