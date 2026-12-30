@@ -64,22 +64,19 @@ Manual H/middle-mouse hammer cycling stops at manual state 26. Hammering a gener
 
 ## Rule validation cases
 
-The classifier's fixed local rule contract covers these occupancy cases:
+The 3x3x3 stencil was tested with representative floor and ceiling neighborhoods. The tested mask-to-shape outcomes are:
 
-- Flat exposed floor and flat cave ceiling -> FullBlock geometry (no packed shape state).
-- Isolated exposed floor / ceiling with no horizontal support in the stencil -> bottom / top half slab.
-- A one-voxel neighboring step on one diagonal -> a packed corner only when all four blocks incident to its lattice vertex are present; otherwise the unsupported vertex remains at its original cube position.
-- A one-voxel cardinal step -> a packed edge ramp only at vertices with four incident supporting blocks; exposed edge vertices stay undeformed.
-- A one-, two-, or three-block junction -> every vertex with fewer than four incident supporting columns remains at its original position; no synthetic support is inferred.
-- A four-block interior junction -> the shared corner is computed from the same four world columns and the minimum floor / maximum ceiling rule, independently of which of the four blocks evaluates it.
-- A raised voxel surrounded by lower columns -> the candidate corner profile would put all four floor corners on the bottom ring. This zero-volume shape is rejected and the voxel remains a FullBlock, preserving the vertical cliff face. The mirrored cave-ceiling case (all four corners on the top ring) is rejected the same way.
-- A mixed lower-and-upper corner spanning two voxels at one shared vertex -> FullBlock fallback for that voxel. This is intentional: a single-cell shape cannot reach outside the current cell without creating a stretched or phantom vertex.
-- An empty adjacent column -> neutral sample; it does not create a ramp into open air.
-- The same occupancy pattern is independent of terrain biome and noise source because the classifier consumes only the captured 27-bit mask.
+| Neighborhood | 8-bit mask | Floor result | Ceiling result |
+|---|---:|---|---|
+| Flat platform | `0x00` | FullBlock | FullBlock |
+| Isolated surface voxel | `0xFF` | HalfSlabBottom | HalfSlabTop |
+| One diagonal support missing | `0x10` (floor) / `0x01` (ceiling) | Inner corner | Mirrored inner corner |
+| One cardinal support missing | `0x60` (floor) / `0x06` (ceiling) | Cardinal ramp | Mirrored cardinal ramp |
+| Opposite diagonal supports missing | `0x50` (floor) / `0x05` (ceiling) | Packed diagonal corners | Packed diagonal corners |
 
-The high-slope and diagonal rules were checked with mirrored floor and ceiling fixtures. The four-block deformation law additionally requires full support at each individual vertex: 0-3 incident columns leave that vertex on the original cube ring; exactly 4 columns permit the min/max height rule; flat, diagonal, cardinal, and cliff-edge patterns are checked in both floor and ceiling orientation. A two-voxel mixed corner still falls back to FullBlock. These deterministic occupancy checks do not claim Unity mesh, collider, or Play Mode validation.
+All eight vertex checks run for every eligible voxel. A floor lookup uses the top-ring deformation pattern and keeps the bottom ring anchored; a ceiling lookup uses the bottom-ring pattern and keeps the top ring anchored. This is why an isolated surface can safely become a half-slab even if the support count is also low around vertices on its anchored ring.
 
-These are deterministic rule expectations, not a claim that Unity compilation, mesh-collider behavior, or Play Mode visual tests have been run.
+The table contains both floor and ceiling results for all 256 possible raw masks. The entries were checked against the 26 existing manual shape layouts: all 26 shapes have matching deformation masks; the two opposite-diagonal patterns use the existing packed-corner encoding. Every output byte is within the existing state range 0-188. These are deterministic source-side neighborhood and lookup checks, not a Unity 6.7 compile, rendered-mesh, collider, or Play Mode test.
 
 ## Ramp walkability
 
