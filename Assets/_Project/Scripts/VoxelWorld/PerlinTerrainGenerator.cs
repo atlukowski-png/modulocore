@@ -116,9 +116,9 @@ namespace Reclaim.VoxelWorld
         }
 
         /// <summary>
-        /// Classifies only exact, non-overlapping neighborhood patterns.
-        /// Floors inspect the air band at the voxel's own Y; cave ceilings inspect
-        /// the mirrored air band immediately below the ceiling block.
+        /// Creates a shared-corner surface for one-step terrain transitions.
+        /// Every grid vertex is evaluated from the same four surrounding columns,
+        /// so all cells meeting at that vertex receive exactly the same world-space height.
         /// </summary>
         public VoxelHammerState GetHammerState(
             int worldX, int worldY, int worldZ,
@@ -127,8 +127,7 @@ namespace Reclaim.VoxelWorld
             if (sampleVoxel == null)
                 sampleVoxel = Sample;
 
-            VoxelType current = sampleVoxel(worldX, worldY, worldZ);
-            if (!VoxelConstants.IsSolid(current))
+            if (!VoxelConstants.IsSolid(sampleVoxel(worldX, worldY, worldZ)))
                 return VoxelHammerState.FullBlock;
 
             TerrainBiome biome = GetBiome(worldX, worldZ);
@@ -142,214 +141,220 @@ namespace Reclaim.VoxelWorld
             if (!floorSurface && !caveCeiling)
                 return VoxelHammerState.FullBlock;
 
-            int airBandY = caveCeiling ? worldY - 1 : worldY;
-            int airMask = BuildAirMask(worldX, airBandY, worldZ, sampleVoxel);
-
-            // Exterior corner: precisely three air cells in an L:
-            // one diagonal and its two neighboring cardinal cells. The other five
-            // horizontal neighbors are solid. This is tested before any ramp rule.
-            if (TryGetExactCornerState(airMask, caveCeiling, out VoxelHammerState corner))
-                return corner;
-
-            // Interior corner: exactly one diagonal air cell and seven solid neighbors.
-            if (TryGetExactInteriorCornerState(airMask, caveCeiling, out corner))
-                return corner;
-
-            // Straight ramp: precisely one cardinal air cell and the two diagonals
-            // beside it. The remaining five horizontal neighbors must all be solid.
-            // The three open cells must be a supported one-voxel landing strip.
-            if (TryGetExactEdgeAirSide(airMask, out int airSide) &&
-                HasFlatOneVoxelLanding(worldX, worldY, worldZ, airSide, caveCeiling, sampleVoxel))
-            {
-                int highSide = OppositeCardinal(airSide);
-                return GetDirectionalRamp(highSide, caveCeiling);
-            }
-
-            // With no cardinal neighbors, supported floors become bottom slabs and
-            // supported cave ceilings become top slabs.
-            int cardinalSolidMask = BuildCardinalSolidMask(
-                worldX, airBandY, worldZ, sampleVoxel);
-            if (cardinalSolidMask == 0)
+            // No horizontal same-height neighbors: preserve the requested isolated slab.
+            // A slab edge is a deliberate half-step, not a one-voxel ramp transition.
+            if (!HasSurfaceNeighborWithinOneStep(
+                    worldX, worldY, worldZ, caveCeiling, sampleVoxel))
                 return caveCeiling
                     ? VoxelHammerState.HalfSlabTop
                     : VoxelHammerState.HalfSlabBottom;
 
-            return VoxelHammerState.FullBlock;
-        }
+            // Surface corners are ordered SW, SE, NE, NW. Each value is 0 or 1
+            // voxel above the current block's base. The same grid point is sampled
+            // identically by every adjacent cell, including across chunk boundaries.
+            int southWest = GetSurfaceCornerHeight(
+                worldX, worldY, worldZ, 0, caveCeiling, sampleVoxel);
+            int southEast = GetSurfaceCornerHeight(
+                worldX, worldY, worldZ, 1, caveCeiling, sampleVoxel);
+            int northEast = GetSurfaceCornerHeight(
+                worldX, worldY, worldZ, 2, caveCeiling, sampleVoxel);
+            int northWest = GetSurfaceCornerHeight(
+                worldX, worldY, worldZ, 3, caveCeiling, sampleVoxel);
 
-        // Eight-bit mask around the voxel:
-        // N=1, E=2, S=4, W=8, NE=16, SE=32, SW=64, NW=128.
-        private static int BuildAirMask(
-            int worldX, int worldY, int worldZ,
-            System.Func<int, int, int, VoxelType> sampleVoxel)
-        {
-            int mask = 0;
-            if (!VoxelConstants.IsSolid(sampleVoxel(worldX, worldY, worldZ + 1))) mask |= 1;
-            if (!VoxelConstants.IsSolid(sampleVoxel(worldX + 1, worldY, worldZ))) mask |= 2;
-            if (!VoxelConstants.IsSolid(sampleVoxel(worldX, worldY, worldZ - 1))) mask |= 4;
-            if (!VoxelConstants.IsSolid(sampleVoxel(worldX - 1, worldY, worldZ))) mask |= 8;
-            if (!VoxelConstants.IsSolid(sampleVoxel(worldX + 1, worldY, worldZ + 1))) mask |= 16;
-            if (!VoxelConstants.IsSolid(sampleVoxel(worldX + 1, worldY, worldZ - 1))) mask |= 32;
-            if (!VoxelConstants.IsSolid(sampleVoxel(worldX - 1, worldY, worldZ - 1))) mask |= 64;
-            if (!VoxelConstants.IsSolid(sampleVoxel(worldX - 1, worldY, worldZ + 1))) mask |= 128;
-            return mask;
-        }
-
-        private static int BuildCardinalSolidMask(
-            int worldX, int worldY, int worldZ,
-            System.Func<int, int, int, VoxelType> sampleVoxel)
-        {
-            int mask = 0;
-            if (VoxelConstants.IsSolid(sampleVoxel(worldX, worldY, worldZ + 1))) mask |= 1;
-            if (VoxelConstants.IsSolid(sampleVoxel(worldX + 1, worldY, worldZ))) mask |= 2;
-            if (VoxelConstants.IsSolid(sampleVoxel(worldX, worldY, worldZ - 1))) mask |= 4;
-            if (VoxelConstants.IsSolid(sampleVoxel(worldX - 1, worldY, worldZ))) mask |= 8;
-            return mask;
-        }
-
-        private static bool TryGetExactCornerState(
-            int airMask, bool ceiling, out VoxelHammerState state)
-        {
-            switch (airMask)
+            if (!caveCeiling)
             {
-                // Exterior: one diagonal and its two adjacent cardinal air cells.
-                case 19:  state = ceiling ? VoxelHammerState.RampCeilingOuterNorthEast : VoxelHammerState.RampOuterNorthEast; return true;
-                case 38:  state = ceiling ? VoxelHammerState.RampCeilingOuterSouthEast : VoxelHammerState.RampOuterSouthEast; return true;
-                case 76:  state = ceiling ? VoxelHammerState.RampCeilingOuterSouthWest : VoxelHammerState.RampOuterSouthWest; return true;
-                case 137: state = ceiling ? VoxelHammerState.RampCeilingOuterNorthWest : VoxelHammerState.RampOuterNorthWest; return true;
-                default:
-                    state = VoxelHammerState.FullBlock;
-                    return false;
-            }
-        }
+                if (southWest == 1 && southEast == 1 && northEast == 1 && northWest == 1)
+                    return VoxelHammerState.FullBlock;
 
-        private static bool TryGetExactInteriorCornerState(
-            int airMask, bool ceiling, out VoxelHammerState state)
-        {
-            switch (airMask)
-            {
-                // Interior: one diagonal air cell; the other seven neighbors are solid.
-                case 16: state = ceiling ? VoxelHammerState.RampCeilingInnerNorthEast : VoxelHammerState.RampInnerNorthEast; return true;
-                case 32: state = ceiling ? VoxelHammerState.RampCeilingInnerSouthEast : VoxelHammerState.RampInnerSouthEast; return true;
-                case 64: state = ceiling ? VoxelHammerState.RampCeilingInnerSouthWest : VoxelHammerState.RampInnerSouthWest; return true;
-                case 128: state = ceiling ? VoxelHammerState.RampCeilingInnerNorthWest : VoxelHammerState.RampInnerNorthWest; return true;
-                default:
-                    state = VoxelHammerState.FullBlock;
-                    return false;
-            }
-        }
-
-        private static bool TryGetExactEdgeAirSide(int airMask, out int side)
-        {
-            switch (airMask)
-            {
-                case 145: side = 0; return true; // North + NE + NW
-                case 50:  side = 1; return true; // East + NE + SE
-                case 100: side = 2; return true; // South + SE + SW
-                case 200: side = 3; return true; // West + SW + NW
-                default:
-                    side = -1;
-                    return false;
-            }
-        }
-
-        private static bool HasFlatOneVoxelLanding(
-            int worldX, int worldY, int worldZ, int airSide, bool ceiling,
-            System.Func<int, int, int, VoxelType> sampleVoxel)
-        {
-            int[,] offsets = GetEdgeOffsets(airSide);
-            int landingY = ceiling ? worldY + 1 : worldY - 1;
-            for (int i = 0; i < 3; i++)
-            {
-                int x = worldX + offsets[i, 0];
-                int z = worldZ + offsets[i, 1];
-
-                if (!HasOneStepSupportAt(x, z, worldY, ceiling, sampleVoxel))
-                    return false;
-
-                // Reject a ramp if any cell in its landing strip would itself be a ramp.
-                if (WouldBeRampCandidate(x, landingY, z, ceiling, sampleVoxel))
-                    return false;
+                return VoxelHammerStateEncoding.PackFloor(
+                    southWest * 2, southEast * 2, northEast * 2, northWest * 2);
             }
 
-            return true;
+            if (southWest == 0 && southEast == 0 && northEast == 0 && northWest == 0)
+                return VoxelHammerState.FullBlock;
+
+            return VoxelHammerStateEncoding.PackCeiling(
+                southWest * 2, southEast * 2, northEast * 2, northWest * 2);
         }
 
-        private static bool WouldBeRampCandidate(
+        /// <summary>
+        /// A surface is isolated only when none of its eight neighboring columns has
+        /// a supported exposed floor/ceiling within one voxel. This prevents an isolated
+        /// one-voxel high or low point from becoming a half slab against a nearby ramp.
+        /// </summary>
+        private static bool HasSurfaceNeighborWithinOneStep(
             int worldX, int worldY, int worldZ, bool ceiling,
             System.Func<int, int, int, VoxelType> sampleVoxel)
         {
-            bool aboveSolid = VoxelConstants.IsSolid(sampleVoxel(worldX, worldY + 1, worldZ));
-            bool belowSolid = VoxelConstants.IsSolid(sampleVoxel(worldX, worldY - 1, worldZ));
-            if (ceiling ? (belowSolid || !aboveSolid) : (aboveSolid || !belowSolid))
-                return false;
+            int[,] offsets =
+            {
+                { 0, 1 }, { 1, 0 }, { 0, -1 }, { -1, 0 },
+                { 1, 1 }, { 1, -1 }, { -1, -1 }, { -1, 1 }
+            };
 
-            int airBandY = ceiling ? worldY - 1 : worldY;
-            int mask = BuildAirMask(worldX, airBandY, worldZ, sampleVoxel);
-            if (!TryGetExactEdgeAirSide(mask, out int side))
-                return false;
-
-            int[,] offsets = GetEdgeOffsets(side);
-            for (int i = 0; i < 3; i++)
+            for (int i = 0; i < 8; i++)
             {
                 int x = worldX + offsets[i, 0];
                 int z = worldZ + offsets[i, 1];
-                if (!HasOneStepSupportAt(x, z, worldY, ceiling, sampleVoxel))
-                    return false;
-            }
-
-            return true;
-        }
-
-        private static bool HasOneStepSupportAt(
-            int worldX, int worldZ, int worldY, bool ceiling,
-            System.Func<int, int, int, VoxelType> sampleVoxel)
-        {
-            if (!ceiling)
-            {
-                // Floor landing cell is solid at y-1, open at y, and has no overhang at y+1.
-                return VoxelConstants.IsSolid(sampleVoxel(worldX, worldY - 1, worldZ)) &&
-                       !VoxelConstants.IsSolid(sampleVoxel(worldX, worldY + 1, worldZ));
-            }
-
-            // Ceiling landing cell is open at y and solid at y+1.
-            return !VoxelConstants.IsSolid(sampleVoxel(worldX, worldY, worldZ)) &&
-                   VoxelConstants.IsSolid(sampleVoxel(worldX, worldY + 1, worldZ));
-        }
-
-        private static int[,] GetEdgeOffsets(int side)
-        {
-            switch (side)
-            {
-                case 0: return new[,] { { 0, 1 }, { 1, 1 }, { -1, 1 } }; // North row
-                case 1: return new[,] { { 1, 0 }, { 1, 1 }, { 1, -1 } }; // East row
-                case 2: return new[,] { { 0, -1 }, { 1, -1 }, { -1, -1 } }; // South row
-                default: return new[,] { { -1, 0 }, { -1, -1 }, { -1, 1 } }; // West row
-            }
-        }
-
-        private static int OppositeCardinal(int side) => (side + 2) & 3;
-
-        private static VoxelHammerState GetDirectionalRamp(int highSide, bool ceiling)
-        {
-            if (ceiling)
-            {
-                switch (highSide)
+                for (int step = -1; step <= 1; step++)
                 {
-                    case 0: return VoxelHammerState.RampCeilingNorth;
-                    case 1: return VoxelHammerState.RampCeilingEast;
-                    case 2: return VoxelHammerState.RampCeilingSouth;
-                    default: return VoxelHammerState.RampCeilingWest;
+                    int y = worldY + step;
+                    bool at = VoxelConstants.IsSolid(sampleVoxel(x, y, z));
+                    bool below = VoxelConstants.IsSolid(sampleVoxel(x, y - 1, z));
+                    bool above = VoxelConstants.IsSolid(sampleVoxel(x, y + 1, z));
+
+                    if (ceiling ? (at && !below && above) : (at && !above && below))
+                        return true;
                 }
             }
 
-            switch (highSide)
+            return false;
+        }
+
+        /// <summary>
+        /// Returns the local Y value for a surface corner. Invalid, unsupported, overhung,
+        /// or more-than-one-voxel transitions stay square at this corner.
+        /// </summary>
+        private static int GetSurfaceCornerHeight(
+            int worldX, int worldY, int worldZ, int corner,
+            bool ceiling, System.Func<int, int, int, VoxelType> sampleVoxel)
+        {
+            int vertexX = worldX;
+            int vertexZ = worldZ;
+            switch (corner)
             {
-                case 0: return VoxelHammerState.RampNorth;
-                case 1: return VoxelHammerState.RampEast;
-                case 2: return VoxelHammerState.RampSouth;
-                default: return VoxelHammerState.RampWest;
+                case 0: break; // SW
+                case 1: vertexX++; break; // SE
+                case 2: vertexX++; vertexZ++; break; // NE
+                case 3: vertexZ++; break; // NW
             }
+
+            if (!TryGetSharedSurfaceVertexHeight(
+                    vertexX, vertexZ, worldY, ceiling, sampleVoxel, out int sharedY))
+                return ceiling ? 0 : 1;
+
+            return Mathf.Clamp(sharedY - worldY, 0, 1);
+        }
+
+        /// <summary>
+        /// A grid vertex belongs to four columns. For floors use the lowest valid
+        /// top surface; for ceilings use the highest valid underside. This is the
+        /// critical shared-edge rule that prevents neighboring ramps/corners from
+        /// disagreeing about their seam.
+        /// </summary>
+        private static bool TryGetSharedSurfaceVertexHeight(
+            int vertexX, int vertexZ, int referenceY, bool ceiling,
+            System.Func<int, int, int, VoxelType> sampleVoxel,
+            out int sharedHeight)
+        {
+            int a, b, c, d;
+            bool validA, validB, validC, validD;
+            if (!ceiling)
+            {
+                validA = TryGetFloorSurfaceHeight(vertexX - 1, vertexZ - 1, referenceY, sampleVoxel, out a);
+                validB = TryGetFloorSurfaceHeight(vertexX, vertexZ - 1, referenceY, sampleVoxel, out b);
+                validC = TryGetFloorSurfaceHeight(vertexX, vertexZ, referenceY, sampleVoxel, out c);
+                validD = TryGetFloorSurfaceHeight(vertexX - 1, vertexZ, referenceY, sampleVoxel, out d);
+            }
+            else
+            {
+                validA = TryGetCeilingSurfaceHeight(vertexX - 1, vertexZ - 1, referenceY, sampleVoxel, out a);
+                validB = TryGetCeilingSurfaceHeight(vertexX, vertexZ - 1, referenceY, sampleVoxel, out b);
+                validC = TryGetCeilingSurfaceHeight(vertexX, vertexZ, referenceY, sampleVoxel, out c);
+                validD = TryGetCeilingSurfaceHeight(vertexX - 1, vertexZ, referenceY, sampleVoxel, out d);
+            }
+
+            if (!(validA && validB && validC && validD))
+            {
+                sharedHeight = referenceY + (ceiling ? 0 : 1);
+                return false;
+            }
+
+            int minimum = Mathf.Min(Mathf.Min(a, b), Mathf.Min(c, d));
+            int maximum = Mathf.Max(Mathf.Max(a, b), Mathf.Max(c, d));
+            if (maximum - minimum > 1)
+            {
+                sharedHeight = referenceY + (ceiling ? 0 : 1);
+                return false;
+            }
+
+            sharedHeight = ceiling ? maximum : minimum;
+            return true;
+        }
+
+        private static bool TryGetFloorSurfaceHeight(
+            int columnX, int columnZ, int referenceY,
+            System.Func<int, int, int, VoxelType> sampleVoxel,
+            out int surfaceY)
+        {
+            bool at = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY, columnZ));
+            bool above = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY + 1, columnZ));
+            bool below = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY - 1, columnZ));
+
+            // Surface is at referenceY + 1.
+            if (at && !above && below)
+            {
+                surfaceY = referenceY + 1;
+                return true;
+            }
+
+            // Surface is one step lower, at referenceY.
+            bool oneBelow = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY - 1, columnZ));
+            bool twoBelow = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY - 2, columnZ));
+            if (!at && oneBelow && twoBelow)
+            {
+                surfaceY = referenceY;
+                return true;
+            }
+
+            // Surface is one step higher, at referenceY + 2.
+            bool oneAbove = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY + 1, columnZ));
+            bool twoAbove = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY + 2, columnZ));
+            if (at && oneAbove && !twoAbove)
+            {
+                surfaceY = referenceY + 2;
+                return true;
+            }
+
+            surfaceY = referenceY + 1;
+            return false;
+        }
+
+        private static bool TryGetCeilingSurfaceHeight(
+            int columnX, int columnZ, int referenceY,
+            System.Func<int, int, int, VoxelType> sampleVoxel,
+            out int undersideY)
+        {
+            bool at = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY, columnZ));
+            bool below = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY - 1, columnZ));
+            bool above = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY + 1, columnZ));
+
+            // Underside is at referenceY.
+            if (at && !below && above)
+            {
+                undersideY = referenceY;
+                return true;
+            }
+
+            // Underside is one step lower, at referenceY - 1.
+            bool oneBelow = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY - 1, columnZ));
+            bool twoBelow = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY - 2, columnZ));
+            if (at && oneBelow && !twoBelow)
+            {
+                undersideY = referenceY - 1;
+                return true;
+            }
+
+            // Underside is one step higher, at referenceY + 1.
+            bool twoAbove = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY + 2, columnZ));
+            if (!at && !below && above && twoAbove)
+            {
+                undersideY = referenceY + 1;
+                return true;
+            }
+
+            undersideY = referenceY;
+            return false;
         }
 
         public VoxelType Sample(int worldX, int worldY, int worldZ)

@@ -444,8 +444,12 @@ namespace Reclaim.Game
                 return;
 
             VoxelHammerState current = _world.GetHammerState(position);
+            int currentState = (byte)current;
+            int manualStateCount = VoxelHammerStateEncoding.ManualStateCount;
             VoxelHammerState next = (VoxelHammerState)(
-                ((int)current + 1) % (int)VoxelHammerState.Count);
+                currentState >= manualStateCount
+                    ? 0
+                    : (currentState + 1) % manualStateCount);
             if (_world.TrySetHammerState(position, next))
                 _world.SaveNow();
         }
@@ -461,8 +465,12 @@ namespace Reclaim.Game
                 return;
 
             VoxelHammerState current = _world.GetHammerState(position);
+            int currentState = (byte)current;
+            int manualStateCount = VoxelHammerStateEncoding.ManualStateCount;
             VoxelHammerState next = (VoxelHammerState)(
-                ((int)current + 1) % (int)VoxelHammerState.Count);
+                currentState >= manualStateCount
+                    ? 0
+                    : (currentState + 1) % manualStateCount);
             if (_world.TrySetHammerState(position, next))
                 _world.SaveNow();
         }

@@ -498,16 +498,34 @@ namespace Reclaim.VoxelWorld
                     chunk.Set(x, y, z, voxel);
             }
 
+            // Cache samples shared by adjacent surface-corner queries. The same world
+            // voxel is requested by several neighboring blocks during corner generation.
+            var shapeSampleCache = new Dictionary<Vector3Int, VoxelType>(2048);
             System.Func<int, int, int, VoxelType> chunkSampler = (sampleX, sampleY, sampleZ) =>
             {
-                int localX = sampleX - origin.x;
-                int localY = sampleY - origin.y;
-                int localZ = sampleZ - origin.z;
-                if ((uint)localX < VoxelConstants.ChunkSize &&
-                    (uint)localY < VoxelConstants.ChunkSize &&
-                    (uint)localZ < VoxelConstants.ChunkSize)
-                    return chunk.Get(localX, localY, localZ);
-                return _terrain.Sample(sampleX, sampleY, sampleZ);
+                Vector3Int samplePosition = new Vector3Int(sampleX, sampleY, sampleZ);
+                if (shapeSampleCache.TryGetValue(samplePosition, out VoxelType cached))
+                    return cached;
+
+                Vector3Int sampleChunk = WorldToChunkCoordinate(samplePosition);
+                VoxelType sampled;
+                if (sampleChunk == coordinate)
+                {
+                    Vector3Int local = WorldToLocalCoordinate(samplePosition, coordinate);
+                    sampled = chunk.Get(local.x, local.y, local.z);
+                }
+                else if (_chunks.TryGetValue(sampleChunk, out ChunkData loadedNeighbor))
+                {
+                    Vector3Int local = WorldToLocalCoordinate(samplePosition, sampleChunk);
+                    sampled = loadedNeighbor.Get(local.x, local.y, local.z);
+                }
+                else
+                {
+                    sampled = _terrain.Sample(sampleX, sampleY, sampleZ);
+                }
+
+                shapeSampleCache.Add(samplePosition, sampled);
+                return sampled;
             };
 
             // Classify all generated exposed surfaces, not only the world-height surface.

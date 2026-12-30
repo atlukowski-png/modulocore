@@ -82,12 +82,12 @@ namespace Reclaim.VoxelWorld
                 {
                     for (int face = 0; face < FaceDirections.Length; face++)
                         AddBoundaryFace(vertices, uvs, materialTriangles, localOrigin, worldCell,
-                            FaceCorners[face], face, sampleWorldVoxel, sampleWorldHammerState);
+                            FaceCorners[face], face, sampleWorldVoxel);
                 }
                 else
                 {
                     AddHammerShape(vertices, uvs, materialTriangles, localOrigin, worldCell,
-                        state, sampleWorldVoxel, sampleWorldHammerState);
+                        state, sampleWorldVoxel);
                 }
             }
 
@@ -136,9 +136,18 @@ namespace Reclaim.VoxelWorld
                     if (!VoxelConstants.IsSolid(voxel) || IsStandaloneFactoryModel(voxel))
                         continue;
 
-                    Vector3[] corners = CreateShapeCorners(chunk.GetHammerState(x, localY, z));
-                    AddCornerFace(vertices, uvs, trianglesByMaterial[GetMaterialIndex(voxel)],
-                        localOrigin, corners, 2);
+                    VoxelHammerState shape = chunk.GetHammerState(x, localY, z);
+                    if (IsCeilingState(shape))
+                    {
+                        AddPolygon(vertices, uvs, trianglesByMaterial[GetMaterialIndex(voxel)],
+                            localOrigin, FaceCorners[2]);
+                    }
+                    else
+                    {
+                        Vector3[] corners = CreateShapeCorners(shape);
+                        AddCornerFace(vertices, uvs, trianglesByMaterial[GetMaterialIndex(voxel)],
+                            localOrigin, corners, 2);
+                    }
                 }
             }
 
@@ -216,27 +225,25 @@ namespace Reclaim.VoxelWorld
             Vector3 origin,
             Vector3Int worldCell,
             VoxelHammerState state,
-            Func<Vector3Int, VoxelType> sampleWorldVoxel,
-            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
+            Func<Vector3Int, VoxelType> sampleWorldVoxel)
         {
             Vector3[] corners = CreateShapeCorners(state);
-            bool ceiling = IsCeilingState(state);
-            int exposedSlopeFace = ceiling ? 3 : 2;
+            int exposedSurfaceFace = IsCeilingState(state) ? 3 : 2;
 
-            // Four vertical sides and the supported flat face are all on the original cube shell.
+            // Shared faces between solid voxels are internal, regardless of shape.
+            // The exposed top/underside uses the four shared corner heights from generation.
             for (int face = 0; face < FaceDirections.Length; face++)
             {
-                if (face == exposedSlopeFace)
+                if (face == exposedSurfaceFace)
                     continue;
 
                 AddBoundaryFace(vertices, uvs, triangles, origin, worldCell,
-                    GetFaceFromCorners(corners, face), face,
-                    sampleWorldVoxel, sampleWorldHammerState);
+                    GetFaceFromCorners(corners, face), face, sampleWorldVoxel);
             }
 
-            // One four-corner face describes the complete ramp/slab/corner surface.
-            // There is no intermediate grid or extra corner point.
-            AddCornerFace(vertices, uvs, triangles, origin, corners, exposedSlopeFace);
+            Vector3Int surfaceNeighbor = worldCell + FaceDirections[exposedSurfaceFace];
+            if (!VoxelConstants.IsSolid(sampleWorldVoxel(surfaceNeighbor)))
+                AddCornerFace(vertices, uvs, triangles, origin, corners, exposedSurfaceFace);
         }
 
         /// <summary>
@@ -253,6 +260,21 @@ namespace Reclaim.VoxelWorld
                 new Vector3(1f, 1f, 1f), new Vector3(0f, 1f, 1f)
             };
 
+            if (VoxelHammerStateEncoding.IsPackedFloor(state) ||
+                VoxelHammerStateEncoding.IsPackedCeiling(state))
+            {
+                VoxelHammerStateEncoding.Decode(state,
+                    out int sw, out int se, out int ne, out int nw);
+                bool packedCeiling = VoxelHammerStateEncoding.IsPackedCeiling(state);
+                int surfaceRing = packedCeiling ? 0 : 4;
+                SetRingHeight(p, packedCeiling ? 4 : 0, packedCeiling ? 1f : 0f);
+                SetCornerHeight(p, surfaceRing, sw * 0.5f);
+                SetCornerHeight(p, surfaceRing + 1, se * 0.5f);
+                SetCornerHeight(p, surfaceRing + 2, ne * 0.5f);
+                SetCornerHeight(p, surfaceRing + 3, nw * 0.5f);
+                return p;
+            }
+
             if (state == VoxelHammerState.HalfSlabBottom)
             {
                 SetRingHeight(p, 4, 0.5f);
@@ -267,36 +289,48 @@ namespace Reclaim.VoxelWorld
 
             if (TryGetCornerShape(state, out bool inner, out bool ceiling, out int cornerIndex))
             {
-                // Exterior: lower just the corner facing the three-air-cell opening.
-                // Interior: raise just the corner facing the isolated diagonal opening.
                 if (!ceiling)
                 {
-                    float ring = inner ? 0f : 1f;
-                    SetRingHeight(p, 4, ring);
-                    p[cornerIndex].y = inner ? 1f : 0f;
+                    if (inner)
+                    {
+                        SetRingHeight(p, 4, 1f);
+                        SetCornerHeight(p, cornerIndex, 0f);
+                    }
+                    else
+                    {
+                        SetRingHeight(p, 4, 0f);
+                        SetCornerHeight(p, cornerIndex, 1f);
+                    }
                 }
                 else
                 {
-                    float ring = inner ? 1f : 0f;
-                    SetRingHeight(p, 0, ring);
-                    p[cornerIndex - 4].y = inner ? 0f : 1f;
+                    if (inner)
+                    {
+                        SetRingHeight(p, 0, 0f);
+                        SetCornerHeight(p, cornerIndex - 4, 1f);
+                    }
+                    else
+                    {
+                        SetRingHeight(p, 0, 1f);
+                        SetCornerHeight(p, cornerIndex - 4, 0f);
+                    }
                 }
                 return p;
             }
 
-            if (TryGetCardinalRamp(state, out int highDirection, out ceiling))
+            if (TryGetCardinalRamp(state, out int highDirection, out bool rampCeiling))
             {
-                // A floor ramp has a raised edge. A cave-ceiling ramp is its vertical mirror.
-                // Both use the same two corner points along that edge.
-                if (!ceiling)
+                if (rampCeiling)
                 {
-                    SetRingHeight(p, 4, 0f);
-                    SetCardinalEdgeHeight(p, 4, highDirection, 1f);
+                    SetRingHeight(p, 4, 1f);
+                    SetRingHeight(p, 0, 0f);
+                    SetCardinalEdgeHeight(p, 0, highDirection, 1f);
                 }
                 else
                 {
-                    SetRingHeight(p, 0, 1f);
-                    SetCardinalEdgeHeight(p, 0, highDirection, 0f);
+                    SetRingHeight(p, 0, 0f);
+                    SetRingHeight(p, 4, 0f);
+                    SetCardinalEdgeHeight(p, 4, highDirection, 1f);
                 }
             }
 
@@ -376,19 +410,19 @@ namespace Reclaim.VoxelWorld
                 case VoxelHammerState.RampInnerSouthEast: inner = true; cornerIndex = 5; return true;
                 case VoxelHammerState.RampInnerSouthWest: inner = true; cornerIndex = 4; return true;
                 case VoxelHammerState.RampInnerNorthWest: inner = true; cornerIndex = 7; return true;
-                case VoxelHammerState.RampOuterNorthEast: cornerIndex = 6; return true;
-                case VoxelHammerState.RampOuterSouthEast: cornerIndex = 5; return true;
-                case VoxelHammerState.RampOuterSouthWest: cornerIndex = 4; return true;
-                case VoxelHammerState.RampOuterNorthWest: cornerIndex = 7; return true;
+                case VoxelHammerState.RampOuterNorthEast: cornerIndex = 4; return true;
+                case VoxelHammerState.RampOuterSouthEast: cornerIndex = 7; return true;
+                case VoxelHammerState.RampOuterSouthWest: cornerIndex = 6; return true;
+                case VoxelHammerState.RampOuterNorthWest: cornerIndex = 5; return true;
 
                 case VoxelHammerState.RampCeilingInnerNorthEast: inner = true; ceiling = true; cornerIndex = 6; return true;
                 case VoxelHammerState.RampCeilingInnerSouthEast: inner = true; ceiling = true; cornerIndex = 5; return true;
                 case VoxelHammerState.RampCeilingInnerSouthWest: inner = true; ceiling = true; cornerIndex = 4; return true;
                 case VoxelHammerState.RampCeilingInnerNorthWest: inner = true; ceiling = true; cornerIndex = 7; return true;
-                case VoxelHammerState.RampCeilingOuterNorthEast: ceiling = true; cornerIndex = 6; return true;
-                case VoxelHammerState.RampCeilingOuterSouthEast: ceiling = true; cornerIndex = 5; return true;
-                case VoxelHammerState.RampCeilingOuterSouthWest: ceiling = true; cornerIndex = 4; return true;
-                case VoxelHammerState.RampCeilingOuterNorthWest: ceiling = true; cornerIndex = 7; return true;
+                case VoxelHammerState.RampCeilingOuterNorthEast: ceiling = true; cornerIndex = 4; return true;
+                case VoxelHammerState.RampCeilingOuterSouthEast: ceiling = true; cornerIndex = 7; return true;
+                case VoxelHammerState.RampCeilingOuterSouthWest: ceiling = true; cornerIndex = 6; return true;
+                case VoxelHammerState.RampCeilingOuterNorthWest: ceiling = true; cornerIndex = 5; return true;
                 default:
                     return false;
             }
@@ -396,8 +430,11 @@ namespace Reclaim.VoxelWorld
 
         private static bool IsCeilingState(VoxelHammerState state)
         {
+            if (VoxelHammerStateEncoding.IsPackedCeiling(state))
+                return true;
+
             if (state == VoxelHammerState.HalfSlabTop ||
-                TryGetCardinalRamp(state, out _, out bool rampCeiling) && rampCeiling)
+                (TryGetCardinalRamp(state, out _, out bool rampCeiling) && rampCeiling))
                 return true;
 
             return TryGetCornerShape(state, out _, out bool cornerCeiling, out _) && cornerCeiling;
@@ -428,14 +465,10 @@ namespace Reclaim.VoxelWorld
             Vector3Int worldCell,
             Vector3[] polygon,
             int boundaryDir,
-            Func<Vector3Int, VoxelType> sampleWorldVoxel,
-            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
+            Func<Vector3Int, VoxelType> sampleWorldVoxel)
         {
             Vector3Int neighborPosition = worldCell + FaceDirections[boundaryDir];
-            VoxelType neighbor = sampleWorldVoxel(neighborPosition);
-            if (VoxelConstants.IsSolid(neighbor) &&
-                (IsStandaloneFactoryModel(neighbor) ||
-                 sampleWorldHammerState(neighborPosition) == VoxelHammerState.FullBlock))
+            if (VoxelConstants.IsSolid(sampleWorldVoxel(neighborPosition)))
                 return;
 
             AddPolygon(vertices, uvs, triangles, origin, polygon);
@@ -449,27 +482,35 @@ namespace Reclaim.VoxelWorld
                 return;
 
             bool hasArea = false;
+            Vector3 normal = Vector3.zero;
             for (int i = 1; i < polygon.Length - 1; i++)
             {
-                if (Vector3.Cross(
+                Vector3 candidate = Vector3.Cross(
                     polygon[i] - polygon[0],
-                    polygon[i + 1] - polygon[0]).sqrMagnitude > 0.0000001f)
-                {
-                    hasArea = true;
-                    break;
-                }
+                    polygon[i + 1] - polygon[0]);
+                if (candidate.sqrMagnitude <= 0.0000001f)
+                    continue;
+
+                normal = candidate.normalized;
+                hasArea = true;
+                break;
             }
             if (!hasArea)
                 return;
 
-            // This affine projection is non-degenerate on the top, bottom and all four sides,
-            // allowing one render vertex per corner position within each face.
+            // Project along the dominant normal axis. This keeps UVs non-degenerate
+            // for every ramp direction, including north/south slopes and warped corners.
+            bool useXz = Mathf.Abs(normal.y) >= Mathf.Abs(normal.x) &&
+                         Mathf.Abs(normal.y) >= Mathf.Abs(normal.z);
+            bool useZy = Mathf.Abs(normal.x) > Mathf.Abs(normal.z) &&
+                         Mathf.Abs(normal.x) > Mathf.Abs(normal.y);
             int first = vertices.Count;
             for (int i = 0; i < polygon.Length; i++)
             {
                 Vector3 point = polygon[i];
                 vertices.Add(origin + point);
-                uvs.Add(new Vector2(point.x + point.y, point.z + point.y));
+                uvs.Add(useXz ? new Vector2(point.x, point.z) :
+                    (useZy ? new Vector2(point.z, point.y) : new Vector2(point.x, point.y)));
             }
 
             for (int i = 1; i < polygon.Length - 1; i++)
