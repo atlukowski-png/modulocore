@@ -76,7 +76,17 @@ The starter player uses CharacterController and the New Input System. The camera
 - Dynamite is a VoxelType stored in normal chunk snapshots. DynamiteSystem listens for voxel changes and chunk loads, tracks fuses by world voxel coordinate rather than chunk GameObject, and therefore keeps active fuses while chunks stream out. A saved dynamite block starts a new five-second fuse when loaded in a later game session.
 - The dynamite blast removes solid voxels in a spherical radius and arms nearby dynamite for a short chain reaction. It does not yet damage the player or enemies.
 - The 9mm pistol is a generated first-person view model. It fires hitscan rays, consumes one Ammo9mm item per shot, and calls IReclaimDamageable on hit components. Magazine/reload behavior, weapon spread, enemy targets, and player damage are future combat work.
-- VoxelType IDs 0-6 are unchanged; basic construction materials and Dynamite remain IDs 7-14, while InfiniteIronOreNode, Miner, ConveyorBelt, and StorageContainer are appended as IDs 15-18. Existing chunk snapshots therefore retain their previous voxel meanings.
+- VoxelType IDs 0-19 retain their prior meanings; Smelter is appended as ID 20. Existing chunk snapshots therefore retain their previous voxel meanings.
 
 ## Performance boundaries
 Do not allocate a GameObject per voxel. Keep one object per loaded chunk and start with straightforward face-culled meshes. Consider Jobs/Burst or instancing only after profiling demonstrates a need. Procedural textures are generated once per world instance and shared by all chunk renderers.
+
+## Factory port convention and smelting
+
+- Port color semantics are consistent in the world models and inventory thumbnails: blue = input, orange = output. A machine's Facing points toward output; its primary input faces the opposite direction.
+- InfiniteIronOreNode is an omnidirectional source with four orange ports. Miner consumes ore at its rear blue input and outputs ore at its forward orange port.
+- Conveyor belts accept items at the rear or from either side (blue markers), then send them forward along Facing (orange arrow/port). A 90-degree destination belt can receive from its side and its own Facing defines onward travel; immediate 180-degree reversals are rejected.
+- Smelter accepts one IronOre in a dedicated input buffer, converts it to one IronIngot over 30 simulation ticks (3 seconds), and places the result in a separate output buffer. A blocked output keeps the ingot buffered rather than discarding it.
+- StorageContainer accepts both IronOre and IronIngot, keeping separate counts with a 256-item capacity per material. Its orange forward output remains capped/disabled until extraction is implemented.
+- BuildingType.Smelter=9, ItemType.IronIngot=6, VoxelType.Smelter=20, and ItemKind.SmelterBlock=24 are appended IDs. The existing ItemKind.MetalIngot ID is retained and displayed as "Iron Ingot" so existing recipes remain compatible.
+- Factory save v4 adds storedIronIngot, inputBufferedItem, and inputBufferCount; old v1-v3 factory saves load with the new fields defaulted. Inventory save v3 adds two smelters to existing v1/v2 inventories without resetting contents.
