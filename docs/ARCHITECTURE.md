@@ -40,7 +40,7 @@ Unity-facing runtime components: player control, input, scene bootstrap, and lat
 
 ## Rendering and editing
 - Each loaded chunk has one generated Mesh, MeshRenderer, and MeshCollider.
-- Mesh generation emits only faces adjacent to Air and samples across loaded chunk boundaries.
+- Mesh generation culls a face only when the opposing neighbor shape fully covers it on the shared voxel boundary; ramp tops and partially covered slab/ramp faces remain visible where exposed.
 - A voxel edit dirties its own chunk and a neighbor only when the edited local coordinate is on that boundary.
 - Dirty chunks rebuild incrementally.
 - Chunk faces receive one 0-1 UV tile each, allowing procedural textures to repeat per voxel face.

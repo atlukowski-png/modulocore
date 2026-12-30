@@ -82,12 +82,13 @@ namespace Reclaim.VoxelWorld
                 {
                     for (int face = 0; face < FaceDirections.Length; face++)
                         AddBoundaryFace(vertices, uvs, materialTriangles, localOrigin, worldCell,
-                            FaceCorners[face], face, sampleWorldVoxel, VoxelHammerState.FullBlock);
+                            FaceCorners[face], face, sampleWorldVoxel, VoxelHammerState.FullBlock,
+                            sampleWorldHammerState);
                 }
                 else
                 {
                     AddHammerShape(vertices, uvs, materialTriangles, localOrigin, worldCell,
-                        state, sampleWorldVoxel);
+                        state, sampleWorldVoxel, sampleWorldHammerState);
                 }
             }
 
@@ -231,7 +232,8 @@ namespace Reclaim.VoxelWorld
             Vector3 origin,
             Vector3Int worldCell,
             VoxelHammerState state,
-            Func<Vector3Int, VoxelType> sampleWorldVoxel)
+            Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
         {
             Vector3[] corners = CreateShapeCorners(state);
             int exposedSurfaceFace = IsCeilingState(state) ? 3 : 2;
@@ -244,11 +246,14 @@ namespace Reclaim.VoxelWorld
                     continue;
 
                 AddBoundaryFace(vertices, uvs, triangles, origin, worldCell,
-                    GetFaceFromCorners(corners, face), face, sampleWorldVoxel, state);
+                    GetFaceFromCorners(corners, face), face, sampleWorldVoxel, state,
+                    sampleWorldHammerState);
             }
 
-            Vector3Int surfaceNeighbor = worldCell + FaceDirections[exposedSurfaceFace];
-            if (!VoxelConstants.IsSolid(sampleWorldVoxel(surfaceNeighbor)))
+            Vector3[] exposedSurface = GetFaceFromCorners(corners, exposedSurfaceFace);
+            if (!IsFaceFullyOccludedByNeighbor(
+                    exposedSurface, exposedSurfaceFace, worldCell,
+                    sampleWorldVoxel, sampleWorldHammerState))
                 AddCornerFace(vertices, uvs, triangles, origin, corners, exposedSurfaceFace, state);
         }
 
@@ -473,14 +478,127 @@ namespace Reclaim.VoxelWorld
             Vector3[] polygon,
             int boundaryDir,
             Func<Vector3Int, VoxelType> sampleWorldVoxel,
-            VoxelHammerState state)
+            VoxelHammerState state,
+            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
         {
-            Vector3Int neighborPosition = worldCell + FaceDirections[boundaryDir];
-            if (VoxelConstants.IsSolid(sampleWorldVoxel(neighborPosition)))
+            if (IsFaceFullyOccludedByNeighbor(
+                    polygon, boundaryDir, worldCell,
+                    sampleWorldVoxel, sampleWorldHammerState))
                 return;
 
             AddPolygon(vertices, uvs, triangles, origin, polygon,
                 GetQuadTriangulationFlags(state, boundaryDir));
+        }
+
+        private static readonly int[] OppositeFace = { 1, 0, 3, 2, 5, 4 };
+
+        /// <summary>
+        /// Removes a surface only when the opposing neighbor shape completely covers
+        /// it on the shared voxel boundary. A ramp surface that slopes inside its cell
+        /// is not part of that boundary, even when the upper/lower cell is solid.
+        /// </summary>
+        private static bool IsFaceFullyOccludedByNeighbor(
+            Vector3[] currentFace,
+            int face,
+            Vector3Int worldCell,
+            Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
+        {
+            Vector3Int direction = FaceDirections[face];
+            Vector3Int neighborPosition = worldCell + direction;
+            if (!VoxelConstants.IsSolid(sampleWorldVoxel(neighborPosition)))
+                return false;
+
+            float boundary = IsPositiveFace(face) ? 1f : 0f;
+            if (!AllPointsOnFaceBoundary(currentFace, face, boundary))
+                return false;
+
+            Vector3[] neighborCorners = CreateShapeCorners(
+                sampleWorldHammerState(neighborPosition));
+            Vector3[] neighborFace = GetFaceFromCorners(
+                neighborCorners, OppositeFace[face]);
+
+            for (int i = 0; i < neighborFace.Length; i++)
+                neighborFace[i] += (Vector3)direction;
+
+            if (!AllPointsOnFaceBoundary(neighborFace, face, boundary))
+                return false;
+
+            Vector2[] coverage = new Vector2[neighborFace.Length];
+            for (int i = 0; i < neighborFace.Length; i++)
+                coverage[i] = ProjectToFacePlane(neighborFace[i], face);
+
+            if (!HasUsablePolygonArea(coverage))
+                return false;
+
+            for (int i = 0; i < currentFace.Length; i++)
+            {
+                Vector2 point = ProjectToFacePlane(currentFace[i], face);
+                if (!PointInsideConvexPolygon(point, coverage))
+                    return false;
+            }
+
+            return true;
+        }
+
+        private static bool IsPositiveFace(int face) =>
+            face == 0 || face == 2 || face == 4;
+
+        private static bool AllPointsOnFaceBoundary(
+            Vector3[] points, int face, float boundary)
+        {
+            const float epsilon = 0.0001f;
+            for (int i = 0; i < points.Length; i++)
+            {
+                float coordinate = face == 0 || face == 1 ? points[i].x :
+                    (face == 2 || face == 3 ? points[i].y : points[i].z);
+                if (Mathf.Abs(coordinate - boundary) > epsilon)
+                    return false;
+            }
+
+            return true;
+        }
+
+        private static Vector2 ProjectToFacePlane(Vector3 point, int face)
+        {
+            if (face == 0 || face == 1) return new Vector2(point.y, point.z);
+            if (face == 2 || face == 3) return new Vector2(point.x, point.z);
+            return new Vector2(point.x, point.y);
+        }
+
+        private static bool HasUsablePolygonArea(Vector2[] polygon)
+        {
+            float twiceArea = 0f;
+            for (int i = 0; i < polygon.Length; i++)
+            {
+                Vector2 a = polygon[i];
+                Vector2 b = polygon[(i + 1) % polygon.Length];
+                twiceArea += a.x * b.y - b.x * a.y;
+            }
+
+            return Mathf.Abs(twiceArea) > 0.000001f;
+        }
+
+        private static bool PointInsideConvexPolygon(Vector2 point, Vector2[] polygon)
+        {
+            const float epsilon = 0.0001f;
+            float orientation = 0f;
+            for (int i = 0; i < polygon.Length; i++)
+            {
+                Vector2 a = polygon[i];
+                Vector2 b = polygon[(i + 1) % polygon.Length];
+                float cross = (b.x - a.x) * (point.y - a.y) -
+                              (b.y - a.y) * (point.x - a.x);
+                if (Mathf.Abs(cross) <= epsilon)
+                    continue;
+
+                if (orientation == 0f)
+                    orientation = Mathf.Sign(cross);
+                else if (orientation * cross < -epsilon)
+                    return false;
+            }
+
+            return true;
         }
 
         // Two bits per face: 0 = primary diagonal, 1 = alternate diagonal,
