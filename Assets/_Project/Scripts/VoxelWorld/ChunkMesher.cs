@@ -87,9 +87,11 @@ namespace Reclaim.VoxelWorld
         private static readonly MeshBuildBuffers WaterBuffers =
             new MeshBuildBuffers(1, 2048, 1536);
 
-        // Reused mask and polygon storage keep greedy chunk builds allocation-free.
-        private static readonly int[] GreedyFaceMask =
-            new int[VoxelConstants.ChunkSize * VoxelConstants.ChunkSize];
+        // Reused classification, mask, and polygon storage keep greedy builds allocation-free.
+        private static readonly byte[] GreedyVoxelKeys =
+            new byte[VoxelConstants.ChunkVolume];
+        private static readonly byte[] GreedyFaceMask =
+            new byte[VoxelConstants.ChunkSize * VoxelConstants.ChunkSize];
         private static readonly Vector3[] GreedyQuadScratch = new Vector3[4];
 
         public static int LastGreedySourceFaces { get; private set; }
@@ -164,6 +166,7 @@ namespace Reclaim.VoxelWorld
             if (sampleWorldHammerState == null) throw new ArgumentNullException(nameof(sampleWorldHammerState));
 
             ResetGreedyMetrics();
+            Array.Clear(GreedyVoxelKeys, 0, GreedyVoxelKeys.Length);
             TerrainBuffers.Clear();
             List<Vector3> vertices = TerrainBuffers.Vertices;
             List<Vector2> uvs = TerrainBuffers.Uvs;
@@ -183,7 +186,13 @@ namespace Reclaim.VoxelWorld
                 Vector3Int worldCell = origin + new Vector3Int(x, y, z);
                 Vector3 localOrigin = new Vector3(x, y, z);
                 VoxelHammerState state = chunk.GetHammerState(x, y, z);
-                if (state != VoxelHammerState.FullBlock)
+                if (state == VoxelHammerState.FullBlock)
+                {
+                    int key = GetMaterialIndex(voxel) + 1;
+                    GreedyVoxelKeys[x + z * VoxelConstants.ChunkSize +
+                        y * VoxelConstants.ChunkSize * VoxelConstants.ChunkSize] = (byte)key;
+                }
+                else
                 {
                     List<int> materialTriangles = trianglesByMaterial[GetMaterialIndex(voxel)];
                     AddHammerShape(vertices, uvs, normals, tangents, materialTriangles,
@@ -267,9 +276,9 @@ namespace Reclaim.VoxelWorld
                         localZ = slice;
                     }
 
-                    VoxelType voxel = chunk.Get(localX, localY, localZ);
-                    if (!VoxelConstants.IsSolid(voxel) || IsStandaloneFactoryModel(voxel) ||
-                        chunk.GetHammerState(localX, localY, localZ) != VoxelHammerState.FullBlock)
+                    int voxelIndex = localX + localZ * size + localY * size * size;
+                    byte materialKey = GreedyVoxelKeys[voxelIndex];
+                    if (materialKey == 0)
                         continue;
 
                     Vector3Int worldCell = origin + new Vector3Int(localX, localY, localZ);
@@ -278,7 +287,7 @@ namespace Reclaim.VoxelWorld
                             localX, localY, localZ, sampleWorldVoxel, sampleWorldHammerState))
                         continue;
 
-                    GreedyFaceMask[u + v * size] = GetMaterialIndex(voxel) + 1;
+                    GreedyFaceMask[u + v * size] = materialKey;
                     LastGreedySourceFaces++;
                 }
 
