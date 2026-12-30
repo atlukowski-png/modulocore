@@ -82,7 +82,7 @@ namespace Reclaim.VoxelWorld
                 {
                     for (int face = 0; face < FaceDirections.Length; face++)
                         AddBoundaryFace(vertices, uvs, materialTriangles, localOrigin, worldCell,
-                            FaceCorners[face], face, sampleWorldVoxel);
+                            FaceCorners[face], face, sampleWorldVoxel, VoxelHammerState.FullBlock);
                 }
                 else
                 {
@@ -129,7 +129,8 @@ namespace Reclaim.VoxelWorld
                     Vector3 localOrigin = new Vector3(x, localY, z);
                     if (voxel == VoxelType.Water)
                     {
-                        AddPolygon(vertices, uvs, trianglesByMaterial[14], localOrigin, FaceCorners[2]);
+                        AddPolygon(vertices, uvs, trianglesByMaterial[14], localOrigin, FaceCorners[2],
+                            GetQuadTriangulationFlags(VoxelHammerState.FullBlock, 2));
                         continue;
                     }
 
@@ -140,13 +141,14 @@ namespace Reclaim.VoxelWorld
                     if (IsCeilingState(shape))
                     {
                         AddPolygon(vertices, uvs, trianglesByMaterial[GetMaterialIndex(voxel)],
-                            localOrigin, FaceCorners[2]);
+                            localOrigin, FaceCorners[2],
+                            GetQuadTriangulationFlags(VoxelHammerState.FullBlock, 2));
                     }
                     else
                     {
                         Vector3[] corners = CreateShapeCorners(shape);
                         AddCornerFace(vertices, uvs, trianglesByMaterial[GetMaterialIndex(voxel)],
-                            localOrigin, corners, 2);
+                            localOrigin, corners, 2, shape);
                     }
                 }
             }
@@ -196,7 +198,8 @@ namespace Reclaim.VoxelWorld
                         sampleWorldVoxel(worldCell + FaceDirections[face]) != VoxelType.Air)
                         continue;
 
-                    AddPolygon(vertices, uvs, triangles, new Vector3(x, y, z), FaceCorners[face]);
+                    AddPolygon(vertices, uvs, triangles, new Vector3(x, y, z), FaceCorners[face],
+                        GetQuadTriangulationFlags(VoxelHammerState.FullBlock, face));
                 }
             }
 
@@ -238,12 +241,12 @@ namespace Reclaim.VoxelWorld
                     continue;
 
                 AddBoundaryFace(vertices, uvs, triangles, origin, worldCell,
-                    GetFaceFromCorners(corners, face), face, sampleWorldVoxel);
+                    GetFaceFromCorners(corners, face), face, sampleWorldVoxel, state);
             }
 
             Vector3Int surfaceNeighbor = worldCell + FaceDirections[exposedSurfaceFace];
             if (!VoxelConstants.IsSolid(sampleWorldVoxel(surfaceNeighbor)))
-                AddCornerFace(vertices, uvs, triangles, origin, corners, exposedSurfaceFace);
+                AddCornerFace(vertices, uvs, triangles, origin, corners, exposedSurfaceFace, state);
         }
 
         /// <summary>
@@ -452,9 +455,10 @@ namespace Reclaim.VoxelWorld
 
         private static void AddCornerFace(
             List<Vector3> vertices, List<Vector2> uvs, List<int> triangles,
-            Vector3 origin, Vector3[] corners, int face)
+            Vector3 origin, Vector3[] corners, int face, VoxelHammerState state)
         {
-            AddPolygon(vertices, uvs, triangles, origin, GetFaceFromCorners(corners, face));
+            AddPolygon(vertices, uvs, triangles, origin, GetFaceFromCorners(corners, face),
+                GetQuadTriangulationFlags(state, face));
         }
 
         private static void AddBoundaryFace(
@@ -465,36 +469,72 @@ namespace Reclaim.VoxelWorld
             Vector3Int worldCell,
             Vector3[] polygon,
             int boundaryDir,
-            Func<Vector3Int, VoxelType> sampleWorldVoxel)
+            Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            VoxelHammerState state)
         {
             Vector3Int neighborPosition = worldCell + FaceDirections[boundaryDir];
             if (VoxelConstants.IsSolid(sampleWorldVoxel(neighborPosition)))
                 return;
 
-            AddPolygon(vertices, uvs, triangles, origin, polygon);
+            AddPolygon(vertices, uvs, triangles, origin, polygon,
+                GetQuadTriangulationFlags(state, boundaryDir));
         }
 
-        private const float TriangleAreaEpsilonSqr = 0.0000001f;
-        private const float QuadAreaTieEpsilon = 0.000001f;
+        // Two bits per face: 0 = primary diagonal, 1 = alternate diagonal,
+        // 2 = collapsed face. Generated offline from the eight-corner hammer
+        // shapes; no area comparison or diagonal search runs during meshing.
+        private static readonly ushort[] QuadTriangulationFlagsByShape =
+        {
+            0x114, 0x114, 0x114, 0x91a, 0xa18, 0x20a, 0xa16, 0x21a, 0xa16,
+            0x95a, 0xa18, 0x216, 0x906, 0x918, 0x208, 0xa1a, 0xa0a, 0xa1a,
+            0xa0a, 0x216, 0x956, 0x918, 0x258, 0xa1a, 0xa5a, 0xa1a, 0xa5a,
+            0xa1a, 0xa1a, 0xa1a, 0xa0a, 0x20a, 0x21a, 0xa0a, 0x20a, 0x20a,
+            0xa1a, 0xa0a, 0xa1a, 0xa18, 0x208, 0x208, 0xa08, 0x208, 0x208,
+            0xa1a, 0xa1a, 0xa0a, 0xa18, 0x208, 0x208, 0xa18, 0x208, 0x208,
+            0xa0a, 0xa16, 0xa16, 0xa1a, 0x216, 0x206, 0xa0a, 0x216, 0x216,
+            0x91a, 0x906, 0x906, 0x918, 0x114, 0x114, 0x918, 0x104, 0x104,
+            0x91a, 0x916, 0x906, 0x918, 0x114, 0x104, 0x918, 0x114, 0x104,
+            0xa0a, 0xa06, 0xa16, 0xa0a, 0x216, 0x216, 0xa1a, 0x216, 0x216,
+            0x90a, 0x916, 0x906, 0x918, 0x104, 0x114, 0x918, 0x114, 0x114,
+            0x91a, 0x906, 0x906, 0x918, 0x114, 0x104, 0x918, 0x114, 0x114,
+            0x114, 0x110, 0x918, 0x155, 0x151, 0x919, 0x956, 0x952, 0x95a,
+            0x114, 0x150, 0x918, 0x114, 0x150, 0x958, 0x956, 0x952, 0x95a,
+            0x216, 0x212, 0xa5a, 0x216, 0x252, 0xa5a, 0xa16, 0xa52, 0xa5a,
+            0x154, 0x114, 0x918, 0x115, 0x115, 0x959, 0x956, 0x916, 0x91a,
+            0x114, 0x154, 0x958, 0x114, 0x114, 0x918, 0x916, 0x956, 0x95a,
+            0x216, 0x216, 0xa5a, 0x216, 0x216, 0xa5a, 0xa16, 0xa16, 0xa5a,
+            0x258, 0x258, 0xa18, 0x259, 0x219, 0xa19, 0xa1a, 0xa1a, 0xa1a,
+            0x258, 0x218, 0xa58, 0x218, 0x258, 0xa18, 0xa1a, 0xa1a, 0xa1a,
+            0x21a, 0x25a, 0xa5a, 0x21a, 0x21a, 0xa5a, 0xa1a, 0xa1a, 0xa1a
+        };
 
+        private static byte GetQuadTriangulationFlags(VoxelHammerState state, int face)
+        {
+            int shape = (byte)state;
+            if ((uint)shape >= QuadTriangulationFlagsByShape.Length ||
+                (uint)face >= FaceDirections.Length)
+                return 0;
+            return (byte)((QuadTriangulationFlagsByShape[shape] >> (face * 2)) & 0x3);
+        }
         private static void AddPolygon(
             List<Vector3> vertices, List<Vector2> uvs, List<int> triangles,
-            Vector3 origin, Vector3[] polygon)
+            Vector3 origin, Vector3[] polygon, byte quadFlags = 0)
         {
-            if (polygon == null || polygon.Length < 3)
+            if (polygon == null || polygon.Length < 3 ||
+                (polygon.Length == 4 && (quadFlags & 0x2) != 0))
                 return;
 
-            bool isQuad = polygon.Length == 4;
-            bool useAlternateDiagonal = false;
             Vector3 normal = Vector3.zero;
-
-            if (isQuad)
+            if (polygon.Length == 4)
             {
-                // Choose the lower-area split rather than always using the array's
-                // first-to-third diagonal. Top and underside faces have opposite
-                // winding, so an index-based choice otherwise flips by orientation.
-                if (!TryChooseQuadSplit(polygon, out useAlternateDiagonal, out normal))
+                // The diagonal is a baked shape/face rule. Only calculate a normal
+                // for UV projection; never compare possible diagonals at mesh time.
+                normal = Vector3.Cross(
+                    polygon[1] - polygon[0],
+                    ((quadFlags & 0x1) != 0 ? polygon[3] : polygon[2]) - polygon[0]);
+                if (normal.sqrMagnitude <= 0.0000001f)
                     return;
+                normal.Normalize();
             }
             else
             {
@@ -504,9 +544,8 @@ namespace Reclaim.VoxelWorld
                     Vector3 candidate = Vector3.Cross(
                         polygon[i] - polygon[0],
                         polygon[i + 1] - polygon[0]);
-                    if (candidate.sqrMagnitude <= TriangleAreaEpsilonSqr)
+                    if (candidate.sqrMagnitude <= 0.0000001f)
                         continue;
-
                     normal = candidate.normalized;
                     hasArea = true;
                     break;
@@ -515,8 +554,6 @@ namespace Reclaim.VoxelWorld
                     return;
             }
 
-            // Project along the dominant normal axis. This keeps UVs non-degenerate
-            // for every ramp direction, including north/south slopes and warped corners.
             bool useXz = Mathf.Abs(normal.y) >= Mathf.Abs(normal.x) &&
                          Mathf.Abs(normal.y) >= Mathf.Abs(normal.z);
             bool useZy = Mathf.Abs(normal.x) > Mathf.Abs(normal.z) &&
@@ -530,14 +567,13 @@ namespace Reclaim.VoxelWorld
                     (useZy ? new Vector2(point.z, point.y) : new Vector2(point.x, point.y)));
             }
 
-            if (isQuad)
+            if (polygon.Length == 4)
             {
-                if (useAlternateDiagonal)
+                if ((quadFlags & 0x1) != 0)
                 {
                     triangles.Add(first);
                     triangles.Add(first + 1);
                     triangles.Add(first + 3);
-
                     triangles.Add(first + 1);
                     triangles.Add(first + 2);
                     triangles.Add(first + 3);
@@ -547,7 +583,6 @@ namespace Reclaim.VoxelWorld
                     triangles.Add(first);
                     triangles.Add(first + 1);
                     triangles.Add(first + 2);
-
                     triangles.Add(first);
                     triangles.Add(first + 2);
                     triangles.Add(first + 3);
@@ -559,113 +594,12 @@ namespace Reclaim.VoxelWorld
             {
                 if (Vector3.Cross(
                     polygon[i] - polygon[0],
-                    polygon[i + 1] - polygon[0]).sqrMagnitude <= TriangleAreaEpsilonSqr)
+                    polygon[i + 1] - polygon[0]).sqrMagnitude <= 0.0000001f)
                     continue;
-
                 triangles.Add(first);
                 triangles.Add(first + i);
                 triangles.Add(first + i + 1);
             }
-        }
-
-        /// <summary>
-        /// Picks the quad diagonal that minimizes the sum of its two 3D triangle
-        /// areas. With an equal-area tie, choose by endpoint position rather than
-        /// polygon winding so top, underside, and side faces agree.
-        /// </summary>
-        private static bool TryChooseQuadSplit(
-            Vector3[] polygon, out bool useAlternateDiagonal, out Vector3 faceNormal)
-        {
-            Vector3 split02First = Vector3.Cross(
-                polygon[1] - polygon[0], polygon[2] - polygon[0]);
-            Vector3 split02Second = Vector3.Cross(
-                polygon[2] - polygon[0], polygon[3] - polygon[0]);
-            Vector3 split13First = Vector3.Cross(
-                polygon[1] - polygon[0], polygon[3] - polygon[0]);
-            Vector3 split13Second = Vector3.Cross(
-                polygon[2] - polygon[1], polygon[3] - polygon[1]);
-
-            bool split02Valid =
-                split02First.sqrMagnitude > TriangleAreaEpsilonSqr &&
-                split02Second.sqrMagnitude > TriangleAreaEpsilonSqr;
-            bool split13Valid =
-                split13First.sqrMagnitude > TriangleAreaEpsilonSqr &&
-                split13Second.sqrMagnitude > TriangleAreaEpsilonSqr;
-
-            if (!split02Valid && !split13Valid)
-            {
-                useAlternateDiagonal = false;
-                faceNormal = Vector3.zero;
-                return false;
-            }
-
-            if (!split02Valid)
-            {
-                useAlternateDiagonal = true;
-            }
-            else if (!split13Valid)
-            {
-                useAlternateDiagonal = false;
-            }
-            else
-            {
-                // Cross-product magnitude is twice triangle area. The common factor
-                // does not affect which diagonal has the lower total surface slope.
-                float split02Area =
-                    Mathf.Sqrt(split02First.sqrMagnitude) +
-                    Mathf.Sqrt(split02Second.sqrMagnitude);
-                float split13Area =
-                    Mathf.Sqrt(split13First.sqrMagnitude) +
-                    Mathf.Sqrt(split13Second.sqrMagnitude);
-
-                if (split13Area < split02Area - QuadAreaTieEpsilon)
-                    useAlternateDiagonal = true;
-                else if (split02Area < split13Area - QuadAreaTieEpsilon)
-                    useAlternateDiagonal = false;
-                else
-                    useAlternateDiagonal = AlternateDiagonalWinsTie(polygon);
-            }
-
-            faceNormal = (useAlternateDiagonal ? split13First : split02First).normalized;
-            return true;
-        }
-
-        /// <summary>Stable world-axis tie-break independent of polygon winding.</summary>
-        private static bool AlternateDiagonalWinsTie(Vector3[] polygon)
-        {
-            Vector3 first02 = polygon[0];
-            Vector3 second02 = polygon[2];
-            if (ComparePointCoordinates(first02, second02) > 0)
-            {
-                Vector3 swap = first02;
-                first02 = second02;
-                second02 = swap;
-            }
-
-            Vector3 first13 = polygon[1];
-            Vector3 second13 = polygon[3];
-            if (ComparePointCoordinates(first13, second13) > 0)
-            {
-                Vector3 swap = first13;
-                first13 = second13;
-                second13 = swap;
-            }
-
-            int firstComparison = ComparePointCoordinates(first13, first02);
-            return firstComparison < 0 ||
-                   (firstComparison == 0 &&
-                    ComparePointCoordinates(second13, second02) < 0);
-        }
-
-        private static int ComparePointCoordinates(Vector3 a, Vector3 b)
-        {
-            if (a.x < b.x) return -1;
-            if (a.x > b.x) return 1;
-            if (a.y < b.y) return -1;
-            if (a.y > b.y) return 1;
-            if (a.z < b.z) return -1;
-            if (a.z > b.z) return 1;
-            return 0;
         }
 
         private static bool IsStandaloneFactoryModel(VoxelType type)
