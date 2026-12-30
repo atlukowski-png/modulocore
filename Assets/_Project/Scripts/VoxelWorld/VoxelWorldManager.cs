@@ -43,6 +43,14 @@ namespace Reclaim.VoxelWorld
             new Dictionary<Vector3Int, ChunkData>();
         private readonly Dictionary<Vector3Int, ChunkRenderData> _renderData =
             new Dictionary<Vector3Int, ChunkRenderData>();
+        private readonly Dictionary<Vector2Int, List<Vector3Int>> _columnChunks =
+            new Dictionary<Vector2Int, List<Vector3Int>>();
+        private readonly Dictionary<Vector2Int, ColumnRenderData> _columnRenderData =
+            new Dictionary<Vector2Int, ColumnRenderData>();
+        private readonly Dictionary<int, CombineInstance[]> _columnCombineScratch =
+            new Dictionary<int, CombineInstance[]>();
+        private readonly List<Vector3Int> _renderCoordinatesScratch = new List<Vector3Int>(1024);
+        private readonly List<Vector2Int> _columnCoordinatesScratch = new List<Vector2Int>(256);
         private readonly HashSet<Vector3Int> _dirtyChunks = new HashSet<Vector3Int>();
         private readonly HashSet<Vector3Int> _modifiedChunks = new HashSet<Vector3Int>();
         private readonly HashSet<Vector3Int> _desiredChunks = new HashSet<Vector3Int>();
@@ -83,6 +91,7 @@ namespace Reclaim.VoxelWorld
         private bool _initialized;
         private bool _factoryLayerViewActive;
         private int _factoryLayerViewY;
+        private bool _suspendColumnRebuilds;
 
         public bool IsReady { get; private set; }
         public int WorldSeed => worldSeed;
@@ -109,6 +118,17 @@ namespace Reclaim.VoxelWorld
             public GameObject WaterRoot;
             public MeshFilter WaterMeshFilter;
             public MeshRenderer WaterMeshRenderer;
+        }
+
+        /// <summary>
+        /// One render group per horizontal chunk column. Vertical chunk meshes are
+        /// combined here, while their source MeshColliders and water renderers stay local.
+        /// </summary>
+        private sealed class ColumnRenderData
+        {
+            public GameObject Root;
+            public MeshFilter MeshFilter;
+            public MeshRenderer MeshRenderer;
         }
 
         private void Start()
@@ -211,6 +231,7 @@ namespace Reclaim.VoxelWorld
                 Time.unscaledDeltaTime,
                 _chunks.Count,
                 _renderData.Count,
+                _columnRenderData.Count,
                 _activeChunkColliderCount,
                 _loadQueue.Count,
                 _dirtyChunks.Count,
@@ -274,8 +295,17 @@ namespace Reclaim.VoxelWorld
 
             _factoryLayerViewActive = active;
             _factoryLayerViewY = supportWorldY;
+
+            // Rebuild source meshes first, then each affected X/Z column once.
+            _renderCoordinatesScratch.Clear();
             foreach (Vector3Int coordinate in _renderData.Keys)
-                RebuildChunk(coordinate);
+                _renderCoordinatesScratch.Add(coordinate);
+
+            _suspendColumnRebuilds = true;
+            for (int i = 0; i < _renderCoordinatesScratch.Count; i++)
+                RebuildChunk(_renderCoordinatesScratch[i]);
+            _suspendColumnRebuilds = false;
+            RebuildAllColumnRenderData();
         }
 
         public bool IsChunkLoadedAt(Vector3Int worldPosition) =>
@@ -765,6 +795,7 @@ namespace Reclaim.VoxelWorld
             {
                 ChunkRenderData render = CreateChunkRenderData(coordinate);
                 _renderData.Add(coordinate, render);
+                AddChunkToColumn(coordinate);
                 RebuildChunk(coordinate);
             }
             ChunkLoaded?.Invoke(chunk);
@@ -865,6 +896,9 @@ namespace Reclaim.VoxelWorld
             if (render.Root != null)
                 Destroy(render.Root);
             _renderData.Remove(coordinate);
+            RemoveChunkFromColumn(coordinate);
+            if (!_suspendColumnRebuilds)
+                RebuildColumnRenderData(new Vector2Int(coordinate.x, coordinate.z));
         }
 
         private void RebuildChunk(Vector3Int coordinate)
@@ -881,6 +915,7 @@ namespace Reclaim.VoxelWorld
             {
                 render = CreateChunkRenderData(coordinate);
                 _renderData.Add(coordinate, render);
+                AddChunkToColumn(coordinate);
             }
             long meshBuildTimer = VoxelWorldDiagnostics.StartTimer();
             render.MeshRenderer.sharedMaterials = GetChunkRenderMaterials();
@@ -932,6 +967,183 @@ namespace Reclaim.VoxelWorld
                 Destroy(oldMesh);
             if (oldWaterMesh != null)
                 Destroy(oldWaterMesh);
+
+            if (!_suspendColumnRebuilds)
+                RebuildColumnRenderData(new Vector2Int(coordinate.x, coordinate.z));
+        }
+
+
+        private void AddChunkToColumn(Vector3Int coordinate)
+        {
+            Vector2Int column = new Vector2Int(coordinate.x, coordinate.z);
+            if (!_columnChunks.TryGetValue(column, out List<Vector3Int> coordinates))
+            {
+                coordinates = new List<Vector3Int>(Mathf.Max(1, highestChunkY - lowestChunkY + 1));
+                _columnChunks.Add(column, coordinates);
+            }
+
+            if (!coordinates.Contains(coordinate))
+                coordinates.Add(coordinate);
+        }
+
+        private void RemoveChunkFromColumn(Vector3Int coordinate)
+        {
+            Vector2Int column = new Vector2Int(coordinate.x, coordinate.z);
+            if (!_columnChunks.TryGetValue(column, out List<Vector3Int> coordinates))
+                return;
+
+            coordinates.Remove(coordinate);
+            if (coordinates.Count == 0)
+                _columnChunks.Remove(column);
+        }
+
+        private ColumnRenderData CreateColumnRenderData(Vector2Int column)
+        {
+            var root = new GameObject($"TerrainColumn_{column.x}_{column.y}");
+            root.transform.SetParent(transform, false);
+            root.transform.localPosition = new Vector3(
+                column.x * VoxelConstants.ChunkSize, 0f,
+                column.y * VoxelConstants.ChunkSize);
+
+            var render = new ColumnRenderData
+            {
+                Root = root,
+                MeshFilter = root.AddComponent<MeshFilter>(),
+                MeshRenderer = root.AddComponent<MeshRenderer>()
+            };
+            render.MeshRenderer.sharedMaterial = _terrainTextureArrayMaterial;
+            render.MeshRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
+            render.MeshRenderer.receiveShadows = true;
+            _columnRenderData.Add(column, render);
+            return render;
+        }
+
+        private void DestroyColumnRenderData(Vector2Int column, ColumnRenderData render)
+        {
+            if (render.MeshFilter != null && render.MeshFilter.sharedMesh != null)
+                Destroy(render.MeshFilter.sharedMesh);
+            if (render.Root != null)
+                Destroy(render.Root);
+            _columnRenderData.Remove(column);
+        }
+
+        /// <summary>
+        /// Combines every currently visible vertical chunk mesh in one X/Z column.
+        /// The source renderers are disabled, but source MeshFilters remain for edits
+        /// and their per-chunk MeshColliders and water children remain independent.
+        /// </summary>
+        private void RebuildColumnRenderData(Vector2Int column)
+        {
+            if (!_columnChunks.TryGetValue(column, out List<Vector3Int> coordinates))
+            {
+                if (_columnRenderData.TryGetValue(column, out ColumnRenderData stale))
+                    DestroyColumnRenderData(column, stale);
+                return;
+            }
+
+            if (_factoryLayerViewActive || _terrainTextureArrayMaterial == null)
+            {
+                for (int i = 0; i < coordinates.Count; i++)
+                {
+                    if (_renderData.TryGetValue(coordinates[i], out ChunkRenderData source))
+                    {
+                        source.MeshRenderer.sharedMaterials = _materials;
+                        source.MeshRenderer.enabled = true;
+                    }
+                }
+
+                if (_columnRenderData.TryGetValue(column, out ColumnRenderData oldColumn))
+                    DestroyColumnRenderData(column, oldColumn);
+                return;
+            }
+
+            long combineTimer = VoxelWorldDiagnostics.StartTimer();
+            int combineCount = 0;
+            int combinedVertexCount = 0;
+            ColumnRenderData columnRender;
+            if (!_columnRenderData.TryGetValue(column, out columnRender))
+                columnRender = CreateColumnRenderData(column);
+
+            // Count valid source meshes first so the cached CombineInstance array is exact-sized.
+            for (int i = 0; i < coordinates.Count; i++)
+            {
+                if (!_renderData.TryGetValue(coordinates[i], out ChunkRenderData source))
+                    continue;
+                Mesh sourceMesh = source.MeshFilter != null ? source.MeshFilter.sharedMesh : null;
+                if (sourceMesh == null || sourceMesh.vertexCount == 0)
+                    continue;
+
+                combineCount++;
+                combinedVertexCount += sourceMesh.vertexCount;
+            }
+
+            if (combineCount == 0)
+            {
+                VoxelWorldDiagnostics.RecordColumnCombineMs(
+                    VoxelWorldDiagnostics.ElapsedMilliseconds(combineTimer));
+                columnRender.MeshRenderer.enabled = false;
+                if (columnRender.MeshFilter.sharedMesh != null)
+                {
+                    Destroy(columnRender.MeshFilter.sharedMesh);
+                    columnRender.MeshFilter.sharedMesh = null;
+                }
+                return;
+            }
+
+            if (!_columnCombineScratch.TryGetValue(combineCount, out CombineInstance[] activeCombine))
+            {
+                activeCombine = new CombineInstance[combineCount];
+                _columnCombineScratch.Add(combineCount, activeCombine);
+            }
+
+            int combineIndex = 0;
+            for (int i = 0; i < coordinates.Count; i++)
+            {
+                if (!_renderData.TryGetValue(coordinates[i], out ChunkRenderData source))
+                    continue;
+                Mesh sourceMesh = source.MeshFilter != null ? source.MeshFilter.sharedMesh : null;
+                if (sourceMesh == null || sourceMesh.vertexCount == 0)
+                    continue;
+
+                source.MeshRenderer.sharedMaterials = _terrainTextureArrayMaterials;
+                source.MeshRenderer.enabled = false;
+                activeCombine[combineIndex].mesh = sourceMesh;
+                activeCombine[combineIndex].subMeshIndex = 0;
+                activeCombine[combineIndex].transform =
+                    columnRender.Root.transform.worldToLocalMatrix *
+                    source.MeshFilter.transform.localToWorldMatrix;
+                combineIndex++;
+            }
+
+            Mesh combinedMesh = new Mesh
+            {
+                name = $"TerrainColumnMesh_{column.x}_{column.y}",
+                indexFormat = combinedVertexCount > 65535
+                    ? UnityEngine.Rendering.IndexFormat.UInt32
+                    : UnityEngine.Rendering.IndexFormat.UInt16
+            };
+            combinedMesh.CombineMeshes(activeCombine, true, true, false);
+            combinedMesh.RecalculateBounds();
+
+            Mesh previous = columnRender.MeshFilter.sharedMesh;
+            columnRender.MeshFilter.sharedMesh = combinedMesh;
+            columnRender.MeshRenderer.sharedMaterial = _terrainTextureArrayMaterial;
+            columnRender.MeshRenderer.enabled = true;
+            if (previous != null)
+                Destroy(previous);
+
+            VoxelWorldDiagnostics.RecordColumnCombineMs(
+                VoxelWorldDiagnostics.ElapsedMilliseconds(combineTimer));
+        }
+
+        private void RebuildAllColumnRenderData()
+        {
+            _columnCoordinatesScratch.Clear();
+            foreach (Vector2Int column in _columnChunks.Keys)
+                _columnCoordinatesScratch.Add(column);
+
+            for (int i = 0; i < _columnCoordinatesScratch.Count; i++)
+                RebuildColumnRenderData(_columnCoordinatesScratch[i]);
         }
 
         private bool ShouldHaveChunkCollider(Vector3Int coordinate) =>
@@ -1268,6 +1480,16 @@ namespace Reclaim.VoxelWorld
                 if (render.Root != null)
                     Destroy(render.Root);
             }
+
+            foreach (ColumnRenderData render in _columnRenderData.Values)
+            {
+                if (render.MeshFilter != null && render.MeshFilter.sharedMesh != null)
+                    Destroy(render.MeshFilter.sharedMesh);
+                if (render.Root != null)
+                    Destroy(render.Root);
+            }
+            _columnRenderData.Clear();
+            _columnChunks.Clear();
 
             if (_terrainTextureArrayMaterial != null)
                 Destroy(_terrainTextureArrayMaterial);

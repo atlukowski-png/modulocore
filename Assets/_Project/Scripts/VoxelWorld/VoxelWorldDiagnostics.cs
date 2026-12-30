@@ -51,6 +51,8 @@ namespace Reclaim.VoxelWorld
         public static float PeakMeshBuildWorkMs { get; private set; }
         public static float AverageColliderUpdateMs { get; private set; }
         public static float PeakColliderUpdateMs { get; private set; }
+        public static float AverageColumnCombineMs { get; private set; }
+        public static float PeakColumnCombineMs { get; private set; }
 
         // Largest single chunk/mesh operation observed during the last one-second window.
         public static float PeakChunkGenerationMs { get; private set; }
@@ -61,6 +63,7 @@ namespace Reclaim.VoxelWorld
         public static bool SingleMaterialTerrainRendering { get; private set; }
         public static int LoadedChunks { get; private set; }
         public static int RenderedChunks { get; private set; }
+        public static int RenderColumnGroups { get; private set; }
         public static int EmptyChunks => LoadedChunks - RenderedChunks;
         public static bool LastUsedSolidChunkFastPath { get; private set; }
         public static int ActiveColliders { get; private set; }
@@ -103,6 +106,7 @@ namespace Reclaim.VoxelWorld
         private static float _frameSnapshotRestoreMs;
         private static float _frameMeshBuildMs;
         private static float _frameColliderUpdateMs;
+        private static float _frameColumnCombineMs;
         private static float _frameMaxChunkGenerationMs;
         private static float _frameMaxMeshBuildMs;
         private static int _frameChunkLoads;
@@ -124,6 +128,7 @@ namespace Reclaim.VoxelWorld
         private static float _sumSnapshotRestore, _peakSnapshotRestore;
         private static float _sumMeshWork, _peakMeshWork;
         private static float _sumColliderUpdate, _peakColliderUpdate;
+        private static float _sumColumnCombine, _peakColumnCombine;
         private static float _windowWorldPeak;
         private static float _windowChunkGenerationPeak;
         private static float _windowMeshBuildPeak;
@@ -154,6 +159,7 @@ namespace Reclaim.VoxelWorld
             _frameSnapshotRestoreMs = 0f;
             _frameMeshBuildMs = 0f;
             _frameColliderUpdateMs = 0f;
+            _frameColumnCombineMs = 0f;
             _frameMaxChunkGenerationMs = 0f;
             _frameMaxMeshBuildMs = 0f;
             _frameChunkLoads = 0;
@@ -202,6 +208,9 @@ namespace Reclaim.VoxelWorld
         public static void RecordColliderUpdateMs(float milliseconds) =>
             _frameColliderUpdateMs += milliseconds;
 
+        public static void RecordColumnCombineMs(float milliseconds) =>
+            _frameColumnCombineMs += milliseconds;
+
         private static void Accumulate(float value, ref float sum, ref float peak)
         {
             sum += value;
@@ -213,6 +222,7 @@ namespace Reclaim.VoxelWorld
             float unscaledDeltaTime,
             int loadedChunks,
             int renderedChunks,
+            int renderColumnGroups,
             int activeColliders,
             int loadQueueCount,
             int dirtyQueueCount,
@@ -236,6 +246,7 @@ namespace Reclaim.VoxelWorld
 
             LoadedChunks = loadedChunks;
             RenderedChunks = renderedChunks;
+            RenderColumnGroups = renderColumnGroups;
             ActiveColliders = activeColliders;
             LoadQueueCount = loadQueueCount;
             DirtyQueueCount = dirtyQueueCount;
@@ -256,6 +267,7 @@ namespace Reclaim.VoxelWorld
             Accumulate(LastSnapshotRestoreMs, ref _sumSnapshotRestore, ref _peakSnapshotRestore);
             Accumulate(LastMeshBuildMs, ref _sumMeshWork, ref _peakMeshWork);
             Accumulate(LastColliderUpdateMs, ref _sumColliderUpdate, ref _peakColliderUpdate);
+            Accumulate(_frameColumnCombineMs, ref _sumColumnCombine, ref _peakColumnCombine);
 
             _windowElapsed += unscaledDeltaTime > 0f ? unscaledDeltaTime : 0f;
             _windowFrames++;
@@ -301,6 +313,8 @@ namespace Reclaim.VoxelWorld
             PeakMeshBuildWorkMs = _peakMeshWork;
             AverageColliderUpdateMs = _sumColliderUpdate / _windowFrames;
             PeakColliderUpdateMs = _peakColliderUpdate;
+            AverageColumnCombineMs = _sumColumnCombine / _windowFrames;
+            PeakColumnCombineMs = _peakColumnCombine;
 
             PeakChunkGenerationMs = _windowChunkGenerationPeak;
             PeakMeshBuildMs = _windowMeshBuildPeak;
@@ -323,6 +337,7 @@ namespace Reclaim.VoxelWorld
             _sumSnapshotRestore = _peakSnapshotRestore = 0f;
             _sumMeshWork = _peakMeshWork = 0f;
             _sumColliderUpdate = _peakColliderUpdate = 0f;
+            _sumColumnCombine = _peakColumnCombine = 0f;
             _windowWorldPeak = 0f;
             _windowChunkGenerationPeak = 0f;
             _windowMeshBuildPeak = 0f;

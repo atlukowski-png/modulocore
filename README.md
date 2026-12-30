@@ -125,3 +125,8 @@ Use **New World — Delete Old Save & Reload Chunks** in the same window to crea
 Open **Tools → Project Reclaim → Scene Builder** to replace the active scene with a clean runtime-bootstrap scene. The tool first creates a timestamped backup under the scene's `Backups` folder, then saves a scene containing `VoxelSandboxBootstrap`. Enter Play Mode to regenerate the voxel world, factory systems and player from the currently imported code. It does not modify Build Settings or Project Settings.
 
 Procedural voxel materials use stronger albedo contrast plus seamless generated tangent-space normal maps. Each triangle has independent render vertices, face normals and tangents, so normal-map lighting does not average across non-planar ramp diagonals. The world seed is hashed into a bounded Perlin offset, and all 14 albedo plus 14 normal maps are regenerated and logged whenever a new world initializes, including large random seeds. Stone fractures, rock striations, brick mortar, timber grain, soil clumps, ore veins, and industrial panel/roller relief respond to scene lighting. Material-specific metallic and smoothness values distinguish stone, organic surfaces, rubber, and metal.
+
+
+## Voxel performance notes
+
+See [Docs/VoxelPerformance.md](Docs/VoxelPerformance.md) for current meshing, batching, and profiling decisions.
