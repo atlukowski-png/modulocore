@@ -159,6 +159,28 @@ namespace Reclaim.VoxelWorld
                     spawnX: initialSpawnX, spawnZ: initialSpawnZ);
 
             int surface = _terrain.GetSurfaceHeight(initialSpawnX, initialSpawnZ);
+
+            // Modified legacy chunks store full voxel snapshots. When the spawn column is
+            // already loaded, stand on its actual highest solid voxel instead of assuming
+            // the regenerated biome height, so existing worlds do not spawn the player
+            // above their preserved terrain.
+            Vector3Int spawnColumn = new Vector3Int(initialSpawnX, 0, initialSpawnZ);
+            if (IsChunkLoadedAt(spawnColumn))
+            {
+                int highestY = highestChunkY * VoxelConstants.ChunkSize +
+                               VoxelConstants.ChunkSize - 1;
+                int lowestY = lowestChunkY * VoxelConstants.ChunkSize;
+                for (int y = highestY; y >= lowestY; y--)
+                {
+                    VoxelType voxel = GetVoxel(new Vector3Int(initialSpawnX, y, initialSpawnZ));
+                    if (!VoxelConstants.IsSolid(voxel))
+                        continue;
+
+                    surface = y;
+                    break;
+                }
+            }
+
             return new Vector3(initialSpawnX + 0.5f, surface + 1.08f, initialSpawnZ + 0.5f);
         }
 
