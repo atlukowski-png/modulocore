@@ -147,6 +147,7 @@ namespace Reclaim.Game
                 case ItemKind.MinerBlock: return new Color(0.35f, 0.40f, 0.44f);
                 case ItemKind.ConveyorBeltBlock: return new Color(0.10f, 0.12f, 0.13f);
                 case ItemKind.StorageContainerBlock: return new Color(0.32f, 0.39f, 0.42f);
+                case ItemKind.SmelterBlock: return new Color(0.38f, 0.30f, 0.25f);
                 default: return Color.clear;
             }
         }
