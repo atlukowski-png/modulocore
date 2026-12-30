@@ -14,6 +14,7 @@ Unity-facing runtime components: player control, input, scene bootstrap, and lat
 - The F3 panel reports rolling one-second averages and peaks for world update, streaming refresh, collider-range scans, save work, chunk processing, dirty rebuilds, terrain fill, shape classification, chunk generation, mesh building, and collider work.
 - Chunk work is paced from a priority-sorted queue. Defaults: 15 ms between generated chunk loads, 10 ms between dirty mesh rebuilds, and at least 6 ms between any two expensive chunk operations. When both work queues are ready, the scheduler alternates so neither new chunk loads nor boundary rebuilds starve.
 - Full-block planar cube faces share four vertices across their two triangles. Non-planar/hammer-deformed faces retain the per-triangle normal/tangent path. This preserves the baked diagonal choices while reducing duplicate vertex data for ordinary block faces.
+- Greedy meshing combines visible coplanar full-block faces into rectangles on each chunk-local slice, grouped by material. Ramps, half-slabs, corner bevels, and other shaped voxels retain their original per-triangle geometry; greedy masks use the same neighbor-coverage culling rule as the regular mesher. Face UVs are projected from the merged rectangle's chunk-local coordinates so texture scale remains one repeat per voxel.
 
 ## Voxel storage and coordinates
 - Chunk dimensions: 16 x 16 x 16.

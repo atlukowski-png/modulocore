@@ -861,7 +861,11 @@ namespace Reclaim.VoxelWorld
             Mesh newWaterMesh = _factoryLayerViewActive || !chunk.HasWater
                 ? null : ChunkMesher.BuildWater(chunk, GetVoxel);
             VoxelWorldDiagnostics.RecordMeshBuild(
-                VoxelWorldDiagnostics.ElapsedMilliseconds(meshBuildTimer));
+                VoxelWorldDiagnostics.ElapsedMilliseconds(meshBuildTimer),
+                ChunkMesher.LastGreedySourceFaces,
+                ChunkMesher.LastGreedyQuads,
+                ChunkMesher.LastGreedyVerticesSaved,
+                ChunkMesher.LastGreedyTrianglesSaved);
 
             Mesh oldMesh = render.MeshFilter.sharedMesh;
             Mesh oldWaterMesh = render.WaterMeshFilter != null

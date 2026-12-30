@@ -87,6 +87,24 @@ namespace Reclaim.VoxelWorld
         private static readonly MeshBuildBuffers WaterBuffers =
             new MeshBuildBuffers(1, 2048, 1536);
 
+        // Reused mask and polygon storage keep greedy chunk builds allocation-free.
+        private static readonly int[] GreedyFaceMask =
+            new int[VoxelConstants.ChunkSize * VoxelConstants.ChunkSize];
+        private static readonly Vector3[] GreedyQuadScratch = new Vector3[4];
+
+        public static int LastGreedySourceFaces { get; private set; }
+        public static int LastGreedyQuads { get; private set; }
+        public static int LastGreedyVerticesSaved { get; private set; }
+        public static int LastGreedyTrianglesSaved { get; private set; }
+
+        private static void ResetGreedyMetrics()
+        {
+            LastGreedySourceFaces = 0;
+            LastGreedyQuads = 0;
+            LastGreedyVerticesSaved = 0;
+            LastGreedyTrianglesSaved = 0;
+        }
+
         private static readonly Vector3[][] ShapeCornerCache = BuildShapeCornerCache();
 
         private static Vector3[][] BuildShapeCornerCache()
@@ -145,6 +163,7 @@ namespace Reclaim.VoxelWorld
             if (sampleWorldVoxel == null) throw new ArgumentNullException(nameof(sampleWorldVoxel));
             if (sampleWorldHammerState == null) throw new ArgumentNullException(nameof(sampleWorldHammerState));
 
+            ResetGreedyMetrics();
             TerrainBuffers.Clear();
             List<Vector3> vertices = TerrainBuffers.Vertices;
             List<Vector2> uvs = TerrainBuffers.Uvs;
@@ -163,23 +182,22 @@ namespace Reclaim.VoxelWorld
 
                 Vector3Int worldCell = origin + new Vector3Int(x, y, z);
                 Vector3 localOrigin = new Vector3(x, y, z);
-                List<int> materialTriangles = trianglesByMaterial[GetMaterialIndex(voxel)];
                 VoxelHammerState state = chunk.GetHammerState(x, y, z);
-
-                if (state == VoxelHammerState.FullBlock)
+                if (state != VoxelHammerState.FullBlock)
                 {
-                    for (int face = 0; face < FaceDirections.Length; face++)
-                        AddBoundaryFace(vertices, uvs, normals, tangents, materialTriangles,
-                            localOrigin, worldCell, chunk, x, y, z, FaceCorners[face], face,
-                            sampleWorldVoxel, VoxelHammerState.FullBlock, sampleWorldHammerState);
-                }
-                else
-                {
+                    List<int> materialTriangles = trianglesByMaterial[GetMaterialIndex(voxel)];
                     AddHammerShape(vertices, uvs, normals, tangents, materialTriangles,
                         localOrigin, worldCell, chunk, x, y, z, state,
                         sampleWorldVoxel, sampleWorldHammerState);
                 }
             }
+
+            BuildGreedyFullBlockFaces(
+                vertices, uvs, normals, tangents, trianglesByMaterial,
+                chunk, sampleWorldVoxel, sampleWorldHammerState);
+
+            LastGreedyVerticesSaved = 4 * (LastGreedySourceFaces - LastGreedyQuads);
+            LastGreedyTrianglesSaved = 2 * (LastGreedySourceFaces - LastGreedyQuads);
 
             var mesh = new Mesh
             {
@@ -198,11 +216,181 @@ namespace Reclaim.VoxelWorld
             return mesh;
         }
 
+        /// <summary>
+        /// Greedily combines visible faces of ordinary full voxels. Only rectangles on
+        /// the same chunk-local plane and material are merged; shaped voxels keep their
+        /// original detailed polygons and neighbor-coverage rules.
+        /// </summary>
+        private static void BuildGreedyFullBlockFaces(
+            List<Vector3> vertices,
+            List<Vector2> uvs,
+            List<Vector3> normals,
+            List<Vector4> tangents,
+            List<int>[] trianglesByMaterial,
+            ChunkData chunk,
+            Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
+        {
+            Vector3Int origin = chunk.WorldOrigin;
+            int size = VoxelConstants.ChunkSize;
+
+            // Each face orientation gets its own 2D mask for every slice along its normal.
+            for (int face = 0; face < FaceDirections.Length; face++)
+            for (int slice = 0; slice < size; slice++)
+            {
+                Array.Clear(GreedyFaceMask, 0, GreedyFaceMask.Length);
+
+                // Mask coordinates are the two axes tangent to the face:
+                // X faces: u=Z, v=Y; Y faces: u=X, v=Z; Z faces: u=X, v=Y.
+                for (int v = 0; v < size; v++)
+                for (int u = 0; u < size; u++)
+                {
+                    int localX;
+                    int localY;
+                    int localZ;
+                    if (face <= 1)
+                    {
+                        localX = slice;
+                        localY = v;
+                        localZ = u;
+                    }
+                    else if (face <= 3)
+                    {
+                        localX = u;
+                        localY = slice;
+                        localZ = v;
+                    }
+                    else
+                    {
+                        localX = u;
+                        localY = v;
+                        localZ = slice;
+                    }
+
+                    VoxelType voxel = chunk.Get(localX, localY, localZ);
+                    if (!VoxelConstants.IsSolid(voxel) || IsStandaloneFactoryModel(voxel) ||
+                        chunk.GetHammerState(localX, localY, localZ) != VoxelHammerState.FullBlock)
+                        continue;
+
+                    Vector3Int worldCell = origin + new Vector3Int(localX, localY, localZ);
+                    if (IsFaceFullyOccludedByNeighbor(
+                            FaceCorners[face], face, worldCell, chunk,
+                            localX, localY, localZ, sampleWorldVoxel, sampleWorldHammerState))
+                        continue;
+
+                    GreedyFaceMask[u + v * size] = GetMaterialIndex(voxel) + 1;
+                    LastGreedySourceFaces++;
+                }
+
+                // Greedy rectangle extraction. A cell is consumed exactly once.
+                for (int v = 0; v < size; v++)
+                for (int u = 0; u < size; u++)
+                {
+                    int materialKey = GreedyFaceMask[u + v * size];
+                    if (materialKey == 0)
+                        continue;
+
+                    int width = 1;
+                    while (u + width < size &&
+                           GreedyFaceMask[u + width + v * size] == materialKey)
+                        width++;
+
+                    int height = 1;
+                    bool canGrow = true;
+                    while (v + height < size && canGrow)
+                    {
+                        int row = (v + height) * size + u;
+                        for (int offset = 0; offset < width; offset++)
+                        {
+                            if (GreedyFaceMask[row + offset] == materialKey)
+                                continue;
+                            canGrow = false;
+                            break;
+                        }
+
+                        if (canGrow)
+                            height++;
+                    }
+
+                    for (int row = 0; row < height; row++)
+                    for (int column = 0; column < width; column++)
+                        GreedyFaceMask[u + column + (v + row) * size] = 0;
+
+                    SetGreedyQuad(face, slice, u, v, width, height);
+                    AddPlanarQuad(
+                        vertices, uvs, normals, tangents,
+                        trianglesByMaterial[materialKey - 1],
+                        Vector3.zero, GreedyQuadScratch,
+                        GetQuadTriangulationFlags(VoxelHammerState.FullBlock, face));
+                    LastGreedyQuads++;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Fills a rectangle in the same winding order as FaceCorners for each face.
+        /// UVs are projected from these chunk-local world coordinates, preserving one
+        /// texture repeat per voxel across the merged rectangle.
+        /// </summary>
+        private static void SetGreedyQuad(
+            int face, int slice, int u, int v, int width, int height)
+        {
+            float plane = slice;
+            float u0 = u;
+            float u1 = u + width;
+            float v0 = v;
+            float v1 = v + height;
+
+            switch (face)
+            {
+                case 0: // +X: u=Z, v=Y
+                    plane += 1f;
+                    GreedyQuadScratch[0] = new Vector3(plane, v0, u0);
+                    GreedyQuadScratch[1] = new Vector3(plane, v1, u0);
+                    GreedyQuadScratch[2] = new Vector3(plane, v1, u1);
+                    GreedyQuadScratch[3] = new Vector3(plane, v0, u1);
+                    break;
+                case 1: // -X
+                    GreedyQuadScratch[0] = new Vector3(plane, v0, u1);
+                    GreedyQuadScratch[1] = new Vector3(plane, v1, u1);
+                    GreedyQuadScratch[2] = new Vector3(plane, v1, u0);
+                    GreedyQuadScratch[3] = new Vector3(plane, v0, u0);
+                    break;
+                case 2: // +Y: u=X, v=Z
+                    plane += 1f;
+                    GreedyQuadScratch[0] = new Vector3(u0, plane, v1);
+                    GreedyQuadScratch[1] = new Vector3(u1, plane, v1);
+                    GreedyQuadScratch[2] = new Vector3(u1, plane, v0);
+                    GreedyQuadScratch[3] = new Vector3(u0, plane, v0);
+                    break;
+                case 3: // -Y
+                    GreedyQuadScratch[0] = new Vector3(u0, plane, v0);
+                    GreedyQuadScratch[1] = new Vector3(u1, plane, v0);
+                    GreedyQuadScratch[2] = new Vector3(u1, plane, v1);
+                    GreedyQuadScratch[3] = new Vector3(u0, plane, v1);
+                    break;
+                case 4: // +Z: u=X, v=Y
+                    plane += 1f;
+                    GreedyQuadScratch[0] = new Vector3(u1, v0, plane);
+                    GreedyQuadScratch[1] = new Vector3(u1, v1, plane);
+                    GreedyQuadScratch[2] = new Vector3(u0, v1, plane);
+                    GreedyQuadScratch[3] = new Vector3(u0, v0, plane);
+                    break;
+                default: // -Z
+                    GreedyQuadScratch[0] = new Vector3(u0, v0, plane);
+                    GreedyQuadScratch[1] = new Vector3(u0, v1, plane);
+                    GreedyQuadScratch[2] = new Vector3(u1, v1, plane);
+                    GreedyQuadScratch[3] = new Vector3(u1, v0, plane);
+                    break;
+            }
+        }
+
         /// <summary>Top-down factory support layer, rendered from the same eight-corner shape.</summary>
         public static Mesh BuildLayerSlice(ChunkData chunk, int worldY)
         {
             if (chunk == null) throw new ArgumentNullException(nameof(chunk));
 
+            ResetGreedyMetrics();
             LayerSliceBuffers.Clear();
             List<Vector3> vertices = LayerSliceBuffers.Vertices;
             List<Vector2> uvs = LayerSliceBuffers.Uvs;

@@ -64,6 +64,10 @@ namespace Reclaim.VoxelWorld
         public static int DirtyQueueCount { get; private set; }
         public static int PendingSaveCount { get; private set; }
         public static int SurfaceCacheCount { get; private set; }
+        public static int LastGreedySourceFaces { get; private set; }
+        public static int LastGreedyQuads { get; private set; }
+        public static int LastGreedyVerticesSaved { get; private set; }
+        public static int LastGreedyTrianglesSaved { get; private set; }
         public static float ChunkLoadIntervalMs { get; private set; }
         public static float DirtyRebuildIntervalMs { get; private set; }
         public static float MinimumChunkWorkSpacingMs { get; private set; }
@@ -166,12 +170,22 @@ namespace Reclaim.VoxelWorld
                 _frameMaxChunkGenerationMs = milliseconds;
         }
 
-        public static void RecordMeshBuild(float milliseconds)
+        public static void RecordMeshBuild(
+            float milliseconds,
+            int greedySourceFaces,
+            int greedyQuads,
+            int greedyVerticesSaved,
+            int greedyTrianglesSaved)
         {
             _frameMeshBuildMs += milliseconds;
             _frameChunkRebuilds++;
             if (milliseconds > _frameMaxMeshBuildMs)
                 _frameMaxMeshBuildMs = milliseconds;
+
+            LastGreedySourceFaces = greedySourceFaces;
+            LastGreedyQuads = greedyQuads;
+            LastGreedyVerticesSaved = greedyVerticesSaved;
+            LastGreedyTrianglesSaved = greedyTrianglesSaved;
         }
 
         public static void RecordColliderUpdateMs(float milliseconds) =>
