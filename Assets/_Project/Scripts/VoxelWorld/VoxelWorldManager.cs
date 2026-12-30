@@ -28,8 +28,8 @@ namespace Reclaim.VoxelWorld
         [SerializeField, Min(1)] private int maxChunkRebuildsPerFrame = 2;
 
         [Header("Terrain regions")]
-        [SerializeField, Min(500f)] private float flatRegionScale = 2200f;
-        [SerializeField, Min(300f)] private float rollingBiomeScale = 1350f;
+        [SerializeField, Min(500f)] private float flatRegionScale = 550f;
+        [SerializeField, Min(300f)] private float rollingBiomeScale = 337.5f;
         [SerializeField, Range(0f, 12f)] private float rollingHillAmplitude = 5.5f;
 
         [Header("Saving")]

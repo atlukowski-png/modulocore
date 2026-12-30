@@ -33,7 +33,7 @@ The first sandbox inventory uses 27 storage slots, a nine-slot hotbar, stack man
 The first factory network is a cardinal-direction grid assigned to chunk-bottom vertical layers, with a Factorio-style top-down build mode for working on one layer at a time. Conveyor belts can route through 90-degree turns as the next belt's facing sets onward direction.
 
 ## Current prototype focus
-The current playable prototype includes a first-person player, streamed voxel terrain with broad chunk-bottom-aligned Flatlands terraces and naturally wavy RollingHills transition regions, inventory/crafting, starter equipment, a turning iron-conveyor chain, chunk-bottom factory layers, and a top-down layer build view. Elevators/chutes for cross-layer logistics, power networks, and combat enemies remain later milestones.
+The current playable prototype includes a first-person player, streamed voxel terrain with smaller regional chunk-bottom-aligned Flatlands terraces and compact, naturally wavy RollingHills transition regions, inventory/crafting, starter equipment, a turning iron-conveyor chain, chunk-bottom factory layers, and a top-down layer build view. Elevators/chutes for cross-layer logistics, power networks, and combat enemies remain later milestones.
 
 ## Factory port language and first smelting chain
 

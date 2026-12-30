@@ -46,8 +46,8 @@ namespace Reclaim.VoxelWorld
             int baseHeight = SeaLevel,
             int spawnX = 32,
             int spawnZ = 32,
-            float flatRegionScale = 2200f,
-            float rollingBiomeScale = 1350f,
+            float flatRegionScale = 550f,
+            float rollingBiomeScale = 337.5f,
             float rollingHillAmplitude = 5.5f)
         {
             _seed = seed;
@@ -147,18 +147,18 @@ namespace Reclaim.VoxelWorld
         /// </summary>
         private float GetRollingHillShape(int worldX, int worldZ)
         {
-            float warpX = (SampleNoise(worldX, worldZ, 0.00135f, 3) - 0.5f) * 260f;
-            float warpZ = (SampleNoise(worldX, worldZ, 0.00135f, 4) - 0.5f) * 260f;
+            float warpX = (SampleNoise(worldX, worldZ, 0.0054f, 3) - 0.5f) * 65f;
+            float warpZ = (SampleNoise(worldX, worldZ, 0.0054f, 4) - 0.5f) * 65f;
 
             float x = worldX + warpX;
             float z = worldZ + warpZ;
-            float phaseA = x * 0.0042f + z * 0.00165f +
+            float phaseA = x * 0.0168f + z * 0.0066f +
                            GetSeedPhase(5) * 6.2831853f;
-            float phaseB = z * 0.0051f - x * 0.00185f +
+            float phaseB = z * 0.0204f - x * 0.0074f +
                            GetSeedPhase(6) * 6.2831853f;
 
-            float broadVariation = SampleNoise(worldX, worldZ, 0.0022f, 7) - 0.5f;
-            float fineVariation = SampleNoise(worldX, worldZ, 0.0065f, 8) - 0.5f;
+            float broadVariation = SampleNoise(worldX, worldZ, 0.0088f, 7) - 0.5f;
+            float fineVariation = SampleNoise(worldX, worldZ, 0.026f, 8) - 0.5f;
 
             return Mathf.Sin(phaseA) * 0.58f +
                    Mathf.Sin(phaseB) * 0.27f +

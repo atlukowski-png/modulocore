@@ -51,7 +51,7 @@
 - [x] Add orthographic top-down factory build mode with layer selection, pan, zoom, placement, and removal.
 - [x] Keep machine simulation transfers within their assigned layer.
 - [x] Allow conveyor paths to turn 90 degrees by handing items to a perpendicular next belt.
-- [x] Replace the initial Plains/Mountains/Ocean/River terrain with broad Flatlands terraces and continuous RollingHills transition/region biomes; regional flat levels vary from sea level by up to two 16-voxel layers.
+- [x] Replace the initial Plains/Mountains/Ocean/River terrain with Flatlands terraces (550-block regional scale) and continuous RollingHills transition/region biomes (337.5-block mask scale); regional flat levels vary from sea level by up to two 16-voxel layers.
 - [ ] Add explicit elevators/chutes for cross-layer item transfer.
 - [ ] Visualize ore movement and elevator transfer.
 
