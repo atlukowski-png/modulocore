@@ -106,6 +106,7 @@ namespace Reclaim.Game
             cameraObject.AddComponent<AudioListener>();
 
             playerRoot.AddComponent<PerformanceHud>();
+            playerRoot.AddComponent<RuntimeStatsWindow>();
 
             PlayerInventory inventory = playerRoot.AddComponent<PlayerInventory>();
             inventory.Initialize(world);

@@ -68,6 +68,7 @@ namespace Reclaim.VoxelWorld
         private Texture2D[] _normalTextures;
         private Transform _streamingTarget;
         private Vector3Int _streamCenter;
+        private int _activeChunkColliderCount;
         private float _autosaveTimer;
         private bool _initialized;
         private bool _factoryLayerViewActive;
@@ -146,15 +147,31 @@ namespace Reclaim.VoxelWorld
             if (!_initialized)
                 return;
 
+            VoxelWorldDiagnostics.BeginFrame();
+
+            long phaseTimer = VoxelWorldDiagnostics.StartTimer();
             UpdateStreamingCenter();
+            VoxelWorldDiagnostics.RecordStreamingMs(
+                VoxelWorldDiagnostics.ElapsedMilliseconds(phaseTimer));
+
+            phaseTimer = VoxelWorldDiagnostics.StartTimer();
             ProcessPendingSaves(maxChunkSavesPerFrame);
+            VoxelWorldDiagnostics.RecordSaveProcessingMs(
+                VoxelWorldDiagnostics.ElapsedMilliseconds(phaseTimer));
+
+            phaseTimer = VoxelWorldDiagnostics.StartTimer();
             ProcessChunkLoads(maxChunkLoadsPerFrame);
+            VoxelWorldDiagnostics.RecordChunkProcessingMs(
+                VoxelWorldDiagnostics.ElapsedMilliseconds(phaseTimer));
 
             if (!IsReady && _chunks.ContainsKey(new Vector3Int(
                     _streamCenter.x, 0, _streamCenter.z)))
                 IsReady = true;
 
+            phaseTimer = VoxelWorldDiagnostics.StartTimer();
             ProcessDirtyChunks(maxChunkRebuildsPerFrame);
+            VoxelWorldDiagnostics.RecordDirtyRebuildMs(
+                VoxelWorldDiagnostics.ElapsedMilliseconds(phaseTimer));
 
             _autosaveTimer -= Time.deltaTime;
             if (_autosaveTimer <= 0f)
@@ -162,6 +179,15 @@ namespace Reclaim.VoxelWorld
                 QueueModifiedChunksForSave();
                 _autosaveTimer = Mathf.Max(1f, autosaveIntervalSeconds);
             }
+
+            VoxelWorldDiagnostics.EndFrame(
+                Time.unscaledDeltaTime,
+                _chunks.Count,
+                _activeChunkColliderCount,
+                _loadQueue.Count,
+                _dirtyChunks.Count,
+                _pendingSaves.Count,
+                _surfaceHeightCache.Count);
         }
 
         /// <summary>Attach the player after the first spawn chunk has loaded.</summary>
@@ -544,8 +570,10 @@ namespace Reclaim.VoxelWorld
 
         private void LoadChunk(Vector3Int coordinate)
         {
+            long chunkGenerationTimer = VoxelWorldDiagnostics.StartTimer();
             var chunk = new ChunkData(coordinate);
             Vector3Int origin = chunk.WorldOrigin;
+            long terrainFillTimer = VoxelWorldDiagnostics.StartTimer();
 
             // The terrain surface is a function of X/Z, not Y. Compute it once per
             // column and reuse the exact rounded result for all sixteen voxels.
@@ -572,6 +600,8 @@ namespace Reclaim.VoxelWorld
                 if (voxel != VoxelType.Air)
                     chunk.Set(x, y, z, voxel);
             }
+            VoxelWorldDiagnostics.RecordTerrainFillMs(
+                VoxelWorldDiagnostics.ElapsedMilliseconds(terrainFillTimer));
 
             // Cache samples shared by adjacent surface-corner queries. The same world
             // voxel is requested by several neighboring blocks during corner generation.
@@ -611,6 +641,7 @@ namespace Reclaim.VoxelWorld
                 return sampled;
             };
 
+            long shapeClassificationTimer = VoxelWorldDiagnostics.StartTimer();
             // Classify only exposed floors and cave ceilings. Most voxels are interior
             // rock, so detect exposure with direct local ChunkData reads before calling
             // the expensive shared-corner classifier.
@@ -639,6 +670,8 @@ namespace Reclaim.VoxelWorld
                 if (state != VoxelHammerState.FullBlock)
                     chunk.SetHammerState(x, y, z, state);
             }
+            VoxelWorldDiagnostics.RecordShapeClassificationMs(
+                VoxelWorldDiagnostics.ElapsedMilliseconds(shapeClassificationTimer));
 
             // A not-yet-written unload snapshot takes precedence over the disk copy.
             if (_pendingSaves.TryGetValue(coordinate, out byte[] pendingSnapshot))
@@ -646,6 +679,8 @@ namespace Reclaim.VoxelWorld
             else if (_saveStore.TryLoadChunk(coordinate, out byte[] savedSnapshot))
                 chunk.LoadSnapshotData(savedSnapshot);
 
+            VoxelWorldDiagnostics.RecordChunkGenerated(
+                VoxelWorldDiagnostics.ElapsedMilliseconds(chunkGenerationTimer));
             _chunks.Add(coordinate, chunk);
             ChunkRenderData render = CreateChunkRenderData(coordinate);
             _renderData.Add(coordinate, render);
@@ -690,6 +725,8 @@ namespace Reclaim.VoxelWorld
 
             if (_renderData.TryGetValue(coordinate, out ChunkRenderData render))
             {
+                if (render.MeshCollider != null)
+                    _activeChunkColliderCount = Math.Max(0, _activeChunkColliderCount - 1);
                 if (render.MeshFilter != null && render.MeshFilter.sharedMesh != null)
                     Destroy(render.MeshFilter.sharedMesh);
                 if (render.WaterMeshFilter != null && render.WaterMeshFilter.sharedMesh != null)
@@ -751,11 +788,14 @@ namespace Reclaim.VoxelWorld
                 !_renderData.TryGetValue(coordinate, out ChunkRenderData render))
                 return;
 
+            long meshBuildTimer = VoxelWorldDiagnostics.StartTimer();
             Mesh newMesh = _factoryLayerViewActive
                 ? ChunkMesher.BuildLayerSlice(chunk, _factoryLayerViewY)
                 : ChunkMesher.Build(chunk, GetVoxel, GetHammerState);
             Mesh newWaterMesh = _factoryLayerViewActive || !chunk.HasWater
                 ? null : ChunkMesher.BuildWater(chunk, GetVoxel);
+            VoxelWorldDiagnostics.RecordMeshBuild(
+                VoxelWorldDiagnostics.ElapsedMilliseconds(meshBuildTimer));
 
             Mesh oldMesh = render.MeshFilter.sharedMesh;
             Mesh oldWaterMesh = render.WaterMeshFilter != null
@@ -799,6 +839,7 @@ namespace Reclaim.VoxelWorld
         private void ApplyChunkCollider(
             Vector3Int coordinate, ChunkRenderData render, Mesh mesh)
         {
+            long colliderTimer = VoxelWorldDiagnostics.StartTimer();
             bool shouldHaveCollider = ShouldHaveChunkCollider(coordinate);
             if (!shouldHaveCollider)
             {
@@ -807,18 +848,27 @@ namespace Reclaim.VoxelWorld
                     render.MeshCollider.sharedMesh = null;
                     Destroy(render.MeshCollider);
                     render.MeshCollider = null;
+                    _activeChunkColliderCount = Math.Max(0, _activeChunkColliderCount - 1);
                 }
+                VoxelWorldDiagnostics.RecordColliderUpdateMs(
+                    VoxelWorldDiagnostics.ElapsedMilliseconds(colliderTimer));
                 return;
             }
 
             if (render.MeshCollider == null)
+            {
                 render.MeshCollider = render.Root.AddComponent<MeshCollider>();
+                _activeChunkColliderCount++;
+            }
 
             if (render.MeshCollider.sharedMesh != mesh)
             {
                 render.MeshCollider.sharedMesh = null;
                 render.MeshCollider.sharedMesh = mesh;
             }
+
+            VoxelWorldDiagnostics.RecordColliderUpdateMs(
+                VoxelWorldDiagnostics.ElapsedMilliseconds(colliderTimer));
         }
 
         private void UpdateChunkCollisionRange()

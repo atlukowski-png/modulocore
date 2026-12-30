@@ -10,6 +10,11 @@ Voxel data, deterministic terrain sampling, chunk streaming, save/load, chunk me
 ### Reclaim.Game
 Unity-facing runtime components: player control, input, scene bootstrap, and later presentation bridges for simulation systems.
 
+## Runtime performance diagnostics
+- The first-person player receives an F3 diagnostics window. It combines Unity ProfilerRecorder counters (main/render thread, GPU, GC/memory, draw/batch/triangle counts where exposed by the active runtime) with lightweight timings measured inside VoxelWorldManager.
+- World timings separate streaming, save processing, chunk processing, dirty rebuilds, terrain voxel sampling, shape classification, mesh construction, and collider updates. The display also reports loaded chunks, active chunk colliders, load/dirty/save queues, surface-height cache size, per-second throughput, and one-second peak operation timings.
+- Profiler counters can show unavailable on runtimes that do not expose a particular counter; the project-specific timings remain available. F3 toggles the overlay.
+
 ## Voxel storage and coordinates
 - Chunk dimensions: 16 x 16 x 16.
 - Voxel size: 1 Unity meter.
