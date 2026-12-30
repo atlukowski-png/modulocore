@@ -25,7 +25,7 @@ The current pass is intentionally restrained: it softens abrupt height changes a
 The controls are serialized on VoxelWorldManager:
 
 - layerWarpAmplitude = 1.15: displacement in regional layer units before the five terrace levels are chosen.
-- layerDetailAmplitude = 3.4: per-layer local detail in voxel-height units (sample frequency 1/56); masked off in flat plateau interiors. This detail also contributes to local cliff-strength detection.
+- layerDetailAmplitude = 4.2: per-layer local detail in voxel-height units (sample frequency 1/50); masked off in flat plateau interiors. This detail also contributes to local cliff-strength detection.
 - cliffOverhangDepth = 13: maximum horizontal reach of upper cliff lips.
 - thermalErosionStrength = 0.18: fraction of above-talus height difference transferred per sample pair.
 - thermalErosionTalus = 1.35: height difference below which the thermal pass does nothing.

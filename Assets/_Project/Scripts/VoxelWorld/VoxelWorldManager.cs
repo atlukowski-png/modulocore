@@ -35,7 +35,7 @@ namespace Reclaim.VoxelWorld
         [SerializeField, Min(300f)] private float rollingBiomeScale = 337.5f;
         [SerializeField, Range(0f, 12f)] private float rollingHillAmplitude = 5.5f;
         [SerializeField, Range(0f, 2f)] private float layerWarpAmplitude = 1.15f;
-        [SerializeField, Range(0f, 5f)] private float layerDetailAmplitude = 3.4f;
+        [SerializeField, Range(0f, 5f)] private float layerDetailAmplitude = 4.2f;
         [SerializeField, Range(0f, 24f)] private float cliffOverhangDepth = 13f;
         [SerializeField, Range(0f, 0.5f)] private float thermalErosionStrength = 0.18f;
         [SerializeField, Range(0f, 5f)] private float thermalErosionTalus = 1.35f;
@@ -795,8 +795,12 @@ namespace Reclaim.VoxelWorld
                 if (aboveSolid == belowSolid)
                     continue;
 
-                VoxelHammerState state = _terrain.GetHammerStateForSurface(
-                    worldX, worldY, worldZ, aboveSolid, chunkSampler);
+                // Capture one fixed local occupancy stencil, then apply the reusable
+                // baked rules. Terrain owns voxel density; this class owns shape metadata.
+                VoxelNeighborhood3x3x3 neighborhood =
+                    VoxelNeighborhood3x3x3.Capture(
+                        worldX, worldY, worldZ, chunkSampler);
+                VoxelHammerState state = VoxelHammerClassifier.Classify(neighborhood);
                 if (state != VoxelHammerState.FullBlock)
                     chunk.SetHammerState(x, y, z, state);
             }

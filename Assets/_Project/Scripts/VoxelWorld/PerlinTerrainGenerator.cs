@@ -69,17 +69,6 @@ namespace Reclaim.VoxelWorld
         private const float SurfaceTransitionEpsilon = 0.001f;
         private const int TerrainProfileSampleStep = 4;
         private const float ArchSpacing = 52f;
-        private const int MaximumSurfaceNeighborSearch = LayersPerTerrace * 2;
-
-        // Four cardinal horizontal neighbors used when checking connected floor
-        // and ceiling surfaces around a voxel.
-        private static readonly Vector2Int[] SurfaceNeighborOffsets =
-        {
-            new Vector2Int(-1, 0),
-            new Vector2Int(1, 0),
-            new Vector2Int(0, -1),
-            new Vector2Int(0, 1)
-        };
 
         private readonly int _seed;
         private readonly int _baseHeight;
@@ -117,7 +106,7 @@ namespace Reclaim.VoxelWorld
             float rollingBiomeScale = 337.5f,
             float rollingHillAmplitude = 5.5f,
             float layerWarpAmplitude = 1.15f,
-            float layerDetailAmplitude = 3.4f,
+            float layerDetailAmplitude = 4.2f,
             float cliffOverhangDepth = 13f,
             float thermalErosionStrength = 0.18f,
             float thermalErosionTalus = 1.35f)
@@ -131,7 +120,7 @@ namespace Reclaim.VoxelWorld
             _rollingHillAmplitude = Mathf.Clamp(rollingHillAmplitude, 0f, 12f);
             _layerWarpFrequency = 1f / 165f;
             _layerWarpAmplitude = Mathf.Clamp(layerWarpAmplitude, 0f, 2f);
-            _layerDetailFrequency = 1f / 56f;
+            _layerDetailFrequency = 1f / 50f;
             _layerDetailAmplitude = Mathf.Clamp(layerDetailAmplitude, 0f, 5f);
             _cliffOverhangDepth = Mathf.Clamp(cliffOverhangDepth, 0f, 24f);
             _thermalErosionStrength = Mathf.Clamp(thermalErosionStrength, 0f, 0.5f);
@@ -550,248 +539,6 @@ namespace Reclaim.VoxelWorld
         }
 
         private float GetSeedPhase(int salt) => _seedOffsetCache[salt] / 256f;
-
-        public VoxelHammerState GetHammerState(
-            int worldX, int worldY, int worldZ,
-            System.Func<int, int, int, VoxelType> sampleVoxel = null)
-        {
-            if (sampleVoxel == null)
-                sampleVoxel = Sample;
-
-            if (!VoxelConstants.IsSolid(sampleVoxel(worldX, worldY, worldZ)))
-                return VoxelHammerState.FullBlock;
-
-            bool aboveSolid = VoxelConstants.IsSolid(sampleVoxel(worldX, worldY + 1, worldZ));
-            bool belowSolid = VoxelConstants.IsSolid(sampleVoxel(worldX, worldY - 1, worldZ));
-            if (aboveSolid == belowSolid)
-                return VoxelHammerState.FullBlock;
-
-            return GetHammerStateForSurface(
-                worldX, worldY, worldZ, aboveSolid, sampleVoxel);
-        }
-
-        /// <summary>
-        /// Classifies a voxel already known by the caller to be solid with exactly
-        /// one solid vertical neighbor. The chunk builder uses direct local reads for
-        /// that inexpensive exposure test, avoiding delegate calls for interior voxels.
-        /// </summary>
-        public VoxelHammerState GetHammerStateForSurface(
-            int worldX, int worldY, int worldZ, bool caveCeiling,
-            System.Func<int, int, int, VoxelType> sampleVoxel)
-        {
-            if (sampleVoxel == null)
-                sampleVoxel = Sample;
-
-            // A surface with no nearby horizontal surface remains a half slab. Search
-            // beyond a one-block step so a steep cliff is not mistaken for an isolated
-            // pillar merely because its neighboring surface is vertically distant.
-            if (!HasSurfaceNeighborInVerticalRange(
-                    worldX, worldY, worldZ, caveCeiling, sampleVoxel))
-                return caveCeiling
-                    ? VoxelHammerState.HalfSlabTop
-                    : VoxelHammerState.HalfSlabBottom;
-
-            // These corner shapes deform only one voxel vertically. If even one shared
-            // vertex cannot be resolved from a coherent <=1-block neighborhood, keep
-            // this cell full-sized; this makes a clean stepped cliff instead of a
-            // degenerate wedge created from guessed corner heights.
-            if (!TryGetSurfaceCornerHeight(worldX, worldY, worldZ, 0, caveCeiling, sampleVoxel, out int southWest) ||
-                !TryGetSurfaceCornerHeight(worldX, worldY, worldZ, 1, caveCeiling, sampleVoxel, out int southEast) ||
-                !TryGetSurfaceCornerHeight(worldX, worldY, worldZ, 2, caveCeiling, sampleVoxel, out int northEast) ||
-                !TryGetSurfaceCornerHeight(worldX, worldY, worldZ, 3, caveCeiling, sampleVoxel, out int northWest))
-                return VoxelHammerState.FullBlock;
-
-            if (!caveCeiling)
-            {
-                if (southWest == 1 && southEast == 1 && northEast == 1 && northWest == 1)
-                    return VoxelHammerState.FullBlock;
-
-                return VoxelHammerStateEncoding.PackFloor(
-                    southWest * 2, southEast * 2, northEast * 2, northWest * 2);
-            }
-
-            if (southWest == 0 && southEast == 0 && northEast == 0 && northWest == 0)
-                return VoxelHammerState.FullBlock;
-
-            return VoxelHammerStateEncoding.PackCeiling(
-                southWest * 2, southEast * 2, northEast * 2, northWest * 2);
-        }
-
-        private static bool HasSurfaceNeighborInVerticalRange(
-            int worldX, int worldY, int worldZ, bool ceiling,
-            System.Func<int, int, int, VoxelType> sampleVoxel)
-        {
-            for (int i = 0; i < SurfaceNeighborOffsets.Length; i++)
-            {
-                Vector2Int offset = SurfaceNeighborOffsets[i];
-                int x = worldX + offset.x;
-                int z = worldZ + offset.y;
-
-                // Check the closest surface first. Flat terrain usually resolves at
-                // offset zero; only a steep cliff needs a wider vertical search.
-                for (int distance = 0;
-                     distance <= MaximumSurfaceNeighborSearch;
-                     distance++)
-                {
-                    if (HasSurfaceAtHeight(x, worldY + distance, z, ceiling, sampleVoxel))
-                        return true;
-                    if (distance > 0 &&
-                        HasSurfaceAtHeight(x, worldY - distance, z, ceiling, sampleVoxel))
-                        return true;
-                }
-            }
-
-            return false;
-        }
-
-        private static bool HasSurfaceAtHeight(
-            int x, int y, int z, bool ceiling,
-            System.Func<int, int, int, VoxelType> sampleVoxel)
-        {
-            if (!VoxelConstants.IsSolid(sampleVoxel(x, y, z)))
-                return false;
-
-            bool belowSolid = VoxelConstants.IsSolid(sampleVoxel(x, y - 1, z));
-            bool aboveSolid = VoxelConstants.IsSolid(sampleVoxel(x, y + 1, z));
-            return ceiling
-                ? !belowSolid && aboveSolid
-                : !aboveSolid && belowSolid;
-        }
-
-        private static bool TryGetSurfaceCornerHeight(
-            int worldX, int worldY, int worldZ, int corner,
-            bool ceiling, System.Func<int, int, int, VoxelType> sampleVoxel,
-            out int cornerHeight)
-        {
-            int vertexX = worldX;
-            int vertexZ = worldZ;
-            switch (corner)
-            {
-                case 0: break;
-                case 1: vertexX++; break;
-                case 2: vertexX++; vertexZ++; break;
-                case 3: vertexZ++; break;
-            }
-
-            if (!TryGetSharedSurfaceVertexHeight(
-                    vertexX, vertexZ, worldY, ceiling, sampleVoxel, out int sharedY))
-            {
-                cornerHeight = 0;
-                return false;
-            }
-
-            cornerHeight = Mathf.Clamp(sharedY - worldY, 0, 1);
-            return true;
-        }
-
-        private static bool TryGetSharedSurfaceVertexHeight(
-            int vertexX, int vertexZ, int referenceY, bool ceiling,
-            System.Func<int, int, int, VoxelType> sampleVoxel,
-            out int sharedHeight)
-        {
-            int a, b, c, d;
-            bool validA, validB, validC, validD;
-            if (!ceiling)
-            {
-                validA = TryGetFloorSurfaceHeight(vertexX - 1, vertexZ - 1, referenceY, sampleVoxel, out a);
-                validB = TryGetFloorSurfaceHeight(vertexX, vertexZ - 1, referenceY, sampleVoxel, out b);
-                validC = TryGetFloorSurfaceHeight(vertexX, vertexZ, referenceY, sampleVoxel, out c);
-                validD = TryGetFloorSurfaceHeight(vertexX - 1, vertexZ, referenceY, sampleVoxel, out d);
-            }
-            else
-            {
-                validA = TryGetCeilingSurfaceHeight(vertexX - 1, vertexZ - 1, referenceY, sampleVoxel, out a);
-                validB = TryGetCeilingSurfaceHeight(vertexX, vertexZ - 1, referenceY, sampleVoxel, out b);
-                validC = TryGetCeilingSurfaceHeight(vertexX, vertexZ, referenceY, sampleVoxel, out c);
-                validD = TryGetCeilingSurfaceHeight(vertexX - 1, vertexZ, referenceY, sampleVoxel, out d);
-            }
-
-            if (!(validA && validB && validC && validD))
-            {
-                sharedHeight = referenceY + (ceiling ? 0 : 1);
-                return false;
-            }
-
-            int minimum = Mathf.Min(Mathf.Min(a, b), Mathf.Min(c, d));
-            int maximum = Mathf.Max(Mathf.Max(a, b), Mathf.Max(c, d));
-            if (maximum - minimum > 1)
-            {
-                sharedHeight = referenceY + (ceiling ? 0 : 1);
-                return false;
-            }
-
-            sharedHeight = ceiling ? maximum : minimum;
-            return true;
-        }
-
-        private static bool TryGetFloorSurfaceHeight(
-            int columnX, int columnZ, int referenceY,
-            System.Func<int, int, int, VoxelType> sampleVoxel,
-            out int surfaceY)
-        {
-            bool at = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY, columnZ));
-            bool above = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY + 1, columnZ));
-            bool below = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY - 1, columnZ));
-
-            if (at && !above && below)
-            {
-                surfaceY = referenceY + 1;
-                return true;
-            }
-
-            bool oneBelow = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY - 1, columnZ));
-            bool twoBelow = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY - 2, columnZ));
-            if (!at && oneBelow && twoBelow)
-            {
-                surfaceY = referenceY;
-                return true;
-            }
-
-            bool oneAbove = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY + 1, columnZ));
-            bool twoAbove = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY + 2, columnZ));
-            if (at && oneAbove && !twoAbove)
-            {
-                surfaceY = referenceY + 2;
-                return true;
-            }
-
-            surfaceY = referenceY + 1;
-            return false;
-        }
-
-        private static bool TryGetCeilingSurfaceHeight(
-            int columnX, int columnZ, int referenceY,
-            System.Func<int, int, int, VoxelType> sampleVoxel,
-            out int undersideY)
-        {
-            bool at = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY, columnZ));
-            bool below = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY - 1, columnZ));
-            bool above = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY + 1, columnZ));
-
-            if (at && !below && above)
-            {
-                undersideY = referenceY;
-                return true;
-            }
-
-            bool oneBelow = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY - 1, columnZ));
-            bool twoBelow = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY - 2, columnZ));
-            if (at && oneBelow && !twoBelow)
-            {
-                undersideY = referenceY - 1;
-                return true;
-            }
-
-            bool twoAbove = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY + 2, columnZ));
-            if (!at && !below && above && twoAbove)
-            {
-                undersideY = referenceY + 1;
-                return true;
-            }
-
-            undersideY = referenceY;
-            return false;
-        }
 
         public VoxelType Sample(int worldX, int worldY, int worldZ)
         {
