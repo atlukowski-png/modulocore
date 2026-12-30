@@ -16,7 +16,7 @@ namespace Reclaim.VoxelWorld
         [SerializeField] private int initialSpawnZ = 32;
 
         [Header("Vertical world range")]
-        [SerializeField] private int lowestChunkY = -2;
+        [SerializeField] private int lowestChunkY = -3;
         [SerializeField] private int highestChunkY = 2;
 
         [Header("Chunk streaming")]
@@ -28,7 +28,7 @@ namespace Reclaim.VoxelWorld
 
         [Header("Terrain")]
         [SerializeField, Min(0.001f)] private float terrainNoiseScale = 0.045f;
-        [SerializeField, Min(1)] private int terrainHeightRange = 9;
+        [SerializeField, Min(1)] private int terrainHeightRange = 2;
 
         [Header("Saving")]
         [SerializeField, Min(1f)] private float autosaveIntervalSeconds = 25f;
@@ -53,6 +53,8 @@ namespace Reclaim.VoxelWorld
         private Vector3Int _streamCenter;
         private float _autosaveTimer;
         private bool _initialized;
+        private bool _factoryLayerViewActive;
+        private int _factoryLayerViewY;
 
         public bool IsReady { get; private set; }
         public int WorldSeed => worldSeed;
@@ -69,6 +71,8 @@ namespace Reclaim.VoxelWorld
             public MeshFilter MeshFilter;
             public MeshRenderer MeshRenderer;
             public MeshCollider MeshCollider;
+            public MeshFilter WaterMeshFilter;
+            public MeshRenderer WaterMeshRenderer;
         }
 
         private void Start()
@@ -97,7 +101,8 @@ namespace Reclaim.VoxelWorld
             maxChunkSavesPerFrame = Mathf.Max(1, maxChunkSavesPerFrame);
 
             _terrain = new PerlinTerrainGenerator(
-                worldSeed, terrainNoiseScale, baseHeight: 2, heightRange: terrainHeightRange);
+                worldSeed, terrainNoiseScale, baseHeight: 15, heightRange: terrainHeightRange,
+                spawnX: initialSpawnX, spawnZ: initialSpawnZ);
             _saveStore = new ChunkSaveStore(worldSeed);
             BuildMaterials();
             _autosaveTimer = autosaveIntervalSeconds;
@@ -150,10 +155,23 @@ namespace Reclaim.VoxelWorld
         {
             if (_terrain == null)
                 _terrain = new PerlinTerrainGenerator(
-                    worldSeed, terrainNoiseScale, baseHeight: 2, heightRange: terrainHeightRange);
+                    worldSeed, terrainNoiseScale, baseHeight: 15, heightRange: terrainHeightRange,
+                    spawnX: initialSpawnX, spawnZ: initialSpawnZ);
 
             int surface = _terrain.GetSurfaceHeight(initialSpawnX, initialSpawnZ);
             return new Vector3(initialSpawnX + 0.5f, surface + 1.08f, initialSpawnZ + 0.5f);
+        }
+
+        public void SetFactoryLayerView(bool active, int supportWorldY)
+        {
+            if (_factoryLayerViewActive == active &&
+                (!active || _factoryLayerViewY == supportWorldY))
+                return;
+
+            _factoryLayerViewActive = active;
+            _factoryLayerViewY = supportWorldY;
+            foreach (Vector3Int coordinate in _renderData.Keys)
+                RebuildChunk(coordinate);
         }
 
         public bool IsChunkLoadedAt(Vector3Int worldPosition) =>
@@ -196,7 +214,7 @@ namespace Reclaim.VoxelWorld
             Vector3Int cell = Vector3Int.FloorToInt(ray.origin);
             previousEmptyVoxel = cell;
 
-            if (GetVoxel(cell) != VoxelType.Air)
+            if (VoxelConstants.IsSolid(GetVoxel(cell)))
             {
                 hitVoxel = cell;
                 return true;
@@ -257,7 +275,7 @@ namespace Reclaim.VoxelWorld
                     hitNormal = new Vector3Int(0, 0, -stepZ);
                 }
 
-                if (GetVoxel(cell) != VoxelType.Air)
+                if (VoxelConstants.IsSolid(GetVoxel(cell)))
                 {
                     hitVoxel = cell;
                     return true;
@@ -270,7 +288,7 @@ namespace Reclaim.VoxelWorld
         /// <summary>Returns the shared chunk material used for a logical voxel type.</summary>
         public Material GetVoxelMaterial(VoxelType type)
         {
-            if (_materials == null || _materials.Length < 14)
+            if (_materials == null || _materials.Length < 15)
                 return null;
 
             int materialIndex;
@@ -294,6 +312,7 @@ namespace Reclaim.VoxelWorld
                 case VoxelType.Miner: materialIndex = 11; break;
                 case VoxelType.ConveyorBelt: materialIndex = 12; break;
                 case VoxelType.StorageContainer: materialIndex = 13; break;
+                case VoxelType.Water: materialIndex = 14; break;
                 default: return null;
             }
 
@@ -473,6 +492,8 @@ namespace Reclaim.VoxelWorld
             {
                 if (render.MeshFilter != null && render.MeshFilter.sharedMesh != null)
                     Destroy(render.MeshFilter.sharedMesh);
+                if (render.WaterMeshFilter != null && render.WaterMeshFilter.sharedMesh != null)
+                    Destroy(render.WaterMeshFilter.sharedMesh);
                 if (render.Root != null)
                     Destroy(render.Root);
                 _renderData.Remove(coordinate);
@@ -519,6 +540,13 @@ namespace Reclaim.VoxelWorld
                 MeshCollider = root.AddComponent<MeshCollider>()
             };
 
+            var waterRoot = new GameObject("Water Surface");
+            waterRoot.transform.SetParent(root.transform, false);
+            render.WaterMeshFilter = waterRoot.AddComponent<MeshFilter>();
+            render.WaterMeshRenderer = waterRoot.AddComponent<MeshRenderer>();
+            render.WaterMeshRenderer.sharedMaterial = _materials[14];
+            render.WaterMeshRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            render.WaterMeshRenderer.receiveShadows = false;
             render.MeshRenderer.sharedMaterials = _materials;
             return render;
         }
@@ -529,14 +557,24 @@ namespace Reclaim.VoxelWorld
                 !_renderData.TryGetValue(coordinate, out ChunkRenderData render))
                 return;
 
-            Mesh newMesh = ChunkMesher.Build(chunk, GetVoxel);
+            Mesh newMesh = _factoryLayerViewActive
+                ? ChunkMesher.BuildLayerSlice(chunk, _factoryLayerViewY)
+                : ChunkMesher.Build(chunk, GetVoxel);
+            Mesh newWaterMesh = _factoryLayerViewActive
+                ? null : ChunkMesher.BuildWater(chunk, GetVoxel);
+
             Mesh oldMesh = render.MeshFilter.sharedMesh;
+            Mesh oldWaterMesh = render.WaterMeshFilter.sharedMesh;
             render.MeshFilter.sharedMesh = newMesh;
             render.MeshCollider.sharedMesh = null;
             render.MeshCollider.sharedMesh = newMesh;
+            render.WaterMeshFilter.sharedMesh = newWaterMesh;
+            render.WaterMeshRenderer.enabled = !_factoryLayerViewActive && newWaterMesh != null;
 
             if (oldMesh != null)
                 Destroy(oldMesh);
+            if (oldWaterMesh != null)
+                Destroy(oldWaterMesh);
         }
 
         private void MarkChunkDirty(Vector3Int coordinate)
@@ -591,7 +629,7 @@ namespace Reclaim.VoxelWorld
             if (shader == null)
             {
                 Debug.LogError("Project Reclaim: no supported shader found for voxel materials.", this);
-                _materials = new Material[14];
+                _materials = new Material[15];
                 return;
             }
 
@@ -611,8 +649,41 @@ namespace Reclaim.VoxelWorld
                 CreateMaterial(shader, "Iron Ore Node", _textures[10]),
                 CreateMaterial(shader, "Miner Housing", _textures[11]),
                 CreateMaterial(shader, "Conveyor Belt", _textures[12]),
-                CreateMaterial(shader, "Storage Container", _textures[13])
+                CreateMaterial(shader, "Storage Container", _textures[13]),
+                CreateWaterMaterial(shader)
             };
+        }
+
+        private static Material CreateWaterMaterial(Shader shader)
+        {
+            Color water = new Color(0.16f, 0.43f, 0.60f, 0.58f);
+            var material = new Material(shader)
+            {
+                name = "Biome Water",
+                color = water,
+                renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent
+            };
+
+            if (material.HasProperty("_BaseColor"))
+                material.SetColor("_BaseColor", water);
+            if (material.HasProperty("_Color"))
+                material.SetColor("_Color", water);
+            if (material.HasProperty("_Surface"))
+                material.SetFloat("_Surface", 1f);
+            if (material.HasProperty("_Blend"))
+                material.SetFloat("_Blend", 0f);
+            if (material.HasProperty("_SrcBlend"))
+                material.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            if (material.HasProperty("_DstBlend"))
+                material.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            if (material.HasProperty("_ZWrite"))
+                material.SetFloat("_ZWrite", 0f);
+            if (material.HasProperty("_Smoothness"))
+                material.SetFloat("_Smoothness", 0.88f);
+            material.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            material.DisableKeyword("_ALPHATEST_ON");
+            material.DisableKeyword("_ALPHAPREMULTIPLY_ON");
+            return material;
         }
 
         private static Material CreateMaterial(Shader shader, string materialName, Texture2D texture)
@@ -653,6 +724,8 @@ namespace Reclaim.VoxelWorld
             {
                 if (render.MeshFilter != null && render.MeshFilter.sharedMesh != null)
                     Destroy(render.MeshFilter.sharedMesh);
+                if (render.WaterMeshFilter != null && render.WaterMeshFilter.sharedMesh != null)
+                    Destroy(render.WaterMeshFilter.sharedMesh);
                 if (render.Root != null)
                     Destroy(render.Root);
             }

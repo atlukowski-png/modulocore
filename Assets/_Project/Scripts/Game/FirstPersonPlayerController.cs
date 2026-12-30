@@ -181,6 +181,8 @@ namespace Reclaim.Game
             _factoryBuildMode = false;
             if (_factoryController != null)
                 _factoryController.SetBuildModeViewActive(false);
+            if (_world != null)
+                _world.SetFactoryLayerView(false, 0);
             if (_inventoryUI != null)
                 _inventoryUI.SetFactoryBuildModeActive(false);
 
@@ -257,6 +259,8 @@ namespace Reclaim.Game
                 return;
 
             float layerY = _factoryController.SelectedLayerWorldY;
+            if (_world != null)
+                _world.SetFactoryLayerView(true, Mathf.FloorToInt(layerY) - 1);
             _viewCamera.orthographic = true;
             _viewCamera.orthographicSize = _buildCameraZoom;
             _viewCamera.transform.position = new Vector3(

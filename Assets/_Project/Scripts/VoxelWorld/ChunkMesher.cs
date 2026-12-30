@@ -86,6 +86,110 @@ namespace Reclaim.VoxelWorld
             return mesh;
         }
 
+        /// <summary>
+        /// Draws the top of the support layer for top-down factory construction.
+        /// Water is included as a visual surface but remains non-solid in voxel logic.
+        /// </summary>
+        public static Mesh BuildLayerSlice(ChunkData chunk, int worldY)
+        {
+            if (chunk == null) throw new ArgumentNullException(nameof(chunk));
+
+            var vertices = new List<Vector3>(1024);
+            var uvs = new List<Vector2>(1024);
+            var trianglesByMaterial = new List<int>[15];
+            for (int i = 0; i < trianglesByMaterial.Length; i++)
+                trianglesByMaterial[i] = new List<int>(1024);
+
+            Vector3Int origin = chunk.WorldOrigin;
+            int localY = worldY - origin.y;
+            if ((uint)localY < VoxelConstants.ChunkSize)
+            {
+                for (int z = 0; z < VoxelConstants.ChunkSize; z++)
+                for (int x = 0; x < VoxelConstants.ChunkSize; x++)
+                {
+                    VoxelType voxel = chunk.Get(x, localY, z);
+                    if (voxel == VoxelType.Water)
+                    {
+                        AddFace(vertices, uvs, trianglesByMaterial[14],
+                            new Vector3(x, localY, z), 2);
+                        continue;
+                    }
+
+                    if (!VoxelConstants.IsSolid(voxel) || IsStandaloneFactoryModel(voxel))
+                        continue;
+
+                    AddFace(vertices, uvs, trianglesByMaterial[GetMaterialIndex(voxel)],
+                        new Vector3(x, localY, z), 2);
+                }
+            }
+
+            var mesh = new Mesh
+            {
+                name = "FactoryLayerSlice_" + chunk.Coordinate.x + "_" +
+                       chunk.Coordinate.y + "_" + chunk.Coordinate.z + "_Y" + worldY,
+                indexFormat = IndexFormat.UInt32,
+                subMeshCount = trianglesByMaterial.Length
+            };
+            mesh.SetVertices(vertices);
+            mesh.SetUVs(0, uvs);
+            for (int i = 0; i < trianglesByMaterial.Length; i++)
+                mesh.SetTriangles(trianglesByMaterial[i], i, false);
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            return mesh;
+        }
+
+        /// <summary>
+        /// Builds exposed water top and shoreline faces separately from opaque terrain.
+        /// The water renderer has no MeshCollider, so it cannot act as solid ground.
+        /// </summary>
+        public static Mesh BuildWater(
+            ChunkData chunk, Func<Vector3Int, VoxelType> sampleWorldVoxel)
+        {
+            if (chunk == null) throw new ArgumentNullException(nameof(chunk));
+            if (sampleWorldVoxel == null) throw new ArgumentNullException(nameof(sampleWorldVoxel));
+
+            var vertices = new List<Vector3>(1024);
+            var uvs = new List<Vector2>(1024);
+            var triangles = new List<int>(1536);
+            Vector3Int origin = chunk.WorldOrigin;
+
+            for (int y = 0; y < VoxelConstants.ChunkSize; y++)
+            for (int z = 0; z < VoxelConstants.ChunkSize; z++)
+            for (int x = 0; x < VoxelConstants.ChunkSize; x++)
+            {
+                if (chunk.Get(x, y, z) != VoxelType.Water)
+                    continue;
+
+                Vector3Int worldCell = origin + new Vector3Int(x, y, z);
+                for (int face = 0; face < FaceDirections.Length; face++)
+                {
+                    if (face == 3 ||
+                        sampleWorldVoxel(worldCell + FaceDirections[face]) != VoxelType.Air)
+                        continue;
+
+                    AddFace(vertices, uvs, triangles, new Vector3(x, y, z), face);
+                }
+            }
+
+            if (vertices.Count == 0)
+                return null;
+
+            var mesh = new Mesh
+            {
+                name = "WaterMesh_" + chunk.Coordinate.x + "_" +
+                       chunk.Coordinate.y + "_" + chunk.Coordinate.z,
+                indexFormat = IndexFormat.UInt32,
+                subMeshCount = 1
+            };
+            mesh.SetVertices(vertices);
+            mesh.SetUVs(0, uvs);
+            mesh.SetTriangles(triangles, 0, false);
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            return mesh;
+        }
+
         private static void AddFace(
             List<Vector3> vertices,
             List<Vector2> uvs,
@@ -146,6 +250,7 @@ namespace Reclaim.VoxelWorld
                 case VoxelType.Miner: return 11;
                 case VoxelType.ConveyorBelt: return 12;
                 case VoxelType.StorageContainer: return 13;
+                case VoxelType.Water: return 14;
                 default: return 0;
             }
         }
