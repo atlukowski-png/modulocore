@@ -617,34 +617,35 @@ namespace Reclaim.VoxelWorld
                 int x = worldX + offset.x;
                 int z = worldZ + offset.y;
 
-                // Sweep each adjacent column once. Reusing the previous two samples
-                // avoids three voxel reads per candidate height. A nearby surface at
-                // any vertical offset means this is terrain beside a slope/cliff, not
-                // an isolated surface that should be converted to a half slab.
-                int firstY = worldY - MaximumSurfaceNeighborSearch;
-                bool belowSolid = VoxelConstants.IsSolid(
-                    sampleVoxel(x, firstY - 1, z));
-                bool atSolid = VoxelConstants.IsSolid(
-                    sampleVoxel(x, firstY, z));
-
-                for (int candidateY = firstY;
-                     candidateY <= worldY + MaximumSurfaceNeighborSearch;
-                     candidateY++)
+                // Check the closest surface first. Flat terrain usually resolves at
+                // offset zero; only a steep cliff needs a wider vertical search.
+                for (int distance = 0;
+                     distance <= MaximumSurfaceNeighborSearch;
+                     distance++)
                 {
-                    bool aboveSolid = VoxelConstants.IsSolid(
-                        sampleVoxel(x, candidateY + 1, z));
-                    bool hasSurface = ceiling
-                        ? atSolid && !belowSolid && aboveSolid
-                        : atSolid && !aboveSolid && belowSolid;
-                    if (hasSurface)
+                    if (HasSurfaceAtHeight(x, worldY + distance, z, ceiling, sampleVoxel))
                         return true;
-
-                    belowSolid = atSolid;
-                    atSolid = aboveSolid;
+                    if (distance > 0 &&
+                        HasSurfaceAtHeight(x, worldY - distance, z, ceiling, sampleVoxel))
+                        return true;
                 }
             }
 
             return false;
+        }
+
+        private static bool HasSurfaceAtHeight(
+            int x, int y, int z, bool ceiling,
+            System.Func<int, int, int, VoxelType> sampleVoxel)
+        {
+            if (!VoxelConstants.IsSolid(sampleVoxel(x, y, z)))
+                return false;
+
+            bool belowSolid = VoxelConstants.IsSolid(sampleVoxel(x, y - 1, z));
+            bool aboveSolid = VoxelConstants.IsSolid(sampleVoxel(x, y + 1, z));
+            return ceiling
+                ? !belowSolid && aboveSolid
+                : !aboveSolid && belowSolid;
         }
 
         private static bool TryGetSurfaceCornerHeight(
