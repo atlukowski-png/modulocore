@@ -674,10 +674,13 @@ namespace Reclaim.VoxelWorld
                 VoxelWorldDiagnostics.ElapsedMilliseconds(shapeClassificationTimer));
 
             // A not-yet-written unload snapshot takes precedence over the disk copy.
+            long snapshotRestoreTimer = VoxelWorldDiagnostics.StartTimer();
             if (_pendingSaves.TryGetValue(coordinate, out byte[] pendingSnapshot))
                 chunk.LoadSnapshotData(pendingSnapshot);
             else if (_saveStore.TryLoadChunk(coordinate, out byte[] savedSnapshot))
                 chunk.LoadSnapshotData(savedSnapshot);
+            VoxelWorldDiagnostics.RecordSnapshotRestoreMs(
+                VoxelWorldDiagnostics.ElapsedMilliseconds(snapshotRestoreTimer));
 
             VoxelWorldDiagnostics.RecordChunkGenerated(
                 VoxelWorldDiagnostics.ElapsedMilliseconds(chunkGenerationTimer));

@@ -12,7 +12,7 @@ namespace Reclaim.Game
     public sealed class RuntimeStatsWindow : MonoBehaviour
     {
         private const float RefreshInterval = 0.20f;
-        private const float PanelWidth = 590f;
+        private const float PanelWidth = 740f;
         private const float PanelHeight = 294f;
         private const float LineHeight = 20f;
 
@@ -91,17 +91,17 @@ namespace Reclaim.Game
         private void RefreshLines()
         {
             float frameMs = Time.unscaledDeltaTime * 1000f;
-            _lines[0] = $"FRAME       {_fps,4} FPS | {frameMs,5:F2} ms/frame | World.Update {VoxelWorldDiagnostics.LastWorldUpdateMs:F2} ms (1s avg {VoxelWorldDiagnostics.AverageWorldUpdateMs:F2}, peak {VoxelWorldDiagnostics.PeakWorldUpdateMs:F2})";
+            _lines[0] = $"FRAME       {_fps,4} FPS | {frameMs:F2} ms/frame | World {VoxelWorldDiagnostics.LastWorldUpdateMs:F2} ms | avg/peak {VoxelWorldDiagnostics.AverageWorldUpdateMs:F2}/{VoxelWorldDiagnostics.PeakWorldUpdateMs:F2} ms";
             _lines[1] = $"THREADS     Main {FormatTime(_mainThread)} | Render {FormatTime(_renderThread)} | GPU {FormatTime(_gpuFrameTime)}";
             _lines[2] = $"MEMORY      GC/frame {FormatBytes(_gcAllocated)} | GC used {FormatBytes(_gcUsed)} | System {FormatBytes(_systemUsed)}";
             _lines[3] = $"RENDER      Draws {FormatCount(_drawCalls)} | Batches {FormatCount(_batches)} | SetPass {FormatCount(_setPassCalls)}";
             _lines[4] = $"GEOMETRY    Tris {FormatCount(_triangles)} | Verts {FormatCount(_vertices)}";
             _lines[5] = $"WORLD       Chunks {VoxelWorldDiagnostics.LoadedChunks} | Colliders {VoxelWorldDiagnostics.ActiveColliders} | LoadQ {VoxelWorldDiagnostics.LoadQueueCount} | Dirty {VoxelWorldDiagnostics.DirtyQueueCount} | Saves {VoxelWorldDiagnostics.PendingSaveCount}";
-            _lines[6] = $"THROUGHPUT  Loads {VoxelWorldDiagnostics.ChunkLoadsPerSecond:F1}/s | Rebuilds {VoxelWorldDiagnostics.ChunkRebuildsPerSecond:F1}/s | Surface cache {VoxelWorldDiagnostics.SurfaceCacheCount:N0}";
-            _lines[7] = $"PHASE ms    Stream {VoxelWorldDiagnostics.LastStreamingMs:F3} | Saves {VoxelWorldDiagnostics.LastSaveProcessingMs:F3} | Chunk work {VoxelWorldDiagnostics.LastChunkProcessingMs:F3} | Dirty rebuild {VoxelWorldDiagnostics.LastDirtyRebuildMs:F3}";
-            _lines[8] = $"DETAIL ms   Terrain fill {VoxelWorldDiagnostics.LastTerrainFillMs:F3} | Shape classify {VoxelWorldDiagnostics.LastShapeClassificationMs:F3}";
-            _lines[9] = $"MESH/PHYS   Mesh build {VoxelWorldDiagnostics.LastMeshBuildMs:F3} | Collider updates {VoxelWorldDiagnostics.LastColliderUpdateMs:F3}";
-            _lines[10] = $"1s PEAK ms  Chunk generation {VoxelWorldDiagnostics.PeakChunkGenerationMs:F3} | Mesh build {VoxelWorldDiagnostics.PeakMeshBuildMs:F3}";
+            _lines[6] = $"THROUGHPUT  Loads {VoxelWorldDiagnostics.ChunkLoadsPerSecond:F1}/s | Rebuilds {VoxelWorldDiagnostics.ChunkRebuildsPerSecond:F1}/s | Cache {VoxelWorldDiagnostics.SurfaceCacheCount:N0} cols";
+            _lines[7] = $"PHASE ms    Stream {VoxelWorldDiagnostics.LastStreamingMs:F3} | Save {VoxelWorldDiagnostics.LastSaveProcessingMs:F3} | Chunk work {VoxelWorldDiagnostics.LastChunkProcessingMs:F3} | Dirty {VoxelWorldDiagnostics.LastDirtyRebuildMs:F3}";
+            _lines[8] = $"GENERATION  Total {VoxelWorldDiagnostics.LastChunkGenerationMs:F3} ms | Terrain {VoxelWorldDiagnostics.LastTerrainFillMs:F3} | Shape {VoxelWorldDiagnostics.LastShapeClassificationMs:F3} | Disk {VoxelWorldDiagnostics.LastSnapshotRestoreMs:F3}";
+            _lines[9] = $"MESH/PHYS   Mesh build {VoxelWorldDiagnostics.LastMeshBuildMs:F3} ms | Collider updates {VoxelWorldDiagnostics.LastColliderUpdateMs:F3} ms";
+            _lines[10] = $"1s PEAK ms  One chunk gen {VoxelWorldDiagnostics.PeakChunkGenerationMs:F3} | One mesh build {VoxelWorldDiagnostics.PeakMeshBuildMs:F3}";
         }
 
         private static string FormatTime(ProfilerRecorder recorder)

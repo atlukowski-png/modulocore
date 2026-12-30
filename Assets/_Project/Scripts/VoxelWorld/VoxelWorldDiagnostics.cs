@@ -16,6 +16,7 @@ namespace Reclaim.VoxelWorld
         public static float LastTerrainFillMs { get; private set; }
         public static float LastShapeClassificationMs { get; private set; }
         public static float LastChunkGenerationMs { get; private set; }
+        public static float LastSnapshotRestoreMs { get; private set; }
         public static float LastMeshBuildMs { get; private set; }
         public static float LastColliderUpdateMs { get; private set; }
 
@@ -41,6 +42,7 @@ namespace Reclaim.VoxelWorld
         private static float _frameTerrainFillMs;
         private static float _frameShapeClassificationMs;
         private static float _frameChunkGenerationMs;
+        private static float _frameSnapshotRestoreMs;
         private static float _frameMeshBuildMs;
         private static float _frameColliderUpdateMs;
         private static float _frameMaxChunkGenerationMs;
@@ -75,6 +77,7 @@ namespace Reclaim.VoxelWorld
             _frameTerrainFillMs = 0f;
             _frameShapeClassificationMs = 0f;
             _frameChunkGenerationMs = 0f;
+            _frameSnapshotRestoreMs = 0f;
             _frameMeshBuildMs = 0f;
             _frameColliderUpdateMs = 0f;
             _frameMaxChunkGenerationMs = 0f;
@@ -89,6 +92,9 @@ namespace Reclaim.VoxelWorld
         public static void RecordDirtyRebuildMs(float value) => _frameDirtyRebuildMs += value;
         public static void RecordTerrainFillMs(float value) => _frameTerrainFillMs += value;
         public static void RecordShapeClassificationMs(float value) => _frameShapeClassificationMs += value;
+
+        public static void RecordSnapshotRestoreMs(float value) =>
+            _frameSnapshotRestoreMs += value;
 
         public static void RecordChunkGenerated(float milliseconds)
         {
@@ -126,6 +132,7 @@ namespace Reclaim.VoxelWorld
             LastTerrainFillMs = _frameTerrainFillMs;
             LastShapeClassificationMs = _frameShapeClassificationMs;
             LastChunkGenerationMs = _frameChunkGenerationMs;
+            LastSnapshotRestoreMs = _frameSnapshotRestoreMs;
             LastMeshBuildMs = _frameMeshBuildMs;
             LastColliderUpdateMs = _frameColliderUpdateMs;
 
