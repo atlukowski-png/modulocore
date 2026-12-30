@@ -6,9 +6,10 @@ using UnityEngine.Rendering;
 namespace Reclaim.VoxelWorld
 {
     /// <summary>
-    /// Builds face-culled voxel meshes with Terraria-style hammer states. Hammer states
-    /// change geometry only; texture/material selection always comes from the original voxel.
-    /// The returned mesh is also used as the terrain MeshCollider source.
+    /// Builds face-culled voxel meshes. Every hammered shape is a deformation of the
+    /// original eight cube corners; no subdivided grids or extra geometric control points
+    /// are introduced. Render vertices are duplicated only at face seams for flat normals
+    /// and independent per-face UV projection.
     /// </summary>
     public static class ChunkMesher
     {
@@ -19,6 +20,18 @@ namespace Reclaim.VoxelWorld
             new Vector3Int(0, 0, 1), new Vector3Int(0, 0, -1)
         };
 
+        // The six cube faces reference only the eight original cube corners.
+        // Face order: East, West, Top, Bottom, North, South.
+        private static readonly int[][] FaceCornerIndices =
+        {
+            new[] { 1, 5, 6, 2 },
+            new[] { 3, 7, 4, 0 },
+            new[] { 7, 6, 5, 4 },
+            new[] { 0, 1, 2, 3 },
+            new[] { 2, 6, 7, 3 },
+            new[] { 0, 4, 5, 1 }
+        };
+
         private static readonly Vector3[][] FaceCorners =
         {
             new[] { new Vector3(1,0,0), new Vector3(1,1,0), new Vector3(1,1,1), new Vector3(1,0,1) },
@@ -27,12 +40,6 @@ namespace Reclaim.VoxelWorld
             new[] { new Vector3(0,0,0), new Vector3(1,0,0), new Vector3(1,0,1), new Vector3(0,0,1) },
             new[] { new Vector3(1,0,1), new Vector3(1,1,1), new Vector3(0,1,1), new Vector3(0,0,1) },
             new[] { new Vector3(0,0,0), new Vector3(0,1,0), new Vector3(1,1,0), new Vector3(1,0,0) }
-        };
-
-        private static readonly Vector2[] FaceUvs =
-        {
-            new Vector2(0f, 0f), new Vector2(0f, 1f),
-            new Vector2(1f, 1f), new Vector2(1f, 0f)
         };
 
         public static Mesh Build(
@@ -68,28 +75,19 @@ namespace Reclaim.VoxelWorld
 
                 Vector3Int worldCell = origin + new Vector3Int(x, y, z);
                 Vector3 localOrigin = new Vector3(x, y, z);
-                int material = GetMaterialIndex(voxel);
+                List<int> materialTriangles = trianglesByMaterial[GetMaterialIndex(voxel)];
                 VoxelHammerState state = chunk.GetHammerState(x, y, z);
 
                 if (state == VoxelHammerState.FullBlock)
                 {
                     for (int face = 0; face < FaceDirections.Length; face++)
-                    {
-                        Vector3Int neighborPosition = worldCell + FaceDirections[face];
-                        VoxelType neighbor = sampleWorldVoxel(neighborPosition);
-                        if (VoxelConstants.IsSolid(neighbor) &&
-                            (IsStandaloneFactoryModel(neighbor) ||
-                             sampleWorldHammerState(neighborPosition) == VoxelHammerState.FullBlock))
-                            continue;
-
-                        AddFace(vertices, uvs, trianglesByMaterial[material], localOrigin, face);
-                    }
+                        AddBoundaryFace(vertices, uvs, materialTriangles, localOrigin, worldCell,
+                            FaceCorners[face], face, sampleWorldVoxel, sampleWorldHammerState);
                 }
                 else
                 {
-                    AddHammerShape(
-                        vertices, uvs, trianglesByMaterial[material],
-                        localOrigin, worldCell, state, sampleWorldVoxel, sampleWorldHammerState);
+                    AddHammerShape(vertices, uvs, materialTriangles, localOrigin, worldCell,
+                        state, sampleWorldVoxel, sampleWorldHammerState);
                 }
             }
 
@@ -109,7 +107,7 @@ namespace Reclaim.VoxelWorld
             return mesh;
         }
 
-        /// <summary>Top-down support layer with the upper face of each hammered shape.</summary>
+        /// <summary>Top-down factory support layer, rendered from the same eight-corner shape.</summary>
         public static Mesh BuildLayerSlice(ChunkData chunk, int worldY)
         {
             if (chunk == null) throw new ArgumentNullException(nameof(chunk));
@@ -128,19 +126,19 @@ namespace Reclaim.VoxelWorld
                 for (int x = 0; x < VoxelConstants.ChunkSize; x++)
                 {
                     VoxelType voxel = chunk.Get(x, localY, z);
+                    Vector3 localOrigin = new Vector3(x, localY, z);
                     if (voxel == VoxelType.Water)
                     {
-                        AddFace(vertices, uvs, trianglesByMaterial[14],
-                            new Vector3(x, localY, z), 2);
+                        AddPolygon(vertices, uvs, trianglesByMaterial[14], localOrigin, FaceCorners[2]);
                         continue;
                     }
 
                     if (!VoxelConstants.IsSolid(voxel) || IsStandaloneFactoryModel(voxel))
                         continue;
 
-                    AddHammerTopFace(
-                        vertices, uvs, trianglesByMaterial[GetMaterialIndex(voxel)],
-                        new Vector3(x, localY, z), chunk.GetHammerState(x, localY, z));
+                    Vector3[] corners = CreateShapeCorners(chunk.GetHammerState(x, localY, z));
+                    AddCornerFace(vertices, uvs, trianglesByMaterial[GetMaterialIndex(voxel)],
+                        localOrigin, corners, 2);
                 }
             }
 
@@ -188,7 +186,8 @@ namespace Reclaim.VoxelWorld
                     if (face == 3 ||
                         sampleWorldVoxel(worldCell + FaceDirections[face]) != VoxelType.Air)
                         continue;
-                    AddFace(vertices, uvs, triangles, new Vector3(x, y, z), face);
+
+                    AddPolygon(vertices, uvs, triangles, new Vector3(x, y, z), FaceCorners[face]);
                 }
             }
 
@@ -210,306 +209,235 @@ namespace Reclaim.VoxelWorld
             return mesh;
         }
 
-        private static void AddHammerTopFace(
-            List<Vector3> vertices, List<Vector2> uvs, List<int> triangles,
-            Vector3 origin, VoxelHammerState state)
-        {
-            if (TryGetCornerRamp(state, out _, out bool ceiling, out int turns))
-            {
-                if (ceiling) { AddFace(vertices, uvs, triangles, origin + Vector3.up, 2); return; }
-                AddCornerSurfaceGrid(vertices, uvs, triangles, origin, IsInnerCorner(state), false, turns);
-                return;
-            }
-            switch (state)
-            {
-                case VoxelHammerState.HalfSlabBottom:
-                    AddPolygon(vertices, uvs, triangles, origin,
-                        new[] { new Vector3(0,0.5f,1), new Vector3(1,0.5f,1), new Vector3(1,0.5f,0), new Vector3(0,0.5f,0) });
-                    break;
-                case VoxelHammerState.RampNorth:
-                case VoxelHammerState.RampEast:
-                case VoxelHammerState.RampSouth:
-                case VoxelHammerState.RampWest:
-                    AddPolygon(vertices, uvs, triangles, origin, RotateRampPolygon(new[]
-                    {
-                        new Vector3(0,0,0), new Vector3(0,1,1),
-                        new Vector3(1,1,1), new Vector3(1,0,0)
-                    }, GetCardinalRampTurns(state)));
-                    break;
-                default:
-                    AddFace(vertices, uvs, triangles, origin + Vector3.up, 2);
-                    break;
-            }
-        }
-
         private static void AddHammerShape(
-            List<Vector3> vertices, List<Vector2> uvs, List<int> triangles,
-            Vector3 localOrigin, Vector3Int worldCell, VoxelHammerState state,
+            List<Vector3> vertices,
+            List<Vector2> uvs,
+            List<int> triangles,
+            Vector3 origin,
+            Vector3Int worldCell,
+            VoxelHammerState state,
             Func<Vector3Int, VoxelType> sampleWorldVoxel,
             Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
         {
-            if (state == VoxelHammerState.HalfSlabBottom || state == VoxelHammerState.HalfSlabTop)
+            Vector3[] corners = CreateShapeCorners(state);
+            bool ceiling = IsCeilingState(state);
+            int exposedSlopeFace = ceiling ? 3 : 2;
+
+            // Four vertical sides and the supported flat face are all on the original cube shell.
+            for (int face = 0; face < FaceDirections.Length; face++)
             {
-                float low = state == VoxelHammerState.HalfSlabBottom ? 0f : 0.5f;
-                float high = state == VoxelHammerState.HalfSlabBottom ? 0.5f : 1f;
-                int lowerFace = state == VoxelHammerState.HalfSlabBottom ? 3 : -1;
-                int upperFace = state == VoxelHammerState.HalfSlabTop ? 2 : -1;
-                // Lower surface faces downward; upper surface faces upward.
-                AddBoundaryPolygon(vertices, uvs, triangles, localOrigin, worldCell,
-                    new[] { new Vector3(0,low,0), new Vector3(1,low,0), new Vector3(1,low,1), new Vector3(0,low,1) },
-                    lowerFace, sampleWorldVoxel, sampleWorldHammerState);
-                AddBoundaryPolygon(vertices, uvs, triangles, localOrigin, worldCell,
-                    new[] { new Vector3(0,high,1), new Vector3(1,high,1), new Vector3(1,high,0), new Vector3(0,high,0) },
-                    upperFace, sampleWorldVoxel, sampleWorldHammerState);
-                AddBoundaryPolygon(vertices, uvs, triangles, localOrigin, worldCell,
-                    new[] { new Vector3(1,low,0), new Vector3(1,high,0), new Vector3(1,high,1), new Vector3(1,low,1) },
-                    0, sampleWorldVoxel, sampleWorldHammerState);
-                AddBoundaryPolygon(vertices, uvs, triangles, localOrigin, worldCell,
-                    new[] { new Vector3(0,low,1), new Vector3(0,high,1), new Vector3(0,high,0), new Vector3(0,low,0) },
-                    1, sampleWorldVoxel, sampleWorldHammerState);
-                AddBoundaryPolygon(vertices, uvs, triangles, localOrigin, worldCell,
-                    new[] { new Vector3(1,low,1), new Vector3(1,high,1), new Vector3(0,high,1), new Vector3(0,low,1) },
-                    4, sampleWorldVoxel, sampleWorldHammerState);
-                AddBoundaryPolygon(vertices, uvs, triangles, localOrigin, worldCell,
-                    new[] { new Vector3(0,low,0), new Vector3(0,high,0), new Vector3(1,high,0), new Vector3(1,low,0) },
-                    5, sampleWorldVoxel, sampleWorldHammerState);
-                return;
+                if (face == exposedSlopeFace)
+                    continue;
+
+                AddBoundaryFace(vertices, uvs, triangles, origin, worldCell,
+                    GetFaceFromCorners(corners, face), face,
+                    sampleWorldVoxel, sampleWorldHammerState);
             }
 
-            if (TryGetCornerRamp(state, out _, out bool cornerCeiling, out int cornerTurns))
-            {
-                AddCornerRampShape(vertices, uvs, triangles, localOrigin, worldCell,
-                    IsInnerCorner(state), cornerCeiling, cornerTurns, sampleWorldVoxel, sampleWorldHammerState);
-                return;
-            }
-
-            int turns = GetCardinalRampTurns(state);
-            bool ceiling = IsCeilingCardinalRamp(state);
-            AddRampBoundary(vertices, uvs, triangles, localOrigin, worldCell,
-                new[] { new Vector3(0,0,0), new Vector3(1,0,0), new Vector3(1,0,1), new Vector3(0,0,1) },
-                ceiling ? 2 : 3, turns, ceiling, sampleWorldVoxel, sampleWorldHammerState);
-            AddRampBoundary(vertices, uvs, triangles, localOrigin, worldCell,
-                new[] { new Vector3(0,0,1), new Vector3(1,0,1), new Vector3(1,1,1), new Vector3(0,1,1) },
-                4, turns, ceiling, sampleWorldVoxel, sampleWorldHammerState);
-            AddRampBoundary(vertices, uvs, triangles, localOrigin, worldCell,
-                new[] { new Vector3(0,0,0), new Vector3(0,0,1), new Vector3(0,1,1) },
-                1, turns, ceiling, sampleWorldVoxel, sampleWorldHammerState);
-            AddRampBoundary(vertices, uvs, triangles, localOrigin, worldCell,
-                new[] { new Vector3(1,0,0), new Vector3(1,1,1), new Vector3(1,0,1) },
-                0, turns, ceiling, sampleWorldVoxel, sampleWorldHammerState);
-            AddRampBoundary(vertices, uvs, triangles, localOrigin, worldCell,
-                new[] { new Vector3(0,0,0), new Vector3(0,1,1), new Vector3(1,1,1), new Vector3(1,0,0) },
-                -1, turns, ceiling, sampleWorldVoxel, sampleWorldHammerState);
+            // One four-corner face describes the complete ramp/slab/corner surface.
+            // There is no intermediate grid or extra corner point.
+            AddCornerFace(vertices, uvs, triangles, origin, corners, exposedSlopeFace);
         }
 
-        private static void AddRampBoundary(
-            List<Vector3> vertices, List<Vector2> uvs, List<int> triangles,
-            Vector3 origin, Vector3Int worldCell, Vector3[] polygon,
-            int boundaryDir, int turns, bool ceiling,
-            Func<Vector3Int, VoxelType> sampleWorldVoxel,
-            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
+        /// <summary>
+        /// Produces the eight deformed cube corners in the fixed order:
+        /// bottom SW, SE, NE, NW; top SW, SE, NE, NW.
+        /// </summary>
+        private static Vector3[] CreateShapeCorners(VoxelHammerState state)
         {
-            Vector3[] transformed = RotateRampPolygon(polygon, turns);
-            if (ceiling)
+            var p = new Vector3[8]
             {
-                for (int i = 0; i < transformed.Length; i++)
-                    transformed[i] = new Vector3(transformed[i].x, 1f - transformed[i].y, transformed[i].z);
-                Array.Reverse(transformed);
-            }
-            int transformedBoundary = boundaryDir < 0 ? -1 : RotateFaceIndex(boundaryDir, turns);
-            AddBoundaryPolygon(vertices, uvs, triangles, origin, worldCell, transformed,
-                transformedBoundary, sampleWorldVoxel, sampleWorldHammerState);
-        }
+                new Vector3(0f, 0f, 0f), new Vector3(1f, 0f, 0f),
+                new Vector3(1f, 0f, 1f), new Vector3(0f, 0f, 1f),
+                new Vector3(0f, 1f, 0f), new Vector3(1f, 1f, 0f),
+                new Vector3(1f, 1f, 1f), new Vector3(0f, 1f, 1f)
+            };
 
-        private static void AddCornerRampShape(
-            List<Vector3> vertices, List<Vector2> uvs, List<int> triangles,
-            Vector3 origin, Vector3Int worldCell, bool inner, bool ceiling, int turns,
-            Func<Vector3Int, VoxelType> sampleWorldVoxel,
-            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
-        {
-            int baseFace = ceiling ? 2 : 3;
-            Vector3[] basePolygon = ceiling
-                ? new[] { new Vector3(0,1,1), new Vector3(1,1,1), new Vector3(1,1,0), new Vector3(0,1,0) }
-                : new[] { new Vector3(0,0,0), new Vector3(1,0,0), new Vector3(1,0,1), new Vector3(0,0,1) };
-            AddBoundaryPolygon(vertices, uvs, triangles, origin, worldCell,
-                RotateRampPolygon(basePolygon, turns), RotateFaceIndex(baseFace, turns),
-                sampleWorldVoxel, sampleWorldHammerState);
-            AddCornerSurfaceGrid(vertices, uvs, triangles, origin, inner, ceiling, turns);
-            for (int segment = 0; segment < 2; segment++)
+            if (state == VoxelHammerState.HalfSlabBottom)
             {
-                float u0 = segment * 0.5f, u1 = (segment + 1) * 0.5f;
-                for (int side = 0; side < 4; side++)
-                    AddCornerSide(vertices, uvs, triangles, origin, worldCell, inner, ceiling, turns,
-                        side, u0, u1, sampleWorldVoxel, sampleWorldHammerState);
+                SetRingHeight(p, 4, 0.5f);
+                return p;
             }
-        }
 
-        private static void AddCornerSide(
-            List<Vector3> vertices, List<Vector2> uvs, List<int> triangles,
-            Vector3 origin, Vector3Int worldCell, bool inner, bool ceiling, int turns,
-            int side, float u0, float u1,
-            Func<Vector3Int, VoxelType> sampleWorldVoxel,
-            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
-        {
-            float baseY = ceiling ? 1f : 0f;
-            Vector3[] polygon;
-            int boundary;
-            switch (side)
+            if (state == VoxelHammerState.HalfSlabTop)
             {
-                case 0:
-                    polygon = new[] { new Vector3(1,baseY,u0), new Vector3(1,CornerSurfaceY(1,u0,inner,ceiling),u0),
-                        new Vector3(1,CornerSurfaceY(1,u1,inner,ceiling),u1), new Vector3(1,baseY,u1) };
-                    boundary = 0; break;
-                case 1:
-                    polygon = new[] { new Vector3(0,baseY,u1), new Vector3(0,CornerSurfaceY(0,u1,inner,ceiling),u1),
-                        new Vector3(0,CornerSurfaceY(0,u0,inner,ceiling),u0), new Vector3(0,baseY,u0) };
-                    boundary = 1; break;
-                case 2:
-                    polygon = new[] { new Vector3(u1,baseY,1), new Vector3(u1,CornerSurfaceY(u1,1,inner,ceiling),1),
-                        new Vector3(u0,CornerSurfaceY(u0,1,inner,ceiling),1), new Vector3(u0,baseY,1) };
-                    boundary = 4; break;
-                default:
-                    polygon = new[] { new Vector3(u0,baseY,0), new Vector3(u0,CornerSurfaceY(u0,0,inner,ceiling),0),
-                        new Vector3(u1,CornerSurfaceY(u1,0,inner,ceiling),0), new Vector3(u1,baseY,0) };
-                    boundary = 5; break;
+                SetRingHeight(p, 0, 0.5f);
+                return p;
             }
-            polygon = RotateRampPolygon(polygon, turns);
-            if (ceiling) Array.Reverse(polygon);
-            AddBoundaryPolygon(vertices, uvs, triangles, origin, worldCell, polygon,
-                RotateFaceIndex(boundary, turns), sampleWorldVoxel, sampleWorldHammerState);
-        }
 
-        private static void AddCornerSurfaceGrid(
-            List<Vector3> vertices, List<Vector2> uvs, List<int> triangles,
-            Vector3 origin, bool inner, bool ceiling, int turns)
-        {
-            for (int z = 0; z < 2; z++)
-            for (int x = 0; x < 2; x++)
+            if (TryGetCornerShape(state, out bool inner, out bool ceiling, out int cornerIndex))
             {
-                float x0 = x * 0.5f, x1 = (x + 1) * 0.5f;
-                float z0 = z * 0.5f, z1 = (z + 1) * 0.5f;
-                Vector3[] patch =
+                // Exterior: lower just the corner facing the three-air-cell opening.
+                // Interior: raise just the corner facing the isolated diagonal opening.
+                if (!ceiling)
                 {
-                    new Vector3(x0,CornerSurfaceY(x0,z1,inner,ceiling),z1),
-                    new Vector3(x1,CornerSurfaceY(x1,z1,inner,ceiling),z1),
-                    new Vector3(x1,CornerSurfaceY(x1,z0,inner,ceiling),z0),
-                    new Vector3(x0,CornerSurfaceY(x0,z0,inner,ceiling),z0)
-                };
-                patch = RotateRampPolygon(patch, turns);
-                if (ceiling) Array.Reverse(patch);
-                AddPolygon(vertices, uvs, triangles, origin, patch);
+                    float ring = inner ? 0f : 1f;
+                    SetRingHeight(p, 4, ring);
+                    p[cornerIndex].y = inner ? 1f : 0f;
+                }
+                else
+                {
+                    float ring = inner ? 1f : 0f;
+                    SetRingHeight(p, 0, ring);
+                    p[cornerIndex - 4].y = inner ? 0f : 1f;
+                }
+                return p;
+            }
+
+            if (TryGetCardinalRamp(state, out int highDirection, out ceiling))
+            {
+                // A floor ramp has a raised edge. A cave-ceiling ramp is its vertical mirror.
+                // Both use the same two corner points along that edge.
+                if (!ceiling)
+                {
+                    SetRingHeight(p, 4, 0f);
+                    SetCardinalEdgeHeight(p, 4, highDirection, 1f);
+                }
+                else
+                {
+                    SetRingHeight(p, 0, 1f);
+                    SetCardinalEdgeHeight(p, 0, highDirection, 0f);
+                }
+            }
+
+            return p;
+        }
+
+        private static void SetRingHeight(Vector3[] corners, int firstIndex, float height)
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                Vector3 point = corners[firstIndex + i];
+                point.y = height;
+                corners[firstIndex + i] = point;
             }
         }
 
-        private static float CornerSurfaceY(float x, float z, bool inner, bool ceiling)
+        private static void SetCardinalEdgeHeight(
+            Vector3[] corners, int firstIndex, int direction, float height)
         {
-            float height = inner ? Mathf.Max(x, z) : Mathf.Clamp01(x + z - 1f);
-            return ceiling ? 1f - height : height;
-        }
-
-        private static bool TryGetCornerRamp(VoxelHammerState state, out bool inner, out bool ceiling, out int turns)
-        {
-            inner = false; ceiling = false; turns = 0;
-            switch (state)
+            switch (direction)
             {
-                case VoxelHammerState.RampInnerNorthEast: inner = true; return true;
-                case VoxelHammerState.RampInnerSouthEast: inner = true; turns = 1; return true;
-                case VoxelHammerState.RampInnerSouthWest: inner = true; turns = 2; return true;
-                case VoxelHammerState.RampInnerNorthWest: inner = true; turns = 3; return true;
-                case VoxelHammerState.RampOuterNorthEast: return true;
-                case VoxelHammerState.RampOuterSouthEast: turns = 1; return true;
-                case VoxelHammerState.RampOuterSouthWest: turns = 2; return true;
-                case VoxelHammerState.RampOuterNorthWest: turns = 3; return true;
-                case VoxelHammerState.RampCeilingInnerNorthEast: inner = true; ceiling = true; return true;
-                case VoxelHammerState.RampCeilingInnerSouthEast: inner = true; ceiling = true; turns = 1; return true;
-                case VoxelHammerState.RampCeilingInnerSouthWest: inner = true; ceiling = true; turns = 2; return true;
-                case VoxelHammerState.RampCeilingInnerNorthWest: inner = true; ceiling = true; turns = 3; return true;
-                case VoxelHammerState.RampCeilingOuterNorthEast: ceiling = true; return true;
-                case VoxelHammerState.RampCeilingOuterSouthEast: ceiling = true; turns = 1; return true;
-                case VoxelHammerState.RampCeilingOuterSouthWest: ceiling = true; turns = 2; return true;
-                case VoxelHammerState.RampCeilingOuterNorthWest: ceiling = true; turns = 3; return true;
-                default: return false;
+                case 0: // North (+Z): north-west and north-east.
+                    SetCornerHeight(corners, firstIndex + 3, height);
+                    SetCornerHeight(corners, firstIndex + 2, height);
+                    break;
+                case 1: // East (+X): south-east and north-east.
+                    SetCornerHeight(corners, firstIndex + 1, height);
+                    SetCornerHeight(corners, firstIndex + 2, height);
+                    break;
+                case 2: // South (-Z): south-west and south-east.
+                    SetCornerHeight(corners, firstIndex, height);
+                    SetCornerHeight(corners, firstIndex + 1, height);
+                    break;
+                default: // West (-X): south-west and north-west.
+                    SetCornerHeight(corners, firstIndex, height);
+                    SetCornerHeight(corners, firstIndex + 3, height);
+                    break;
             }
         }
 
-        private static bool IsInnerCorner(VoxelHammerState state) =>
-            TryGetCornerRamp(state, out bool inner, out _, out _) && inner;
-
-        private static bool IsCeilingCardinalRamp(VoxelHammerState state)
+        private static void SetCornerHeight(Vector3[] corners, int index, float height)
         {
+            Vector3 point = corners[index];
+            point.y = height;
+            corners[index] = point;
+        }
+
+        private static bool TryGetCardinalRamp(
+            VoxelHammerState state, out int direction, out bool ceiling)
+        {
+            ceiling = false;
             switch (state)
             {
-                case VoxelHammerState.RampCeilingNorth:
-                case VoxelHammerState.RampCeilingEast:
-                case VoxelHammerState.RampCeilingSouth:
-                case VoxelHammerState.RampCeilingWest:
-                    return true;
+                case VoxelHammerState.RampNorth: direction = 0; return true;
+                case VoxelHammerState.RampEast: direction = 1; return true;
+                case VoxelHammerState.RampSouth: direction = 2; return true;
+                case VoxelHammerState.RampWest: direction = 3; return true;
+                case VoxelHammerState.RampCeilingNorth: direction = 0; ceiling = true; return true;
+                case VoxelHammerState.RampCeilingEast: direction = 1; ceiling = true; return true;
+                case VoxelHammerState.RampCeilingSouth: direction = 2; ceiling = true; return true;
+                case VoxelHammerState.RampCeilingWest: direction = 3; ceiling = true; return true;
+                default:
+                    direction = 0;
+                    return false;
+            }
+        }
+
+        private static bool TryGetCornerShape(
+            VoxelHammerState state, out bool inner, out bool ceiling, out int cornerIndex)
+        {
+            inner = false;
+            ceiling = false;
+            cornerIndex = -1;
+            switch (state)
+            {
+                case VoxelHammerState.RampInnerNorthEast: inner = true; cornerIndex = 6; return true;
+                case VoxelHammerState.RampInnerSouthEast: inner = true; cornerIndex = 5; return true;
+                case VoxelHammerState.RampInnerSouthWest: inner = true; cornerIndex = 4; return true;
+                case VoxelHammerState.RampInnerNorthWest: inner = true; cornerIndex = 7; return true;
+                case VoxelHammerState.RampOuterNorthEast: cornerIndex = 6; return true;
+                case VoxelHammerState.RampOuterSouthEast: cornerIndex = 5; return true;
+                case VoxelHammerState.RampOuterSouthWest: cornerIndex = 4; return true;
+                case VoxelHammerState.RampOuterNorthWest: cornerIndex = 7; return true;
+
+                case VoxelHammerState.RampCeilingInnerNorthEast: inner = true; ceiling = true; cornerIndex = 6; return true;
+                case VoxelHammerState.RampCeilingInnerSouthEast: inner = true; ceiling = true; cornerIndex = 5; return true;
+                case VoxelHammerState.RampCeilingInnerSouthWest: inner = true; ceiling = true; cornerIndex = 4; return true;
+                case VoxelHammerState.RampCeilingInnerNorthWest: inner = true; ceiling = true; cornerIndex = 7; return true;
+                case VoxelHammerState.RampCeilingOuterNorthEast: ceiling = true; cornerIndex = 6; return true;
+                case VoxelHammerState.RampCeilingOuterSouthEast: ceiling = true; cornerIndex = 5; return true;
+                case VoxelHammerState.RampCeilingOuterSouthWest: ceiling = true; cornerIndex = 4; return true;
+                case VoxelHammerState.RampCeilingOuterNorthWest: ceiling = true; cornerIndex = 7; return true;
                 default:
                     return false;
             }
         }
 
-        private static int GetCardinalRampTurns(VoxelHammerState state)
+        private static bool IsCeilingState(VoxelHammerState state)
         {
-            return state switch
+            if (state == VoxelHammerState.HalfSlabTop ||
+                TryGetCardinalRamp(state, out _, out bool rampCeiling) && rampCeiling)
+                return true;
+
+            return TryGetCornerShape(state, out _, out bool cornerCeiling, out _) && cornerCeiling;
+        }
+
+        private static Vector3[] GetFaceFromCorners(Vector3[] corners, int face)
+        {
+            int[] indices = FaceCornerIndices[face];
+            return new[]
             {
-                VoxelHammerState.RampEast => 1,
-                VoxelHammerState.RampCeilingEast => 1,
-                VoxelHammerState.RampSouth => 2,
-                VoxelHammerState.RampCeilingSouth => 2,
-                VoxelHammerState.RampWest => 3,
-                VoxelHammerState.RampCeilingWest => 3,
-                _ => 0
+                corners[indices[0]], corners[indices[1]],
+                corners[indices[2]], corners[indices[3]]
             };
         }
 
-        private static Vector3[] RotateRampPolygon(Vector3[] polygon, int quarterTurns)
-        {
-            if (quarterTurns == 0) return polygon;
-            var result = new Vector3[polygon.Length];
-            for (int i = 0; i < polygon.Length; i++)
-            {
-                Vector3 p = polygon[i] - new Vector3(0.5f, 0.5f, 0.5f);
-                for (int turn = 0; turn < quarterTurns; turn++)
-                    p = new Vector3(p.z, p.y, -p.x);
-                result[i] = p + new Vector3(0.5f, 0.5f, 0.5f);
-            }
-            return result;
-        }
-
-        private static int RotateFaceIndex(int face, int quarterTurns)
-        {
-            Vector3 direction = FaceDirections[face];
-            for (int i = 0; i < quarterTurns; i++)
-                direction = new Vector3(direction.z, direction.y, -direction.x);
-
-            Vector3Int rotatedDirection = new Vector3Int(
-                Mathf.RoundToInt(direction.x),
-                Mathf.RoundToInt(direction.y),
-                Mathf.RoundToInt(direction.z));
-            for (int i = 0; i < FaceDirections.Length; i++)
-            {
-                if (FaceDirections[i] == rotatedDirection)
-                    return i;
-            }
-            return face;
-        }
-
-        private static void AddBoundaryPolygon(
+        private static void AddCornerFace(
             List<Vector3> vertices, List<Vector2> uvs, List<int> triangles,
-            Vector3 origin, Vector3Int worldCell, Vector3[] polygon, int boundaryDir,
+            Vector3 origin, Vector3[] corners, int face)
+        {
+            AddPolygon(vertices, uvs, triangles, origin, GetFaceFromCorners(corners, face));
+        }
+
+        private static void AddBoundaryFace(
+            List<Vector3> vertices,
+            List<Vector2> uvs,
+            List<int> triangles,
+            Vector3 origin,
+            Vector3Int worldCell,
+            Vector3[] polygon,
+            int boundaryDir,
             Func<Vector3Int, VoxelType> sampleWorldVoxel,
             Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
         {
-            if (boundaryDir >= 0)
-            {
-                Vector3Int neighborPosition = worldCell + FaceDirections[boundaryDir];
-                VoxelType neighbor = sampleWorldVoxel(neighborPosition);
-                if (VoxelConstants.IsSolid(neighbor) &&
-                    (IsStandaloneFactoryModel(neighbor) ||
-                     sampleWorldHammerState(neighborPosition) == VoxelHammerState.FullBlock))
-                    return;
-            }
+            Vector3Int neighborPosition = worldCell + FaceDirections[boundaryDir];
+            VoxelType neighbor = sampleWorldVoxel(neighborPosition);
+            if (VoxelConstants.IsSolid(neighbor) &&
+                (IsStandaloneFactoryModel(neighbor) ||
+                 sampleWorldHammerState(neighborPosition) == VoxelHammerState.FullBlock))
+                return;
+
             AddPolygon(vertices, uvs, triangles, origin, polygon);
         }
 
@@ -521,65 +449,40 @@ namespace Reclaim.VoxelWorld
                 return;
 
             bool hasArea = false;
-            Vector3 normal = Vector3.zero;
             for (int i = 1; i < polygon.Length - 1; i++)
             {
-                Vector3 candidate = Vector3.Cross(
-                    polygon[i] - polygon[0], polygon[i + 1] - polygon[0]);
-                if (candidate.sqrMagnitude <= 0.0000001f)
-                    continue;
-
-                normal = candidate.normalized;
-                hasArea = true;
-                break;
+                if (Vector3.Cross(
+                    polygon[i] - polygon[0],
+                    polygon[i + 1] - polygon[0]).sqrMagnitude > 0.0000001f)
+                {
+                    hasArea = true;
+                    break;
+                }
             }
             if (!hasArea)
                 return;
 
-            bool useXz = Mathf.Abs(normal.y) >= Mathf.Abs(normal.x) &&
-                         Mathf.Abs(normal.y) >= Mathf.Abs(normal.z);
-            bool useZy = Mathf.Abs(normal.x) > Mathf.Abs(normal.z) &&
-                         Mathf.Abs(normal.x) > Mathf.Abs(normal.y);
+            // This affine projection is non-degenerate on the top, bottom and all four sides,
+            // allowing one render vertex per corner position within each face.
             int first = vertices.Count;
-
             for (int i = 0; i < polygon.Length; i++)
             {
                 Vector3 point = polygon[i];
                 vertices.Add(origin + point);
-                uvs.Add(useXz ? new Vector2(point.x, point.z) :
-                    (useZy ? new Vector2(point.z, point.y) : new Vector2(point.x, point.y)));
+                uvs.Add(new Vector2(point.x + point.y, point.z + point.y));
             }
 
             for (int i = 1; i < polygon.Length - 1; i++)
             {
-                if (Vector3.Cross(polygon[i] - polygon[0], polygon[i + 1] - polygon[0]).sqrMagnitude <= 0.0000001f)
+                if (Vector3.Cross(
+                    polygon[i] - polygon[0],
+                    polygon[i + 1] - polygon[0]).sqrMagnitude <= 0.0000001f)
                     continue;
+
                 triangles.Add(first);
                 triangles.Add(first + i);
                 triangles.Add(first + i + 1);
             }
-        }
-
-        private static void AddFace(
-            List<Vector3> vertices,
-            List<Vector2> uvs,
-            List<int> triangles,
-            Vector3 origin,
-            int faceIndex)
-        {
-            int first = vertices.Count;
-            Vector3[] corners = FaceCorners[faceIndex];
-            for (int i = 0; i < 4; i++)
-            {
-                vertices.Add(origin + corners[i]);
-                uvs.Add(FaceUvs[i]);
-            }
-            triangles.Add(first);
-            triangles.Add(first + 1);
-            triangles.Add(first + 2);
-            triangles.Add(first);
-            triangles.Add(first + 2);
-            triangles.Add(first + 3);
         }
 
         private static bool IsStandaloneFactoryModel(VoxelType type)
