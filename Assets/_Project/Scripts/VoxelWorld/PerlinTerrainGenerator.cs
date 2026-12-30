@@ -70,6 +70,16 @@ namespace Reclaim.VoxelWorld
         private const int TerrainProfileSampleStep = 4;
         private const float ArchSpacing = 52f;
 
+        // Four cardinal horizontal neighbors used when checking connected floor
+        // and ceiling surfaces around a voxel.
+        private static readonly Vector2Int[] SurfaceNeighborOffsets =
+        {
+            new Vector2Int(-1, 0),
+            new Vector2Int(1, 0),
+            new Vector2Int(0, -1),
+            new Vector2Int(0, 1)
+        };
+
         private readonly int _seed;
         private readonly int _baseHeight;
         private readonly int _spawnX;
