@@ -69,6 +69,7 @@ namespace Reclaim.VoxelWorld
         private const float SurfaceTransitionEpsilon = 0.001f;
         private const int TerrainProfileSampleStep = 4;
         private const float ArchSpacing = 52f;
+        private const int MaximumSurfaceNeighborSearch = LayersPerTerrace * 2;
 
         // Four cardinal horizontal neighbors used when checking connected floor
         // and ceiling surfaces around a voxel.
@@ -571,16 +572,24 @@ namespace Reclaim.VoxelWorld
             if (sampleVoxel == null)
                 sampleVoxel = Sample;
 
-            if (!HasSurfaceNeighborWithinOneStep(
+            // A surface with no nearby horizontal surface remains a half slab. Search
+            // beyond a one-block step so a steep cliff is not mistaken for an isolated
+            // pillar merely because its neighboring surface is vertically distant.
+            if (!HasSurfaceNeighborInVerticalRange(
                     worldX, worldY, worldZ, caveCeiling, sampleVoxel))
                 return caveCeiling
                     ? VoxelHammerState.HalfSlabTop
                     : VoxelHammerState.HalfSlabBottom;
 
-            int southWest = GetSurfaceCornerHeight(worldX, worldY, worldZ, 0, caveCeiling, sampleVoxel);
-            int southEast = GetSurfaceCornerHeight(worldX, worldY, worldZ, 1, caveCeiling, sampleVoxel);
-            int northEast = GetSurfaceCornerHeight(worldX, worldY, worldZ, 2, caveCeiling, sampleVoxel);
-            int northWest = GetSurfaceCornerHeight(worldX, worldY, worldZ, 3, caveCeiling, sampleVoxel);
+            // These corner shapes deform only one voxel vertically. If even one shared
+            // vertex cannot be resolved from a coherent <=1-block neighborhood, keep
+            // this cell full-sized; this makes a clean stepped cliff instead of a
+            // degenerate wedge created from guessed corner heights.
+            if (!TryGetSurfaceCornerHeight(worldX, worldY, worldZ, 0, caveCeiling, sampleVoxel, out int southWest) ||
+                !TryGetSurfaceCornerHeight(worldX, worldY, worldZ, 1, caveCeiling, sampleVoxel, out int southEast) ||
+                !TryGetSurfaceCornerHeight(worldX, worldY, worldZ, 2, caveCeiling, sampleVoxel, out int northEast) ||
+                !TryGetSurfaceCornerHeight(worldX, worldY, worldZ, 3, caveCeiling, sampleVoxel, out int northWest))
+                return VoxelHammerState.FullBlock;
 
             if (!caveCeiling)
             {
@@ -598,7 +607,7 @@ namespace Reclaim.VoxelWorld
                 southWest * 2, southEast * 2, northEast * 2, northWest * 2);
         }
 
-        private static bool HasSurfaceNeighborWithinOneStep(
+        private static bool HasSurfaceNeighborInVerticalRange(
             int worldX, int worldY, int worldZ, bool ceiling,
             System.Func<int, int, int, VoxelType> sampleVoxel)
         {
@@ -608,31 +617,40 @@ namespace Reclaim.VoxelWorld
                 int x = worldX + offset.x;
                 int z = worldZ + offset.y;
 
-                // The three candidate surface heights overlap vertically. Read each
-                // voxel once instead of resampling the same above/below cells repeatedly.
-                bool yMinus2 = VoxelConstants.IsSolid(sampleVoxel(x, worldY - 2, z));
-                bool yMinus1 = VoxelConstants.IsSolid(sampleVoxel(x, worldY - 1, z));
-                bool yZero = VoxelConstants.IsSolid(sampleVoxel(x, worldY, z));
-                bool yPlus1 = VoxelConstants.IsSolid(sampleVoxel(x, worldY + 1, z));
-                bool yPlus2 = VoxelConstants.IsSolid(sampleVoxel(x, worldY + 2, z));
+                // Sweep each adjacent column once. Reusing the previous two samples
+                // avoids three voxel reads per candidate height. A nearby surface at
+                // any vertical offset means this is terrain beside a slope/cliff, not
+                // an isolated surface that should be converted to a half slab.
+                int firstY = worldY - MaximumSurfaceNeighborSearch;
+                bool belowSolid = VoxelConstants.IsSolid(
+                    sampleVoxel(x, firstY - 1, z));
+                bool atSolid = VoxelConstants.IsSolid(
+                    sampleVoxel(x, firstY, z));
 
-                bool hasSurface = ceiling
-                    ? (yMinus1 && !yMinus2 && yZero) ||
-                      (yZero && !yMinus1 && yPlus1) ||
-                      (yPlus1 && !yZero && yPlus2)
-                    : (yMinus1 && !yZero && yMinus2) ||
-                      (yZero && !yPlus1 && yMinus1) ||
-                      (yPlus1 && !yPlus2 && yZero);
-                if (hasSurface)
-                    return true;
+                for (int candidateY = firstY;
+                     candidateY <= worldY + MaximumSurfaceNeighborSearch;
+                     candidateY++)
+                {
+                    bool aboveSolid = VoxelConstants.IsSolid(
+                        sampleVoxel(x, candidateY + 1, z));
+                    bool hasSurface = ceiling
+                        ? atSolid && !belowSolid && aboveSolid
+                        : atSolid && !aboveSolid && belowSolid;
+                    if (hasSurface)
+                        return true;
+
+                    belowSolid = atSolid;
+                    atSolid = aboveSolid;
+                }
             }
 
             return false;
         }
 
-        private static int GetSurfaceCornerHeight(
+        private static bool TryGetSurfaceCornerHeight(
             int worldX, int worldY, int worldZ, int corner,
-            bool ceiling, System.Func<int, int, int, VoxelType> sampleVoxel)
+            bool ceiling, System.Func<int, int, int, VoxelType> sampleVoxel,
+            out int cornerHeight)
         {
             int vertexX = worldX;
             int vertexZ = worldZ;
@@ -646,9 +664,13 @@ namespace Reclaim.VoxelWorld
 
             if (!TryGetSharedSurfaceVertexHeight(
                     vertexX, vertexZ, worldY, ceiling, sampleVoxel, out int sharedY))
-                return ceiling ? 0 : 1;
+            {
+                cornerHeight = 0;
+                return false;
+            }
 
-            return Mathf.Clamp(sharedY - worldY, 0, 1);
+            cornerHeight = Mathf.Clamp(sharedY - worldY, 0, 1);
+            return true;
         }
 
         private static bool TryGetSharedSurfaceVertexHeight(
