@@ -17,7 +17,7 @@ namespace Reclaim.VoxelWorld
 
         [Header("Vertical world range")]
         [SerializeField] private int lowestChunkY = -2;
-        [SerializeField] private int highestChunkY = 0;
+        [SerializeField] private int highestChunkY = 2;
 
         [Header("Chunk streaming")]
         [SerializeField, Min(1)] private int loadRadius = 3;

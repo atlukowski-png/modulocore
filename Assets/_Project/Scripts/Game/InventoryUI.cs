@@ -16,6 +16,11 @@ namespace Reclaim.Game
         private GUIStyle _labelStyle;
         private GUIStyle _smallStyle;
         private GUIStyle _countStyle;
+        private GUIStyle _tooltipStyle;
+        private ItemStack _hoveredStack;
+        private Vector2 _hoveredMousePosition;
+        private bool _hasHoveredItem;
+        private bool _factoryBuildModeActive;
 
         public bool IsOpen { get; private set; }
 
@@ -23,6 +28,11 @@ namespace Reclaim.Game
         {
             _inventory = inventory;
             _iconAtlas = iconAtlas;
+        }
+
+        public void SetFactoryBuildModeActive(bool active)
+        {
+            _factoryBuildModeActive = active;
         }
 
         private void Update()
@@ -59,7 +69,7 @@ namespace Reclaim.Game
             else if (keyboard.digit8Key.wasPressedThisFrame) _inventory.SelectHotbar(7);
             else if (keyboard.digit9Key.wasPressedThisFrame) _inventory.SelectHotbar(8);
 
-            if (mouse != null)
+            if (mouse != null && !_factoryBuildModeActive)
             {
                 float scroll = mouse.scroll.ReadValue().y;
                 if (scroll > 0.01f) _inventory.CycleHotbar(-1);
@@ -138,11 +148,15 @@ namespace Reclaim.Game
                 return;
 
             EnsureStyles();
+            _hasHoveredItem = false;
             DrawHotbar();
             DrawWeaponHud();
 
             if (IsOpen)
                 DrawInventoryPanel();
+
+            if (_hasHoveredItem)
+                DrawItemTooltip();
         }
 
         private void DrawHotbar()
@@ -156,8 +170,9 @@ namespace Reclaim.Game
             for (int i = 0; i < PlayerInventory.HotbarSlotCount; i++)
             {
                 Rect rect = new Rect(x + i * (slot + gap), y, slot, slot);
-                DrawSlotVisual(rect, _inventory.GetInventorySlot(PlayerInventory.HotbarStartIndex + i),
-                    i == _inventory.SelectedHotbarIndex);
+                ItemStack stack = _inventory.GetInventorySlot(PlayerInventory.HotbarStartIndex + i);
+                DrawSlotVisual(rect, stack, i == _inventory.SelectedHotbarIndex);
+                TrackHoveredItem(rect, stack);
                 GUI.Label(new Rect(rect.x + 3f, rect.y - 16f, 18f, 14f),
                     (i + 1).ToString(), _smallStyle);
             }
@@ -277,6 +292,7 @@ namespace Reclaim.Game
             bool selected = false)
         {
             DrawSlotVisual(rect, stack, selected);
+            TrackHoveredItem(rect, stack);
 
             Event current = Event.current;
             if (current.type != EventType.MouseDown || !rect.Contains(current.mousePosition))
@@ -292,6 +308,45 @@ namespace Reclaim.Game
                 click(true, current.shift);
                 current.Use();
             }
+        }
+
+        private void TrackHoveredItem(Rect rect, ItemStack stack)
+        {
+            if (stack.IsEmpty)
+                return;
+
+            Vector2 mousePosition = Event.current.mousePosition;
+            if (!rect.Contains(mousePosition))
+                return;
+
+            _hoveredStack = stack;
+            _hoveredMousePosition = mousePosition;
+            _hasHoveredItem = true;
+        }
+
+        private void DrawItemTooltip()
+        {
+            string itemName = ItemCatalog.GetDisplayName(_hoveredStack.Item);
+            string tooltip = _hoveredStack.Count > 1
+                ? itemName + "  x" + _hoveredStack.Count
+                : itemName;
+            Vector2 size = _tooltipStyle.CalcSize(new GUIContent(tooltip));
+            size.x = Mathf.Max(120f, size.x + 20f);
+            size.y = 30f;
+
+            float x = _hoveredMousePosition.x + 16f;
+            float y = _hoveredMousePosition.y + 18f;
+            if (x + size.x > Screen.width - 8f)
+                x = _hoveredMousePosition.x - size.x - 14f;
+            if (y + size.y > Screen.height - 8f)
+                y = _hoveredMousePosition.y - size.y - 12f;
+
+            GUI.color = new Color(0.025f, 0.035f, 0.045f, 0.97f);
+            GUI.DrawTexture(new Rect(x, y, size.x, size.y), Texture2D.whiteTexture);
+            GUI.color = new Color(0.92f, 0.94f, 0.96f);
+            GUI.Label(new Rect(x + 10f, y + 3f, size.x - 20f, size.y - 6f),
+                tooltip, _tooltipStyle);
+            GUI.color = Color.white;
         }
 
         private void DrawSlotVisual(Rect rect, ItemStack stack, bool selected)
@@ -367,6 +422,13 @@ namespace Reclaim.Game
             {
                 fontSize = 11,
                 alignment = TextAnchor.LowerRight
+            };
+            _tooltipStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 13,
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleLeft,
+                normal = { textColor = new Color(0.92f, 0.94f, 0.96f) }
             };
         }
 

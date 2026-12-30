@@ -27,7 +27,7 @@ namespace Reclaim.VoxelWorld
     {
         public const int ChunkSize = 16;
         public const int ChunkVolume = ChunkSize * ChunkSize * ChunkSize;
-        public const int LayerHeight = 4;
+        public const int LayerHeight = 10;
 
         public static bool IsSolid(VoxelType type) => type != VoxelType.Air;
 

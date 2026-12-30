@@ -6,6 +6,7 @@ namespace Reclaim.FactorySim
     public sealed class FactoryMachine
     {
         public GridPos3D Position { get; }
+        public int Layer { get; }
         public BuildingType Type { get; }
         public CardinalDir Facing { get; }
         public ItemType BufferedItem { get; private set; }
@@ -20,9 +21,11 @@ namespace Reclaim.FactorySim
             int storedIronOre = 0,
             ItemType bufferedItem = ItemType.None,
             int bufferCount = 0,
-            int productionCooldownTicks = 0)
+            int productionCooldownTicks = 0,
+            int layer = 0)
         {
             Position = position;
+            Layer = layer;
             Type = type;
             Facing = facing;
             StoredIronOre = storedIronOre < 0 ? 0 : storedIronOre;
@@ -121,14 +124,15 @@ namespace Reclaim.FactorySim
             int storedIronOre = 0,
             ItemType bufferedItem = ItemType.None,
             int bufferCount = 0,
-            int productionCooldownTicks = 0)
+            int productionCooldownTicks = 0,
+            int layer = 0)
         {
             if (_buildings.ContainsKey(position))
                 return false;
 
             var machine = new FactoryMachine(
                 position, type, facing, storedIronOre, bufferedItem,
-                bufferCount, productionCooldownTicks);
+                bufferCount, productionCooldownTicks, layer);
             _buildings.Add(position, machine);
             return true;
         }
@@ -180,7 +184,8 @@ namespace Reclaim.FactorySim
                 if (!_buildings.TryGetValue(nextPosition, out FactoryMachine next))
                     continue;
 
-                if (next.Type == BuildingType.ConveyorBelt &&
+                if (next.Layer == belt.Layer &&
+                    next.Type == BuildingType.ConveyorBelt &&
                     next.Facing == belt.Facing &&
                     next.BufferCount == 0)
                 {
@@ -191,7 +196,8 @@ namespace Reclaim.FactorySim
                         ToStorage = false
                     });
                 }
-                else if (next.Type == BuildingType.StorageContainer &&
+                else if (next.Layer == belt.Layer &&
+                         next.Type == BuildingType.StorageContainer &&
                          next.Facing == belt.Facing &&
                          belt.BufferedItem == ItemType.IronOre &&
                          next.StoredIronOre < FactoryConstants.StorageContainerCapacity)
@@ -247,11 +253,13 @@ namespace Reclaim.FactorySim
                 GridPos3D outputPosition = miner.Position.Step(miner.Facing);
 
                 if (!_buildings.TryGetValue(inputPosition, out FactoryMachine resourceNode) ||
-                    resourceNode.Type != BuildingType.InfiniteIronOreNode)
+                    resourceNode.Type != BuildingType.InfiniteIronOreNode ||
+                    resourceNode.Layer != miner.Layer)
                     continue;
 
                 if (!_buildings.TryGetValue(outputPosition, out FactoryMachine outputBelt) ||
                     outputBelt.Type != BuildingType.ConveyorBelt ||
+                    outputBelt.Layer != miner.Layer ||
                     outputBelt.Facing != miner.Facing ||
                     outputBelt.BufferCount >= FactoryConstants.ConveyorBufferCapacity)
                     continue;

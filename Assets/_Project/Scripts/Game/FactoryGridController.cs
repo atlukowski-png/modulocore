@@ -13,7 +13,7 @@ namespace Reclaim.Game
     /// </summary>
     public sealed class FactoryGridController : MonoBehaviour
     {
-        private const int SaveVersion = 1;
+        private const int SaveVersion = 2;
 
         [Serializable]
         private sealed class FactorySaveData
@@ -28,6 +28,7 @@ namespace Reclaim.Game
             public int x;
             public int y;
             public int z;
+            public int layer;
             public int type;
             public int facing;
             public int storedIronOre;
@@ -52,8 +53,13 @@ namespace Reclaim.Game
         private Material _ironMaterial;
         private Material _beltMaterial;
         private GUIStyle _statusStyle;
+        private int _layerOriginY;
+        private bool _buildModeViewActive;
 
         public CardinalDir SelectedFacing { get; private set; } = CardinalDir.North;
+        public int SelectedLayer { get; private set; }
+        public int SelectedLayerWorldY => GetLayerWorldY(SelectedLayer);
+        public int LayerOriginY => _layerOriginY;
         public int BuildingCount => _simulation != null ? _simulation.BuildingCount : 0;
         public int StoredIronOre => _simulation != null ? _simulation.GetTotalStoredIronOre() : 0;
         public bool IsInitialized => _simulation != null;
@@ -69,6 +75,8 @@ namespace Reclaim.Game
                 return;
 
             _savePath = Path.Combine(_world.SaveDirectory, "factory_buildings.json");
+            _layerOriginY = Mathf.FloorToInt(_world.GetPlayerSpawnPosition().y);
+            SelectedLayer = 0;
             CreateMaterials();
             LoadNow();
 
@@ -82,16 +90,50 @@ namespace Reclaim.Game
             SelectedFacing = CardinalDirections.RotateClockwise(SelectedFacing);
         }
 
+        public int GetLayerWorldY(int layer) =>
+            _layerOriginY + layer * FactoryConstants.LayerVerticalSpacing;
+
+        public int GetLayerIndexForWorldY(int worldY) =>
+            Mathf.RoundToInt((worldY - _layerOriginY) /
+                             (float)FactoryConstants.LayerVerticalSpacing);
+
+        public void SelectLayer(int layer)
+        {
+            SelectedLayer = Mathf.Clamp(
+                layer, FactoryConstants.MinimumLayerIndex, FactoryConstants.MaximumLayerIndex);
+            RefreshBuildModeVisibility();
+        }
+
+        public void SetBuildModeViewActive(bool active)
+        {
+            _buildModeViewActive = active;
+            RefreshBuildModeVisibility();
+        }
+
+        public bool CanPlaceFactoryBlock(Vector3Int position, VoxelType voxelType)
+        {
+            if (_world == null || _simulation == null ||
+                position.y != SelectedLayerWorldY ||
+                !TryGetBuildingType(voxelType, out _) ||
+                !_world.IsChunkLoadedAt(position) ||
+                _world.GetVoxel(position) != VoxelType.Air ||
+                _simulation.TryGet(ToGridPosition(position), out _))
+                return false;
+
+            Vector3Int foundation = position + Vector3Int.down;
+            return _world.IsChunkLoadedAt(foundation) &&
+                   VoxelConstants.IsSolid(_world.GetVoxel(foundation));
+        }
+
         public bool TryPlaceFactoryBlock(
             Vector3Int position, VoxelType voxelType, CardinalDir facing)
         {
-            if (_world == null || _simulation == null ||
-                _world.GetVoxel(position) != VoxelType.Air ||
+            if (!CanPlaceFactoryBlock(position, voxelType) ||
                 !TryGetBuildingType(voxelType, out BuildingType buildingType))
                 return false;
 
             GridPos3D gridPosition = ToGridPosition(position);
-            if (!_simulation.TryPlace(gridPosition, buildingType, facing))
+            if (!_simulation.TryPlace(gridPosition, buildingType, facing, layer: SelectedLayer))
                 return false;
 
             if (!_world.TrySetVoxel(position, voxelType))
@@ -101,6 +143,24 @@ namespace Reclaim.Game
             }
 
             CreateVisualIfLoaded(gridPosition);
+            _world.SaveNow();
+            SaveNow();
+            return true;
+        }
+
+        public bool TryRemoveFactoryBlock(Vector3Int position, out VoxelType removedType)
+        {
+            removedType = VoxelType.Air;
+            if (_world == null || position.y != SelectedLayerWorldY ||
+                !_world.IsChunkLoadedAt(position))
+                return false;
+
+            VoxelType current = _world.GetVoxel(position);
+            if (!TryGetBuildingType(current, out _) ||
+                !_world.TrySetVoxel(position, VoxelType.Air))
+                return false;
+
+            removedType = current;
             _world.SaveNow();
             SaveNow();
             return true;
@@ -213,6 +273,8 @@ namespace Reclaim.Game
 
                         Renderer renderer = ore.GetComponent<Renderer>();
                         renderer.sharedMaterial = _ironMaterial;
+                        renderer.enabled = !_buildModeViewActive ||
+                                           machine.Layer == SelectedLayer;
                         renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
                         renderer.receiveShadows = false;
                     }
@@ -247,7 +309,9 @@ namespace Reclaim.Game
                     _simulation.Remove(position);
 
                 if (!_simulation.TryGet(position, out _))
-                    _simulation.TryPlace(position, type, CardinalDir.North);
+                    _simulation.TryPlace(
+                        position, type, CardinalDir.North,
+                        layer: GetLayerIndexForWorldY(position.Y));
 
                 CreateVisualIfLoaded(position);
             }
@@ -301,7 +365,9 @@ namespace Reclaim.Game
 
             if (isFactory && !_simulation.TryGet(key, out _))
             {
-                _simulation.TryPlace(key, currentBuilding, CardinalDir.North);
+                _simulation.TryPlace(
+                    key, currentBuilding, CardinalDir.North,
+                    layer: GetLayerIndexForWorldY(position.y));
                 CreateVisualIfLoaded(key);
                 _world.SaveNow();
                 SaveNow();
@@ -343,6 +409,7 @@ namespace Reclaim.Game
 
             AddMachineCollider(root, machine.Type);
             _visuals.Add(position, root);
+            ApplyBuildModeVisibility(root, machine.Layer);
         }
 
         private void BuildOreNode(Transform root)
@@ -618,6 +685,31 @@ namespace Reclaim.Game
             return material;
         }
 
+        private void ApplyBuildModeVisibility(GameObject root, int layer)
+        {
+            if (root == null)
+                return;
+
+            bool visible = !_buildModeViewActive || layer == SelectedLayer;
+            Renderer[] renderers = root.GetComponentsInChildren<Renderer>(true);
+            for (int i = 0; i < renderers.Length; i++)
+                renderers[i].enabled = visible;
+        }
+
+        private void RefreshBuildModeVisibility()
+        {
+            foreach (KeyValuePair<GridPos3D, GameObject> pair in _visuals)
+            {
+                if (pair.Value == null)
+                    continue;
+
+                int layer = 0;
+                if (_simulation.TryGet(pair.Key, out FactoryMachine machine))
+                    layer = machine.Layer;
+                ApplyBuildModeVisibility(pair.Value, layer);
+            }
+        }
+
         private void DestroyVisual(GridPos3D position)
         {
             if (!_visuals.TryGetValue(position, out GameObject visual))
@@ -636,7 +728,8 @@ namespace Reclaim.Game
             try
             {
                 FactorySaveData data = JsonUtility.FromJson<FactorySaveData>(File.ReadAllText(_savePath));
-                if (data == null || data.version != SaveVersion || data.buildings == null)
+                if (data == null || data.version < 1 ||
+                    data.version > SaveVersion || data.buildings == null)
                     return;
 
                 for (int i = 0; i < data.buildings.Length; i++)
@@ -661,7 +754,9 @@ namespace Reclaim.Game
                         Mathf.Clamp(entry.storedIronOre, 0, FactoryConstants.StorageContainerCapacity),
                         bufferedItem,
                         bufferCount,
-                        Mathf.Max(0, entry.productionCooldownTicks));
+                        Mathf.Max(0, entry.productionCooldownTicks),
+                        data.version >= 2
+                            ? entry.layer : GetLayerIndexForWorldY(entry.y));
                 }
             }
             catch (Exception exception)
@@ -688,6 +783,7 @@ namespace Reclaim.Game
                         x = machine.Position.X,
                         y = machine.Position.Y,
                         z = machine.Position.Z,
+                        layer = machine.Layer,
                         type = (int)machine.Type,
                         facing = (int)machine.Facing,
                         storedIronOre = machine.StoredIronOre,

@@ -5,7 +5,9 @@ namespace Reclaim.FactorySim
     public static class FactoryConstants
     {
         public const float TickIntervalSeconds = 0.1f;
-        public const int VoxelsPerLayer = 4;
+        public const int LayerVerticalSpacing = 10;
+        public const int MinimumLayerIndex = -3;
+        public const int MaximumLayerIndex = 3;
         public const int MinerProductionIntervalTicks = 10;
         public const int ConveyorBufferCapacity = 1;
         public const int StorageContainerCapacity = 256;
@@ -81,7 +83,7 @@ namespace Reclaim.FactorySim
         public override string ToString() => $"({X}, {Z}, L{Layer})";
     }
 
-    /// <summary>Integer-aligned world cell used by the first surface factory prototype.</summary>
+    /// <summary>Integer-aligned world cell; Y is the voxel plane assigned to its factory layer.</summary>
     public readonly struct GridPos3D : IEquatable<GridPos3D>, IComparable<GridPos3D>
     {
         public readonly int X;
