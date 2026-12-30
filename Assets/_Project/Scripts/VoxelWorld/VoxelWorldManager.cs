@@ -621,7 +621,7 @@ namespace Reclaim.VoxelWorld
 
             Mesh newMesh = _factoryLayerViewActive
                 ? ChunkMesher.BuildLayerSlice(chunk, _factoryLayerViewY)
-                : ChunkMesher.Build(chunk, GetVoxel);
+                : ChunkMesher.Build(chunk, GetVoxel, GetHammerState);
             Mesh newWaterMesh = _factoryLayerViewActive
                 ? null : ChunkMesher.BuildWater(chunk, GetVoxel);
 
