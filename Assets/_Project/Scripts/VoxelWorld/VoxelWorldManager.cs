@@ -940,6 +940,48 @@ namespace Reclaim.VoxelWorld
                 }
             }
 
+            // Targeted 45-degree diagonal wall checker. The global vertex
+            // threshold stays at four; only the exact 2x2 alternating
+            // L-corner / FullBlock footprint is pushed one cell into the wall.
+            // Scan the southwest anchor with a one-cell X/Z margin for chunk seams.
+            for (int y = 0; y < VoxelConstants.ChunkSize; y++)
+            for (int z = origin.z - 1;
+                 z <= origin.z + VoxelConstants.ChunkSize - 1;
+                 z++)
+            for (int x = origin.x - 1;
+                 x <= origin.x + VoxelConstants.ChunkSize - 1;
+                 x++)
+            {
+                for (int diagonal = 0; diagonal < 2; diagonal++)
+                {
+                    if (!VoxelHammerTransitionRules.TryBuildDiagonal45Transition(
+                            x, origin.y + y, z, diagonal == 0,
+                            isSolidForTransition, baseHammerSampler,
+                            out VoxelHammerState swShape,
+                            out VoxelHammerState seShape,
+                            out VoxelHammerState nwShape,
+                            out VoxelHammerState neShape))
+                        continue;
+
+                    RecordTransitionOverride(
+                        x, origin.y + y, z, swShape,
+                        origin, _transitionHammerOverrideScratch,
+                        _transitionHammerOverrideFlagsScratch);
+                    RecordTransitionOverride(
+                        x + 1, origin.y + y, z, seShape,
+                        origin, _transitionHammerOverrideScratch,
+                        _transitionHammerOverrideFlagsScratch);
+                    RecordTransitionOverride(
+                        x, origin.y + y, z + 1, nwShape,
+                        origin, _transitionHammerOverrideScratch,
+                        _transitionHammerOverrideFlagsScratch);
+                    RecordTransitionOverride(
+                        x + 1, origin.y + y, z + 1, neShape,
+                        origin, _transitionHammerOverrideScratch,
+                        _transitionHammerOverrideFlagsScratch);
+                }
+            }
+
             for (int y = 0; y < VoxelConstants.ChunkSize; y++)
             for (int z = 0; z < VoxelConstants.ChunkSize; z++)
             for (int x = 0; x < VoxelConstants.ChunkSize; x++)

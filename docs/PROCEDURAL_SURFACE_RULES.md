@@ -14,10 +14,10 @@ The manager captures the complete 3x3x3 neighborhood centered on each candidate 
 
 The 3x3x3 stencil is evaluated against all eight geometric vertices of the center voxel. For each vertex, inspect the eight voxel cells sharing that exact world-space point (the 2x2x2 cell neighborhood around the vertex). Count cells for which `VoxelConstants.IsSolid` is true; Air and Water do not count.
 
-- Fewer than five shared solid voxels -> set this vertex's bit (deform it).
-- Five or more shared solid voxels -> leave this vertex unchanged.
+- Fewer than four shared solid voxels -> set this vertex's bit (deform it).
+- Four or more shared solid voxels -> leave this vertex unchanged.
 
-This is the diagonal-wall reach setting: a vertex with exactly four solid neighbors now deforms too. It pushes the selected shape farther into a diagonal wall, allowing the baked lookup to promote a full block into a corner and a shallower corner/ramp mask into a pointier outer-corner shape. The threshold is shared by floors and cave ceilings.
+The base support threshold remains four. Diagonal wall overextension is handled by the targeted 2x2 pattern checker below, so unrelated edges keep the original stable classifications.
 
 The eight bits use the exact `ChunkMesher.CreateShapeCorners` order:
 
@@ -74,6 +74,19 @@ When the complete pattern matches, all three shapes change together:
 
 The rule is mirrored for cave ceilings. Ramp direction, corner orientation, and shared-edge position must all agree. If overlapping rules propose different states for the same voxel, that voxel keeps its base lookup result. Future edge cases can be added as separate deterministic pattern rules in `VoxelHammerTransitionRules` without changing the base lookup.
 
+## 45-degree diagonal over-extension checker
+
+The base vertex-support threshold remains **four**. A second pattern checker handles the specific 45-degree diagonal wall case without globally increasing deformation.
+
+It scans each 2x2 X/Z footprint on an exposed floor or ceiling. All four cells must be exposed surfaces with the same orientation. It recognizes either of two alternating layouts:
+
+- SW and NE are inner/L corners pointing toward the shared center vertex; SE and NW are ordinary FullBlocks.
+- SE and NW are inner/L corners pointing toward the shared center vertex; SW and NE are ordinary FullBlocks.
+
+For a match, the two existing L corners become corresponding outer/point triangles, and the two FullBlocks on the opposite diagonal become inner/L corners pointing toward the center. This pushes the transition one cell farther into the diagonal wall. Other arrangements do not match and retain the base 4-support result. The rule mirrors for cave ceilings.
+
+The checker runs after the existing cardinal three-cell rule and the base mask lookup. It scans a one-cell X/Z margin so the 2x2 footprint can cross chunk boundaries. It records proposals through the same conflict-aware override buffer; overlapping contradictory proposals are left unchanged rather than choosing an arbitrary orientation.
+
 ## Geometry and persistence
 
 Generated corner layouts encode four ternary corner heights in one VoxelHammerState byte (0 = base, 1 = half, 2 = top). Existing manual states 0-26 are unchanged. Generated floor and ceiling packed ranges are appended as values 27-188. ChunkData still stores 4096 voxel bytes plus 4096 shape bytes, so chunk save version 2 and its 8192-byte payload are unchanged.
@@ -94,7 +107,7 @@ The 3x3x3 stencil was tested with representative floor and ceiling neighborhoods
 | One cardinal support missing | `0x60` (floor) / `0x06` (ceiling) | Cardinal ramp | Mirrored cardinal ramp |
 | Opposite diagonal supports missing | `0x50` (floor) / `0x05` (ceiling) | Packed diagonal corners | Packed diagonal corners |
 
-All eight vertex checks run for every eligible voxel. The threshold is five solid neighbors out of eight, so exactly-four support vertices now set deformation bits. A floor lookup uses the top-ring deformation pattern and keeps the bottom ring anchored; a ceiling lookup uses the bottom-ring pattern and keeps the top ring anchored. This is why an isolated surface can safely become a half-slab even if the support count is also low around vertices on its anchored ring.
+All eight vertex checks run for every eligible voxel. The base threshold is four solid neighbors out of eight; exactly-four support vertices remain anchored. A floor lookup uses the top-ring deformation pattern and keeps the bottom ring anchored; a ceiling lookup uses the bottom-ring pattern and keeps the top ring anchored. This is why an isolated surface can safely become a half-slab even if the support count is also low around vertices on its anchored ring.
 
 The table contains both floor and ceiling results for all 256 possible raw masks. The entries were checked against the 26 existing manual shape layouts: all 26 shapes have matching deformation masks; the two opposite-diagonal patterns use the existing packed-corner encoding. Every output byte is within the existing state range 0-188. These are deterministic source-side neighborhood and lookup checks, not a Unity 6.7 compile, rendered-mesh, collider, or Play Mode test.
 

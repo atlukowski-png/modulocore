@@ -53,7 +53,7 @@ namespace Reclaim.VoxelWorld
     /// </summary>
     public static class VoxelHammerClassifier
     {
-        private const int MinimumSharedSolidVoxels = 5;
+        private const int MinimumSharedSolidVoxels = 4;
 
         // Each 16-bit entry stores both orientations for the same raw 8-bit mask:
         // low byte = floor state (top-ring bits), high byte = ceiling state
@@ -122,7 +122,7 @@ namespace Reclaim.VoxelWorld
         /// <summary>
         /// Bit order matches ChunkMesher.CreateShapeCorners exactly:
         /// bottom SW, SE, NE, NW = bits 0..3; top SW, SE, NE, NW = bits 4..7.
-        /// A vertex is marked for deformation when fewer than five of the eight
+        /// A vertex is marked for deformation when fewer than four of the eight
         /// surrounding voxels sharing that world-space vertex are solid.
         /// </summary>
         private static byte BuildVertexDeformationMask(VoxelNeighborhood3x3x3 n)
@@ -227,6 +227,111 @@ namespace Reclaim.VoxelWorld
             return anchorShape != VoxelHammerState.FullBlock &&
                    lowerShape != VoxelHammerState.FullBlock &&
                    upperShape != VoxelHammerState.FullBlock;
+        }
+
+        /// <summary>
+        /// Detects a 45-degree diagonal over-extension pattern inside a 2x2 X/Z
+        /// footprint. Two opposite cells are inner/L corners whose low corner points
+        /// to the footprint's shared center vertex; the other two cells are exposed
+        /// FullBlocks on the opposite diagonal.
+        ///
+        /// The two L corners become point/outer corners, while the two FullBlocks
+        /// become inner/L corners. The rule is mirrored for cave ceilings.
+        /// </summary>
+        public static bool TryBuildDiagonal45Transition(
+            int southWestX, int y, int southWestZ,
+            bool lDiagonalSouthWestToNorthEast,
+            Func<int, int, int, bool> isSolid,
+            Func<int, int, int, VoxelHammerState> getBaseState,
+            out VoxelHammerState southWestShape,
+            out VoxelHammerState southEastShape,
+            out VoxelHammerState northWestShape,
+            out VoxelHammerState northEastShape)
+        {
+            southWestShape = VoxelHammerState.FullBlock;
+            southEastShape = VoxelHammerState.FullBlock;
+            northWestShape = VoxelHammerState.FullBlock;
+            northEastShape = VoxelHammerState.FullBlock;
+
+            if (isSolid == null || getBaseState == null)
+                return false;
+
+            int eastX = southWestX + 1;
+            int northZ = southWestZ + 1;
+
+            VoxelHammerState sw = getBaseState(southWestX, y, southWestZ);
+            VoxelHammerState se = getBaseState(eastX, y, southWestZ);
+            VoxelHammerState nw = getBaseState(southWestX, y, northZ);
+            VoxelHammerState ne = getBaseState(eastX, y, northZ);
+
+            // All four cells must belong to the same exposed floor or ceiling.
+            if (!TryGetExposedSurfaceOrientation(
+                    southWestX, y, southWestZ, isSolid, out bool ceiling) ||
+                !TryGetExposedSurfaceOrientation(
+                    eastX, y, southWestZ, isSolid, out bool seCeiling) ||
+                !TryGetExposedSurfaceOrientation(
+                    southWestX, y, northZ, isSolid, out bool nwCeiling) ||
+                !TryGetExposedSurfaceOrientation(
+                    eastX, y, northZ, isSolid, out bool neCeiling) ||
+                ceiling != seCeiling || ceiling != nwCeiling || ceiling != neCeiling)
+                return false;
+
+            if (lDiagonalSouthWestToNorthEast)
+            {
+                // SW inner NE + NE inner SW meet at the center vertex.
+                if (!IsInnerCornerAt(sw, ceiling, 6) ||
+                    !IsInnerCornerAt(ne, ceiling, 4) ||
+                    se != VoxelHammerState.FullBlock ||
+                    nw != VoxelHammerState.FullBlock)
+                    return false;
+
+                southWestShape = GetOuterCornerState(ceiling, 6);
+                northEastShape = GetOuterCornerState(ceiling, 4);
+                southEastShape = GetInnerCornerState(ceiling, 7);
+                northWestShape = GetInnerCornerState(ceiling, 5);
+            }
+            else
+            {
+                // SE inner NW + NW inner SE meet at the center vertex.
+                if (!IsInnerCornerAt(se, ceiling, 7) ||
+                    !IsInnerCornerAt(nw, ceiling, 5) ||
+                    sw != VoxelHammerState.FullBlock ||
+                    ne != VoxelHammerState.FullBlock)
+                    return false;
+
+                southEastShape = GetOuterCornerState(ceiling, 7);
+                northWestShape = GetOuterCornerState(ceiling, 5);
+                southWestShape = GetInnerCornerState(ceiling, 6);
+                northEastShape = GetInnerCornerState(ceiling, 4);
+            }
+
+            return true;
+        }
+
+        private static bool TryGetExposedSurfaceOrientation(
+            int x, int y, int z,
+            Func<int, int, int, bool> isSolid,
+            out bool ceiling)
+        {
+            ceiling = false;
+            if (!isSolid(x, y, z))
+                return false;
+
+            bool above = isSolid(x, y + 1, z);
+            bool below = isSolid(x, y - 1, z);
+            if (above == below)
+                return false;
+
+            ceiling = above;
+            return true;
+        }
+
+        private static bool IsInnerCornerAt(
+            VoxelHammerState state, bool expectedCeiling, int expectedCorner)
+        {
+            return TryGetInnerCorner(state, out bool ceiling, out int corner) &&
+                   ceiling == expectedCeiling &&
+                   corner == expectedCorner;
         }
 
         public static bool IsFloorOrCeilingInnerCorner(VoxelHammerState state)
