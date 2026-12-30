@@ -179,6 +179,8 @@ namespace Reclaim.VoxelWorld
             6 * VoxelConstants.ChunkSize * VoxelConstants.ChunkSize;
         private static readonly byte[] GreedyVoxelKeys = new byte[VoxelConstants.ChunkVolume];
         private static readonly byte[] GreedyBlockKinds = new byte[VoxelConstants.ChunkVolume];
+        private static readonly byte[] GreedyShapeStates = new byte[VoxelConstants.ChunkVolume];
+        private static readonly int[] GreedyShapeIndices = new int[VoxelConstants.ChunkVolume];
         private static readonly uint[] GreedyFaceRows = new uint[BurstFaceRowCount];
         private static readonly ushort[] GreedyMaterialRows =
             new ushort[VoxelMaterialCatalog.Count * VoxelConstants.ChunkSize];
@@ -295,8 +297,10 @@ namespace Reclaim.VoxelWorld
             Vector3Int origin = chunk.WorldOrigin;
             bool fullySolidFullBlockChunk = true;
             int fullBlockVoxelCount = 0;
+            int shapedVoxelCount = 0;
 
             // Classify into compact byte keys. Only unmanaged data crosses into Burst.
+            // Save shaped indices so the main thread doesn't scan empty/full cells twice.
             for (int y = 0; y < VoxelConstants.ChunkSize; y++)
             for (int z = 0; z < VoxelConstants.ChunkSize; z++)
             for (int x = 0; x < VoxelConstants.ChunkSize; x++)
@@ -311,17 +315,26 @@ namespace Reclaim.VoxelWorld
                 }
 
                 VoxelHammerState state = chunk.GetHammerState(x, y, z);
-                if (!IsStandaloneFactoryModel(voxel) &&
-                    state == VoxelHammerState.FullBlock)
+                if (IsStandaloneFactoryModel(voxel))
                 {
-                    byte key = (byte)(GetMaterialIndex(voxel) + 1);
-                    GreedyVoxelKeys[index] = key;
+                    // Not emitted here, but preserved as a solid neighbor occluder.
+                    GreedyBlockKinds[index] = ShapedSolidMarker;
+                    fullySolidFullBlockChunk = false;
+                    continue;
+                }
+
+                byte key = (byte)(GetMaterialIndex(voxel) + 1);
+                GreedyVoxelKeys[index] = key;
+                if (state == VoxelHammerState.FullBlock)
+                {
                     GreedyBlockKinds[index] = key;
                     fullBlockVoxelCount++;
                 }
                 else
                 {
                     GreedyBlockKinds[index] = ShapedSolidMarker;
+                    GreedyShapeStates[index] = (byte)state;
+                    GreedyShapeIndices[shapedVoxelCount++] = index;
                     fullySolidFullBlockChunk = false;
                 }
             }
@@ -332,24 +345,17 @@ namespace Reclaim.VoxelWorld
             // Run independent visibility rows on workers while emitting shaped surfaces.
             BuildBinaryFaceVisibilityRows(fullySolidFullBlockChunk);
 
-            for (int y = 0; y < VoxelConstants.ChunkSize; y++)
-            for (int z = 0; z < VoxelConstants.ChunkSize; z++)
-            for (int x = 0; x < VoxelConstants.ChunkSize; x++)
+            for (int i = 0; i < shapedVoxelCount; i++)
             {
-                int index = x + z * VoxelConstants.ChunkSize +
-                            y * VoxelConstants.ChunkSize * VoxelConstants.ChunkSize;
-                if (GreedyBlockKinds[index] != ShapedSolidMarker) continue;
-
-                VoxelType voxel = chunk.Get(x, y, z);
-                if (!VoxelConstants.IsSolid(voxel) || IsStandaloneFactoryModel(voxel))
-                    continue;
-
-                VoxelHammerState state = chunk.GetHammerState(x, y, z);
-                if (state == VoxelHammerState.FullBlock) continue;
+                int index = GreedyShapeIndices[i];
+                int x = index % VoxelConstants.ChunkSize;
+                int z = (index / VoxelConstants.ChunkSize) % VoxelConstants.ChunkSize;
+                int y = index / (VoxelConstants.ChunkSize * VoxelConstants.ChunkSize);
+                VoxelHammerState state = (VoxelHammerState)GreedyShapeStates[index];
 
                 Vector3Int worldCell = origin + new Vector3Int(x, y, z);
                 Vector3 localOrigin = new Vector3(x, y, z);
-                List<int> materialTriangles = trianglesByMaterial[GetMaterialIndex(voxel)];
+                List<int> materialTriangles = trianglesByMaterial[GreedyVoxelKeys[index] - 1];
                 AddHammerShape(vertices, uvs, normals, tangents, materialTriangles,
                     localOrigin, worldCell, chunk, x, y, z, state,
                     sampleWorldVoxel, sampleWorldHammerState);
