@@ -21,7 +21,8 @@ namespace Reclaim.VoxelWorld
         Miner = 16,
         ConveyorBelt = 17,
         StorageContainer = 18,
-        Water = 19
+        Water = 19,
+        Smelter = 20
     }
 
     public static class VoxelConstants
