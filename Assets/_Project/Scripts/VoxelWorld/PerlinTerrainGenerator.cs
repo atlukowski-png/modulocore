@@ -100,8 +100,8 @@ namespace Reclaim.VoxelWorld
                     float mountainField = Mathf.PerlinNoise(
                         (worldX - _seed * 5.37f) * 0.0032f,
                         (worldZ + _seed * 9.17f) * 0.0032f);
-                    float ridge = 1f - Mathf.Abs(mountainField * 2f - 1f);
-                    float peaks = Mathf.Pow(Mathf.Clamp01(ridge), 2.1f) * 20f;
+                    float ridge = Mathf.InverseLerp(0.69f, 0.99f, mountainField);
+                    float peaks = Mathf.Pow(Mathf.Clamp01(ridge), 1.7f) * 22f;
                     float shoulders = detail * 4f;
                     return _baseHeight + 5 + Mathf.RoundToInt(peaks + shoulders);
                 }
