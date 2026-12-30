@@ -14,6 +14,19 @@ Across selected cliff corridors, a separate upper rock layer spans the boundary 
 
 Some overhang segments receive an arch opening. The opening is swept along the local cliff tangent, has a curved roof profile, and only removes material from the upper lip. It does not generate a deep tunnel or a full cave network. The remaining rock above the opening forms the arch roof.
 
+## Spaghetti cave network
+
+A separate deterministic 3D cave field carves winding tunnel paths below the primary terrain surface. It combines three independently seeded, oblique 2D Perlin projections of world X/Y/Z. Where the first and second field differences are both inside a narrow tolerance band, their intersection forms a tube-like 3D path. Because all samples use global coordinates and the world seed, paths line up across chunk boundaries and are repeatable.
+
+- Tunnel scale: approximately 46 voxels.
+- Initial intersection tolerance: 0.052.
+- Minimum roof thickness: 8 voxels below the primary ground surface.
+- Maximum depth: 42 voxels below the local surface, with a lower world-Y clip at -42 to fit the streamed vertical range.
+- Spawn exclusion: a 60-voxel horizontal radius.
+- Caves carve existing NaturalStone/DeepRock terrain to Air; no voxel IDs or save formats change.
+
+This is a deliberately basic spaghetti network, not a full cave biome or simulated erosion system. The existing small seeded chamber is retained. Newly exposed cave floors and ceilings flow through the same post-fill hammer classifier and transition rules as outdoor terrain.
+
 ## Erosion / weathering pass
 
 A deterministic thermal transfer pass runs inside `GetColumnProfile` before any voxel types or hammer states are produced. It compares the central raw height with four samples around it. Material moves away from differences above the configured talus threshold, with a capped transfer amount. The pairwise transfer rule is symmetric, and flat regions have no height differences to erode. The manager fills all terrain voxels from these eroded profiles first, then performs the 3x3x3 hammer classification as the final generated-shape pass.

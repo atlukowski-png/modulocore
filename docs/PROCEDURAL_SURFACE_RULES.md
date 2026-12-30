@@ -87,6 +87,18 @@ For a match, the two existing L corners become corresponding outer/point triangl
 
 The checker runs after the existing cardinal three-cell rule and the base mask lookup. It scans a one-cell X/Z margin so the 2x2 footprint can cross chunk boundaries. It records proposals through the same conflict-aware override buffer; overlapping contradictory proposals are left unchanged rather than choosing an arbitrary orientation.
 
+## Two-cardinal-ramp convergence checker
+
+A further localized transition handles two perpendicular cardinal ramps whose high edges face the same exposed FullBlock:
+
+- The center must be a solid, exposed FullBlock.
+- Two perpendicular neighbors must be cardinal ramps whose high directions point toward the center.
+- The center and both ramps must have the same floor/ceiling orientation.
+- The center FullBlock becomes an inner/L corner at the shared vertex.
+- Both cardinal ramps become outer/point corners at that same shared vertex.
+
+Parallel or opposite-facing ramps, mismatched ceiling/floor orientations, and non-ramp neighbors do not match. The rule is mirrored for cave ceilings and runs after the base mask lookup alongside the other localized transition rules. Chunk-margin scanning and conflict-aware proposals prevent chunk seams and ambiguous overlaps from choosing arbitrary shapes.
+
 ## Geometry and persistence
 
 Generated corner layouts encode four ternary corner heights in one VoxelHammerState byte (0 = base, 1 = half, 2 = top). Existing manual states 0-26 are unchanged. Generated floor and ceiling packed ranges are appended as values 27-188. ChunkData still stores 4096 voxel bytes plus 4096 shape bytes, so chunk save version 2 and its 8192-byte payload are unchanged.
@@ -97,7 +109,7 @@ Manual H/middle-mouse hammer cycling stops at manual state 26. Hammering a gener
 
 ## Rule validation cases
 
-The 3x3x3 stencil was tested with representative floor and ceiling neighborhoods using the five-of-eight support threshold. The tested mask-to-shape outcomes are:
+The 3x3x3 stencil was tested with representative floor and ceiling neighborhoods using the four-of-eight support threshold. The tested mask-to-shape outcomes are:
 
 | Neighborhood | 8-bit mask | Floor result | Ceiling result |
 |---|---:|---|---|
