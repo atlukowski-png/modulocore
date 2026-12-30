@@ -98,6 +98,7 @@ namespace Reclaim.VoxelWorld
         public static int LastGreedyQuads { get; private set; }
         public static int LastGreedyVerticesSaved { get; private set; }
         public static int LastGreedyTrianglesSaved { get; private set; }
+        public static bool LastUsedSolidChunkFastPath { get; private set; }
 
         private static void ResetGreedyMetrics()
         {
@@ -105,6 +106,7 @@ namespace Reclaim.VoxelWorld
             LastGreedyQuads = 0;
             LastGreedyVerticesSaved = 0;
             LastGreedyTrianglesSaved = 0;
+            LastUsedSolidChunkFastPath = false;
         }
 
         private static readonly Vector3[][] ShapeCornerCache = BuildShapeCornerCache();
@@ -164,6 +166,8 @@ namespace Reclaim.VoxelWorld
             if (chunk == null) throw new ArgumentNullException(nameof(chunk));
             if (sampleWorldVoxel == null) throw new ArgumentNullException(nameof(sampleWorldVoxel));
             if (sampleWorldHammerState == null) throw new ArgumentNullException(nameof(sampleWorldHammerState));
+            if (chunk.IsEmpty)
+                return null;
 
             ResetGreedyMetrics();
             Array.Clear(GreedyVoxelKeys, 0, GreedyVoxelKeys.Length);
@@ -175,13 +179,18 @@ namespace Reclaim.VoxelWorld
             List<int>[] trianglesByMaterial = TerrainBuffers.TrianglesByMaterial;
 
             Vector3Int origin = chunk.WorldOrigin;
+            bool fullySolidFullBlockChunk = true;
+            int fullBlockVoxelCount = 0;
             for (int y = 0; y < VoxelConstants.ChunkSize; y++)
             for (int z = 0; z < VoxelConstants.ChunkSize; z++)
             for (int x = 0; x < VoxelConstants.ChunkSize; x++)
             {
                 VoxelType voxel = chunk.Get(x, y, z);
                 if (!VoxelConstants.IsSolid(voxel) || IsStandaloneFactoryModel(voxel))
+                {
+                    fullySolidFullBlockChunk = false;
                     continue;
+                }
 
                 Vector3Int worldCell = origin + new Vector3Int(x, y, z);
                 Vector3 localOrigin = new Vector3(x, y, z);
@@ -191,9 +200,11 @@ namespace Reclaim.VoxelWorld
                     int key = GetMaterialIndex(voxel) + 1;
                     GreedyVoxelKeys[x + z * VoxelConstants.ChunkSize +
                         y * VoxelConstants.ChunkSize * VoxelConstants.ChunkSize] = (byte)key;
+                    fullBlockVoxelCount++;
                 }
                 else
                 {
+                    fullySolidFullBlockChunk = false;
                     List<int> materialTriangles = trianglesByMaterial[GetMaterialIndex(voxel)];
                     AddHammerShape(vertices, uvs, normals, tangents, materialTriangles,
                         localOrigin, worldCell, chunk, x, y, z, state,
@@ -201,9 +212,11 @@ namespace Reclaim.VoxelWorld
                 }
             }
 
+            fullySolidFullBlockChunk &= fullBlockVoxelCount == VoxelConstants.ChunkVolume;
+            LastUsedSolidChunkFastPath = fullySolidFullBlockChunk;
             BuildGreedyFullBlockFaces(
                 vertices, uvs, normals, tangents, trianglesByMaterial,
-                chunk, sampleWorldVoxel, sampleWorldHammerState);
+                chunk, sampleWorldVoxel, sampleWorldHammerState, fullySolidFullBlockChunk);
 
             LastGreedyVerticesSaved = 4 * (LastGreedySourceFaces - LastGreedyQuads);
             LastGreedyTrianglesSaved = 2 * (LastGreedySourceFaces - LastGreedyQuads);
@@ -238,14 +251,21 @@ namespace Reclaim.VoxelWorld
             List<int>[] trianglesByMaterial,
             ChunkData chunk,
             Func<Vector3Int, VoxelType> sampleWorldVoxel,
-            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
+            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState,
+            bool fullySolidFullBlockChunk)
         {
             Vector3Int origin = chunk.WorldOrigin;
             int size = VoxelConstants.ChunkSize;
 
-            // Each face orientation gets its own 2D mask for every slice along its normal.
+            // A full chunk can expose only the outermost slice along each face normal.
             for (int face = 0; face < FaceDirections.Length; face++)
-            for (int slice = 0; slice < size; slice++)
+            for (int slice = fullySolidFullBlockChunk
+                    ? ((face == 0 || face == 2 || face == 4) ? size - 1 : 0)
+                    : 0;
+                 slice < (fullySolidFullBlockChunk
+                    ? ((face == 0 || face == 2 || face == 4) ? size : 1)
+                    : size);
+                 slice++)
             {
                 Array.Clear(GreedyFaceMask, 0, GreedyFaceMask.Length);
 

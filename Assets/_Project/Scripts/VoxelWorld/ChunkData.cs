@@ -12,8 +12,11 @@ namespace Reclaim.VoxelWorld
         private readonly byte[] _voxels;
         private readonly byte[] _hammerStates;
         private int _waterVoxelCount;
+        private int _nonAirVoxelCount;
 
         public bool HasWater => _waterVoxelCount > 0;
+        public bool IsEmpty => _nonAirVoxelCount == 0;
+        public bool IsCompletelySolid => _nonAirVoxelCount == VoxelConstants.ChunkVolume && _waterVoxelCount == 0;
         public Vector3Int Coordinate { get; }
         public Vector3Int WorldOrigin => Coordinate * VoxelConstants.ChunkSize;
         public int VoxelCount => _voxels.Length;
@@ -45,6 +48,8 @@ namespace Reclaim.VoxelWorld
             _voxels[index] = value;
             if (changed)
             {
+                if (previousValue != (byte)VoxelType.Air) _nonAirVoxelCount--;
+                if (value != (byte)VoxelType.Air) _nonAirVoxelCount++;
                 if (previousValue == (byte)VoxelType.Water) _waterVoxelCount--;
                 if (value == (byte)VoxelType.Water) _waterVoxelCount++;
                 _hammerStates[index] = (byte)VoxelHammerState.FullBlock;
@@ -81,7 +86,7 @@ namespace Reclaim.VoxelWorld
                 throw new ArgumentException("A legacy chunk snapshot must contain 4096 voxel bytes.", nameof(data));
             Buffer.BlockCopy(data, 0, _voxels, 0, _voxels.Length);
             Array.Clear(_hammerStates, 0, _hammerStates.Length);
-            RecountWaterVoxels();
+            RecountVoxelCounts();
         }
 
         /// <summary>8192-byte payload: voxel types followed by hammer states; accepts legacy 4096-byte payloads.</summary>
@@ -104,7 +109,7 @@ namespace Reclaim.VoxelWorld
             if (data.Length == VoxelConstants.ChunkVolume)
             {
                 Array.Clear(_hammerStates, 0, _hammerStates.Length);
-                RecountWaterVoxels();
+                RecountVoxelCounts();
                 return;
             }
 
@@ -116,16 +121,18 @@ namespace Reclaim.VoxelWorld
                     _voxels[i] == (byte)VoxelType.Water)
                     _hammerStates[i] = (byte)VoxelHammerState.FullBlock;
             }
-            RecountWaterVoxels();
+            RecountVoxelCounts();
         }
 
-        private void RecountWaterVoxels()
+        private void RecountVoxelCounts()
         {
+            _nonAirVoxelCount = 0;
             _waterVoxelCount = 0;
             for (int i = 0; i < _voxels.Length; i++)
             {
-                if (_voxels[i] == (byte)VoxelType.Water)
-                    _waterVoxelCount++;
+                byte voxel = _voxels[i];
+                if (voxel != (byte)VoxelType.Air) _nonAirVoxelCount++;
+                if (voxel == (byte)VoxelType.Water) _waterVoxelCount++;
             }
         }
 

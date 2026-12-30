@@ -59,6 +59,9 @@ namespace Reclaim.VoxelWorld
         public static float ChunkRebuildsPerSecond { get; private set; }
 
         public static int LoadedChunks { get; private set; }
+        public static int RenderedChunks { get; private set; }
+        public static int EmptyChunks => LoadedChunks - RenderedChunks;
+        public static bool LastUsedSolidChunkFastPath { get; private set; }
         public static int ActiveColliders { get; private set; }
         public static int LoadQueueCount { get; private set; }
         public static int DirtyQueueCount { get; private set; }
@@ -175,7 +178,8 @@ namespace Reclaim.VoxelWorld
             int greedySourceFaces,
             int greedyQuads,
             int greedyVerticesSaved,
-            int greedyTrianglesSaved)
+            int greedyTrianglesSaved,
+            bool usedSolidChunkFastPath)
         {
             _frameMeshBuildMs += milliseconds;
             _frameChunkRebuilds++;
@@ -186,6 +190,7 @@ namespace Reclaim.VoxelWorld
             LastGreedyQuads = greedyQuads;
             LastGreedyVerticesSaved = greedyVerticesSaved;
             LastGreedyTrianglesSaved = greedyTrianglesSaved;
+            LastUsedSolidChunkFastPath = usedSolidChunkFastPath;
         }
 
         public static void RecordColliderUpdateMs(float milliseconds) =>
@@ -201,6 +206,7 @@ namespace Reclaim.VoxelWorld
         public static void EndFrame(
             float unscaledDeltaTime,
             int loadedChunks,
+            int renderedChunks,
             int activeColliders,
             int loadQueueCount,
             int dirtyQueueCount,
@@ -223,6 +229,7 @@ namespace Reclaim.VoxelWorld
             LastColliderUpdateMs = _frameColliderUpdateMs;
 
             LoadedChunks = loadedChunks;
+            RenderedChunks = renderedChunks;
             ActiveColliders = activeColliders;
             LoadQueueCount = loadQueueCount;
             DirtyQueueCount = dirtyQueueCount;

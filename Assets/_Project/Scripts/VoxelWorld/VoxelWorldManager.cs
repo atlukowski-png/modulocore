@@ -206,6 +206,7 @@ namespace Reclaim.VoxelWorld
             VoxelWorldDiagnostics.EndFrame(
                 Time.unscaledDeltaTime,
                 _chunks.Count,
+                _renderData.Count,
                 _activeChunkColliderCount,
                 _loadQueue.Count,
                 _dirtyChunks.Count,
@@ -641,15 +642,19 @@ namespace Reclaim.VoxelWorld
             // The terrain surface is a function of X/Z, not Y. Compute it once per
             // column and reuse the exact rounded result for all sixteen voxels.
             int[] columnSurfaceHeights = _columnSurfaceScratch;
+            int maximumSurfaceHeight = int.MinValue;
             for (int z = 0; z < VoxelConstants.ChunkSize; z++)
             for (int x = 0; x < VoxelConstants.ChunkSize; x++)
             {
                 int worldX = origin.x + x;
                 int worldZ = origin.z + z;
-                columnSurfaceHeights[x + z * VoxelConstants.ChunkSize] =
-                    GetCachedSurfaceHeight(worldX, worldZ);
+                int height = GetCachedSurfaceHeight(worldX, worldZ);
+                columnSurfaceHeights[x + z * VoxelConstants.ChunkSize] = height;
+                if (height > maximumSurfaceHeight) maximumSurfaceHeight = height;
             }
 
+            if (maximumSurfaceHeight >= origin.y)
+            {
             for (int y = 0; y < VoxelConstants.ChunkSize; y++)
             for (int z = 0; z < VoxelConstants.ChunkSize; z++)
             for (int x = 0; x < VoxelConstants.ChunkSize; x++)
@@ -663,9 +668,12 @@ namespace Reclaim.VoxelWorld
                 if (voxel != VoxelType.Air)
                     chunk.Set(x, y, z, voxel);
             }
+            }
             VoxelWorldDiagnostics.RecordTerrainFillMs(
                 VoxelWorldDiagnostics.ElapsedMilliseconds(terrainFillTimer));
 
+            if (!chunk.IsEmpty)
+            {
             // Cache samples shared by adjacent surface-corner queries. The same world
             // voxel is requested by several neighboring blocks during corner generation.
             Dictionary<Vector3Int, VoxelType> shapeSampleCache = _shapeSampleCacheScratch;
@@ -735,6 +743,7 @@ namespace Reclaim.VoxelWorld
             }
             VoxelWorldDiagnostics.RecordShapeClassificationMs(
                 VoxelWorldDiagnostics.ElapsedMilliseconds(shapeClassificationTimer));
+            }
 
             // A not-yet-written unload snapshot takes precedence over the disk copy.
             long snapshotRestoreTimer = VoxelWorldDiagnostics.StartTimer();
@@ -748,9 +757,12 @@ namespace Reclaim.VoxelWorld
             VoxelWorldDiagnostics.RecordChunkGenerated(
                 VoxelWorldDiagnostics.ElapsedMilliseconds(chunkGenerationTimer));
             _chunks.Add(coordinate, chunk);
-            ChunkRenderData render = CreateChunkRenderData(coordinate);
-            _renderData.Add(coordinate, render);
-            RebuildChunk(coordinate);
+            if (!chunk.IsEmpty)
+            {
+                ChunkRenderData render = CreateChunkRenderData(coordinate);
+                _renderData.Add(coordinate, render);
+                RebuildChunk(coordinate);
+            }
             ChunkLoaded?.Invoke(chunk);
 
             MarkChunkDirty(coordinate + Vector3Int.left);
@@ -790,17 +802,7 @@ namespace Reclaim.VoxelWorld
             }
 
             if (_renderData.TryGetValue(coordinate, out ChunkRenderData render))
-            {
-                if (render.MeshCollider != null)
-                    _activeChunkColliderCount = Math.Max(0, _activeChunkColliderCount - 1);
-                if (render.MeshFilter != null && render.MeshFilter.sharedMesh != null)
-                    Destroy(render.MeshFilter.sharedMesh);
-                if (render.WaterMeshFilter != null && render.WaterMeshFilter.sharedMesh != null)
-                    Destroy(render.WaterMeshFilter.sharedMesh);
-                if (render.Root != null)
-                    Destroy(render.Root);
-                _renderData.Remove(coordinate);
-            }
+                DestroyChunkRenderData(coordinate, render);
 
             _chunks.Remove(coordinate);
             _dirtyChunks.Remove(coordinate);
@@ -848,12 +850,34 @@ namespace Reclaim.VoxelWorld
             return render;
         }
 
+        private void DestroyChunkRenderData(Vector3Int coordinate, ChunkRenderData render)
+        {
+            if (render.MeshCollider != null)
+                _activeChunkColliderCount = Math.Max(0, _activeChunkColliderCount - 1);
+            if (render.MeshFilter != null && render.MeshFilter.sharedMesh != null)
+                Destroy(render.MeshFilter.sharedMesh);
+            if (render.WaterMeshFilter != null && render.WaterMeshFilter.sharedMesh != null)
+                Destroy(render.WaterMeshFilter.sharedMesh);
+            if (render.Root != null)
+                Destroy(render.Root);
+            _renderData.Remove(coordinate);
+        }
+
         private void RebuildChunk(Vector3Int coordinate)
         {
-            if (!_chunks.TryGetValue(coordinate, out ChunkData chunk) ||
-                !_renderData.TryGetValue(coordinate, out ChunkRenderData render))
+            if (!_chunks.TryGetValue(coordinate, out ChunkData chunk))
                 return;
-
+            if (chunk.IsEmpty)
+            {
+                if (_renderData.TryGetValue(coordinate, out ChunkRenderData emptyRender))
+                    DestroyChunkRenderData(coordinate, emptyRender);
+                return;
+            }
+            if (!_renderData.TryGetValue(coordinate, out ChunkRenderData render))
+            {
+                render = CreateChunkRenderData(coordinate);
+                _renderData.Add(coordinate, render);
+            }
             long meshBuildTimer = VoxelWorldDiagnostics.StartTimer();
             Mesh newMesh = _factoryLayerViewActive
                 ? ChunkMesher.BuildLayerSlice(chunk, _factoryLayerViewY)
@@ -865,7 +889,8 @@ namespace Reclaim.VoxelWorld
                 ChunkMesher.LastGreedySourceFaces,
                 ChunkMesher.LastGreedyQuads,
                 ChunkMesher.LastGreedyVerticesSaved,
-                ChunkMesher.LastGreedyTrianglesSaved);
+                ChunkMesher.LastGreedyTrianglesSaved,
+                ChunkMesher.LastUsedSolidChunkFastPath);
 
             Mesh oldMesh = render.MeshFilter.sharedMesh;
             Mesh oldWaterMesh = render.WaterMeshFilter != null
@@ -910,7 +935,7 @@ namespace Reclaim.VoxelWorld
             Vector3Int coordinate, ChunkRenderData render, Mesh mesh)
         {
             long colliderTimer = VoxelWorldDiagnostics.StartTimer();
-            bool shouldHaveCollider = ShouldHaveChunkCollider(coordinate);
+            bool shouldHaveCollider = ShouldHaveChunkCollider(coordinate) && mesh != null && mesh.vertexCount > 0;
             if (!shouldHaveCollider)
             {
                 if (render.MeshCollider != null)
