@@ -450,7 +450,7 @@ namespace Reclaim.Game
             for (int i = -1; i <= 1; i++)
             {
                 AddCylinder(root, "Conveyor roller", new Vector3(0f, -0.13f, i * 0.31f),
-                    new Vector3(0.77f, 0.065f, 0.065f),
+                    new Vector3(0.065f, 0.385f, 0.065f),
                     Quaternion.Euler(0f, 0f, 90f), _ironMaterial);
             }
 
@@ -486,7 +486,7 @@ namespace Reclaim.Game
             {
                 AddCylinder(root, "Corner reinforcement",
                     new Vector3(side * 0.355f, -0.005f, frontBack * 0.345f),
-                    new Vector3(0.075f, 0.73f, 0.075f), Quaternion.identity, _ironMaterial);
+                    new Vector3(0.075f, 0.36f, 0.075f), Quaternion.identity, _ironMaterial);
             }
 
             AddCube(root, "Front status panel", new Vector3(0f, 0.16f, 0.385f),
@@ -565,6 +565,9 @@ namespace Reclaim.Game
             Transform parent, string partName, Vector3 localPosition, Vector3 localScale,
             Material material, Quaternion localRotation = default)
         {
+            if (localRotation == default)
+                localRotation = Quaternion.identity;
+
             AddPart(parent, partName, PrimitiveType.Sphere, localPosition, localScale,
                 localRotation, material);
         }

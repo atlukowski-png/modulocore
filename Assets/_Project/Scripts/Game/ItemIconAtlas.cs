@@ -252,7 +252,7 @@ namespace Reclaim.Game
                     new Vector3(0.075f, 0.18f, 0.94f), yellow);
                 for (int i = -1; i <= 1; i++)
                     AddCylinder(root, "Roller", new Vector3(0f, -0.13f, i * 0.31f),
-                        new Vector3(0.76f, 0.065f, 0.065f),
+                        new Vector3(0.065f, 0.38f, 0.065f),
                         Quaternion.Euler(0f, 0f, 90f), iron);
                 AddCube(root, "Arrow shaft", new Vector3(0f, -0.075f, -0.13f),
                     new Vector3(0.095f, 0.025f, 0.25f), yellow);
@@ -272,7 +272,7 @@ namespace Reclaim.Game
                 for (int frontBack = -1; frontBack <= 1; frontBack += 2)
                     AddCylinder(root, "Corner reinforcement",
                         new Vector3(side * 0.35f, 0f, frontBack * 0.34f),
-                        new Vector3(0.07f, 0.72f, 0.07f), Quaternion.identity, iron);
+                        new Vector3(0.07f, 0.36f, 0.07f), Quaternion.identity, iron);
 
                 AddCube(root, "Front status plate", new Vector3(0f, 0.16f, 0.39f),
                     new Vector3(0.38f, 0.21f, 0.035f), dark);
