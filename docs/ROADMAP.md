@@ -91,12 +91,12 @@ Streaming, save/load, and procedural texture code have been committed, but this 
 
 ## Phase 3.5 — Hammerable voxel geometry
 
-- [x] Add independent per-voxel hammer states for full blocks, bottom/top half slabs, and four directional ramps.
+- [x] Add independent per-voxel hammer states for full blocks, bottom/top half slabs, cardinal floor/ceiling ramps, and inner/outer floor/ceiling corner ramps.
 - [x] Store hammer state separately from VoxelType and persist it through chunk streaming.
 - [x] Add chunk save v2 with compatibility for legacy v1 full-block snapshots.
-- [x] Let generated surface terrain choose ramps next to one-voxel lower columns.
+- [x] Generate supported half slabs, cardinal ramps, and inner/outer corner ramps on exposed terrain floors and cave ceilings using horizontal adjacency.
 - [ ] Verify ramp/slab winding, seams, lighting, player collision, and v1/v2 save reload in Unity 6.7.
-- [ ] Extend procedural terrain to create a wider mix of slab and ramp states after observing first-pass terrain.
+- [ ] Inspect generated corner/slab/ramp distribution, face winding, chunk seams, cave-ceiling collision, and shape transitions in Unity 6.7 Play Mode.
 
 ## Phase 4.3 — Factory placement clarity and elbows
 

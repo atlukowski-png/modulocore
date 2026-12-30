@@ -41,7 +41,7 @@ Factory piece ports follow a universal palette: blue means input and orange mean
 
 ## Hammerable block geometry
 
-Blocks keep their original material identity when hammered into a full cube, bottom half slab, top half slab, or one of four directional ramps. These are states of a block, not separate inventory items. Procedural terrain can set shape states at generation time to ease one-voxel height changes; the same geometry is used for collision.
+Blocks keep their original material identity when shaped as a full cube, bottom/top half slab, four directional floor ramps, four mirrored cave-ceiling ramps, and inner/outer corner ramps in all four orientations (including mirrored cave-ceiling corners). These are geometry states, not separate inventory items. Procedural generation classifies exposed ground and cave surfaces from their horizontal neighbors and vertical support; the same mesh supplies collision.
 
 ## Factory placement language
 

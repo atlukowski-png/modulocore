@@ -93,10 +93,10 @@ Do not allocate a GameObject per voxel. Keep one object per loaded chunk and sta
 
 ## Hammer-state voxel geometry
 
-- VoxelType remains the material/block identity. VoxelHammerState is independent per-voxel geometry metadata: FullBlock, HalfSlabBottom, HalfSlabTop, RampNorth, RampEast, RampSouth and RampWest.
+- VoxelType remains the material/block identity. VoxelHammerState is independent per-voxel geometry metadata. Existing values 0-6 remain stable; appended states add four mirrored cave-ceiling cardinal ramps, four inner and four outer floor corners, and ceiling-mirrored inner/outer corners in all four orientations.
 - ChunkData keeps 4096 voxel bytes and 4096 hammer-state bytes. Chunk save v2 writes both arrays; old v1 4096-byte files remain readable with FullBlock defaults.
 - The mesher creates partial slab/ramp surfaces and the same mesh feeds the terrain MeshCollider. Shape changes mark chunks and edge-neighbors dirty and survive save/streaming.
-- Procedural generation selects surface ramps beside one-voxel lower neighbor columns, excluding ocean/river; saved chunk edits override generated shape states.
+- Procedural generation classifies exposed floors and cave ceilings using four horizontal neighbors. Zero neighbors select a supported bottom half slab on floors or a top half slab on ceilings; one/three neighbors select cardinal ramps; two perpendicular neighbors select inner/outer corners using the diagonal cell; opposite or fully enclosed layouts remain full blocks. Cave ceilings use mirrored geometry. Ocean/river seabeds remain full blocks, and saved chunk edits override generated shape states.
 - First-person H or middle mouse cycles shape states on solid non-factory blocks.
 
 ## Factory elbows and placement controls

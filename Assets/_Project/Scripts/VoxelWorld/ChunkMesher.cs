@@ -505,10 +505,20 @@ namespace Reclaim.VoxelWorld
                 return;
 
             bool hasArea = false;
+            Vector3 normal = Vector3.zero;
             for (int i = 1; i < polygon.Length - 1; i++)
-                if (Vector3.Cross(polygon[i] - polygon[0], polygon[i + 1] - polygon[0]).sqrMagnitude > 0.0000001f)
-                { hasArea = true; break; }
-            if (!hasArea) return;
+            {
+                Vector3 candidate = Vector3.Cross(
+                    polygon[i] - polygon[0], polygon[i + 1] - polygon[0]);
+                if (candidate.sqrMagnitude <= 0.0000001f)
+                    continue;
+
+                normal = candidate.normalized;
+                hasArea = true;
+                break;
+            }
+            if (!hasArea)
+                return;
 
             bool useXz = Mathf.Abs(normal.y) >= Mathf.Abs(normal.x) &&
                          Mathf.Abs(normal.y) >= Mathf.Abs(normal.z);
