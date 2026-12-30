@@ -485,6 +485,20 @@ namespace Reclaim.VoxelWorld
         {
             var chunk = new ChunkData(coordinate);
             Vector3Int origin = chunk.WorldOrigin;
+            var surfaceHeights = new int[VoxelConstants.ChunkSize, VoxelConstants.ChunkSize];
+            var surfaceShapes = new VoxelHammerState[VoxelConstants.ChunkSize, VoxelConstants.ChunkSize];
+
+            // Surface height and hammer state depend only on X/Z. Cache each column once
+            // instead of re-evaluating four neighboring height fields for every solid voxel.
+            for (int z = 0; z < VoxelConstants.ChunkSize; z++)
+            for (int x = 0; x < VoxelConstants.ChunkSize; x++)
+            {
+                int worldX = origin.x + x;
+                int worldZ = origin.z + z;
+                surfaceHeights[x, z] = _terrain.GetSurfaceHeight(worldX, worldZ);
+                surfaceShapes[x, z] = _terrain.GetHammerState(
+                    worldX, surfaceHeights[x, z], worldZ);
+            }
 
             for (int y = 0; y < VoxelConstants.ChunkSize; y++)
             for (int z = 0; z < VoxelConstants.ChunkSize; z++)
@@ -494,13 +508,13 @@ namespace Reclaim.VoxelWorld
                 int worldY = origin.y + y;
                 int worldZ = origin.z + z;
                 VoxelType voxel = _terrain.Sample(worldX, worldY, worldZ);
-                if (voxel != VoxelType.Air)
-                {
-                    chunk.Set(x, y, z, voxel);
-                    VoxelHammerState shape = _terrain.GetHammerState(worldX, worldY, worldZ);
-                    if (shape != VoxelHammerState.FullBlock)
-                        chunk.SetHammerState(x, y, z, shape);
-                }
+                if (voxel == VoxelType.Air)
+                    continue;
+
+                chunk.Set(x, y, z, voxel);
+                if (worldY == surfaceHeights[x, z] &&
+                    surfaceShapes[x, z] != VoxelHammerState.FullBlock)
+                    chunk.SetHammerState(x, y, z, surfaceShapes[x, z]);
             }
 
             // A not-yet-written unload snapshot takes precedence over the disk copy.
