@@ -196,7 +196,8 @@ namespace Reclaim.VoxelWorld
             int upperY = lowerY + 1;
             int upperZ = lowerZ;
 
-            if (!isSolid(lowerX, lowerY, lowerZ))
+            if (!isSolid(lowerX, lowerY, lowerZ) ||
+                getBaseState(lowerX, lowerY, lowerZ) != VoxelHammerState.FullBlock)
                 return false;
 
             VoxelHammerState anchorBase = getBaseState(anchorX, anchorY, anchorZ);

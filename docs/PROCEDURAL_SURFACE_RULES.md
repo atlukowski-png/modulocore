@@ -61,7 +61,7 @@ The base 8-bit vertex-mask lookup remains unchanged. After base states are class
 The first override recognizes an ascending three-cell corner sequence in either floor or cave-ceiling orientation:
 
 - **A (anchor):** an inner/L corner whose special corner lies on the cardinal edge facing B.
-- **B (lower support):** the solid voxel immediately beside A.
+- **B (lower support):** an ordinary FullBlock voxel immediately beside A; it is solid and directly below C. Already-shaped or cave-surface voxels do not match this rule.
 - **C (upper ramp):** the voxel directly above B, classified as a cardinal ramp rising in the A-to-B direction.
 
 When the complete pattern matches, all three shapes change together:
