@@ -51,8 +51,7 @@
 - [x] Add orthographic top-down factory build mode with layer selection, pan, zoom, placement, and removal.
 - [x] Keep machine simulation transfers within their assigned layer.
 - [x] Allow conveyor paths to turn 90 degrees by handing items to a perpendicular next belt.
-- [x] Add deterministic Plains, Mountains, Ocean, and River terrain biomes.
-- [x] Add translucent non-solid ocean and river water surfaces.
+- [x] Replace the initial Plains/Mountains/Ocean/River terrain with broad Flatlands terraces and continuous RollingHills transition/region biomes; regional flat levels vary from sea level by up to two 16-voxel layers.
 - [ ] Add explicit elevators/chutes for cross-layer item transfer.
 - [ ] Visualize ore movement and elevator transfer.
 
@@ -65,7 +64,7 @@
 - [x] Storage Container accepts incoming ore up to 256 items; output port is disabled by default.
 - [x] Factory machine state, cardinal facing, miner cooldown, belt buffer, and container stock persist independently of streamed chunk visuals.
 - [ ] Verify a full node -> miner -> conveyor line -> storage network in Unity 6.7 Play Mode.
-- [ ] Verify factory chunk-bottom alignment, support checks, top-down pan/zoom, layer switching, placement/removal, conveyor 90-degree turns, biome distribution, water rendering/collisions, and factory save migration in Unity 6.7.
+- [ ] Verify factory chunk-bottom alignment, support checks, top-down pan/zoom, layer switching, placement/removal, conveyor 90-degree turns, Flatlands/RollingHills distribution, terrace transition slopes, chunk-edge height continuity, and factory save migration in Unity 6.7.
 - [ ] Verify machine orientation and contents survive chunk unload/reload and application restart.
 - [ ] Verify no ore moves into sideways or reversed belts and full storage backs up the belt.
 

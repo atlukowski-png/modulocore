@@ -27,9 +27,10 @@ namespace Reclaim.VoxelWorld
         [SerializeField, Min(1)] private int maxChunkLoadsPerFrame = 2;
         [SerializeField, Min(1)] private int maxChunkRebuildsPerFrame = 2;
 
-        [Header("Terrain")]
-        [SerializeField, Min(0.001f)] private float terrainNoiseScale = 0.045f;
-        [SerializeField, Min(1)] private int terrainHeightRange = 2;
+        [Header("Terrain regions")]
+        [SerializeField, Min(500f)] private float flatRegionScale = 2200f;
+        [SerializeField, Min(300f)] private float rollingBiomeScale = 1350f;
+        [SerializeField, Range(0f, 12f)] private float rollingHillAmplitude = 5.5f;
 
         [Header("Saving")]
         [SerializeField, Min(1f)] private float autosaveIntervalSeconds = 25f;
@@ -106,8 +107,11 @@ namespace Reclaim.VoxelWorld
             maxChunkSavesPerFrame = Mathf.Max(1, maxChunkSavesPerFrame);
 
             _terrain = new PerlinTerrainGenerator(
-                worldSeed, terrainNoiseScale, baseHeight: 15, heightRange: terrainHeightRange,
-                spawnX: initialSpawnX, spawnZ: initialSpawnZ);
+                worldSeed, baseHeight: PerlinTerrainGenerator.SeaLevel,
+                    spawnX: initialSpawnX, spawnZ: initialSpawnZ,
+                    flatRegionScale: flatRegionScale,
+                    rollingBiomeScale: rollingBiomeScale,
+                    rollingHillAmplitude: rollingHillAmplitude);
             _saveStore = new ChunkSaveStore(worldSeed);
             BuildMaterials();
             _autosaveTimer = autosaveIntervalSeconds;
@@ -160,8 +164,11 @@ namespace Reclaim.VoxelWorld
         {
             if (_terrain == null)
                 _terrain = new PerlinTerrainGenerator(
-                    worldSeed, terrainNoiseScale, baseHeight: 15, heightRange: terrainHeightRange,
-                    spawnX: initialSpawnX, spawnZ: initialSpawnZ);
+                    worldSeed, baseHeight: PerlinTerrainGenerator.SeaLevel,
+                    spawnX: initialSpawnX, spawnZ: initialSpawnZ,
+                    flatRegionScale: flatRegionScale,
+                    rollingBiomeScale: rollingBiomeScale,
+                    rollingHillAmplitude: rollingHillAmplitude);
 
             int surface = _terrain.GetSurfaceHeight(initialSpawnX, initialSpawnZ);
 

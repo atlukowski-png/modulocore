@@ -4,122 +4,197 @@ namespace Reclaim.VoxelWorld
 {
     public enum TerrainBiome : byte
     {
-        Plains = 0,
-        Mountains = 1,
-        Ocean = 2,
-        River = 3
+        Flatlands = 0,
+        RollingHills = 1
     }
 
     /// <summary>
-    /// Seeded biome terrain. Plains average at voxel Y=15 (the build plane is Y=16),
-    /// mountain ridges rise above the plains, and oceans/rivers fill to a common waterline.
+    /// Generates broad, seed-based flatland terraces and rolling-hill regions.
+    /// Flat terrace tops align with chunk-bottom factory layers and vary from
+    /// two layers below sea level to two layers above it. Rolling hills form
+    /// continuous transitions between those terraces and broad wavy regions.
+    /// Every decision is sampled in global world coordinates, never per chunk.
     /// </summary>
     public sealed class PerlinTerrainGenerator
     {
         public const int SeaLevel = 15;
+        public const int LayersPerTerrace = VoxelConstants.ChunkSize;
+        public const int MaximumRegionLayerOffset = 2;
+
+        private const float LayerTransitionStart = 0.16f;
+        private const float LayerTransitionEnd = 0.48f;
+        private const float SpawnFlatRadius = 40f;
+        private const float SpawnBlendRadius = 180f;
+        private const float SurfaceTransitionEpsilon = 0.001f;
 
         private readonly int _seed;
-        private readonly float _noiseScale;
         private readonly int _baseHeight;
-        private readonly int _heightRange;
         private readonly int _spawnX;
         private readonly int _spawnZ;
+        private readonly float _flatRegionFrequency;
+        private readonly float _rollingBiomeFrequency;
+        private readonly float _rollingHillAmplitude;
+
+        private struct SurfaceProfile
+        {
+            public TerrainBiome Biome;
+            public float Height;
+        }
 
         public PerlinTerrainGenerator(
             int seed,
-            float noiseScale = 0.045f,
-            int baseHeight = 15,
-            int heightRange = 2,
+            int baseHeight = SeaLevel,
             int spawnX = 32,
-            int spawnZ = 32)
+            int spawnZ = 32,
+            float flatRegionScale = 2200f,
+            float rollingBiomeScale = 1350f,
+            float rollingHillAmplitude = 5.5f)
         {
             _seed = seed;
-            _noiseScale = Mathf.Max(0.001f, noiseScale);
             _baseHeight = baseHeight;
-            _heightRange = Mathf.Clamp(heightRange, 1, 5);
             _spawnX = spawnX;
             _spawnZ = spawnZ;
+            _flatRegionFrequency = 1f / Mathf.Max(500f, flatRegionScale);
+            _rollingBiomeFrequency = 1f / Mathf.Max(300f, rollingBiomeScale);
+            _rollingHillAmplitude = Mathf.Clamp(rollingHillAmplitude, 0f, 12f);
         }
 
-        public TerrainBiome GetBiome(int worldX, int worldZ)
+        public TerrainBiome GetBiome(int worldX, int worldZ) =>
+            GetSurfaceProfile(worldX, worldZ).Biome;
+
+        public int GetSurfaceHeight(int worldX, int worldZ) =>
+            Mathf.RoundToInt(GetSurfaceProfile(worldX, worldZ).Height);
+
+        private SurfaceProfile GetSurfaceProfile(int worldX, int worldZ)
         {
-            int dx = worldX - _spawnX;
-            int dz = worldZ - _spawnZ;
+            float spawnDistance = Vector2.Distance(
+                new Vector2(worldX, worldZ),
+                new Vector2(_spawnX, _spawnZ));
 
-            // Keep the initial reclamation site buildable and mostly level.
-            if (dx * dx + dz * dz <= 40 * 40)
-                return TerrainBiome.Plains;
-
-            float continental = Mathf.PerlinNoise(
-                (worldX + _seed * 11.73f) * 0.00135f,
-                (worldZ - _seed * 7.91f) * 0.00135f);
-            if (continental > 0.715f)
-                return TerrainBiome.Ocean;
-
-            float mountainField = Mathf.PerlinNoise(
-                (worldX - _seed * 5.37f) * 0.0032f,
-                (worldZ + _seed * 9.17f) * 0.0032f);
-            if (mountainField > 0.705f && continental < 0.70f)
-                return TerrainBiome.Mountains;
-
-            // Warp a lower-frequency noise contour into sinuous connected river channels.
-            float warpX = (Mathf.PerlinNoise(
-                (worldX + _seed * 2.9f) * 0.0014f,
-                (worldZ - _seed * 4.1f) * 0.0014f) - 0.5f) * 36f;
-            float warpZ = (Mathf.PerlinNoise(
-                (worldX - _seed * 3.7f) * 0.0014f,
-                (worldZ + _seed * 6.3f) * 0.0014f) - 0.5f) * 36f;
-            float riverField = Mathf.PerlinNoise(
-                (worldX + warpX + _seed * 1.13f) * 0.0052f,
-                (worldZ + warpZ - _seed * 1.71f) * 0.0052f);
-            if (Mathf.Abs(riverField - 0.5f) < 0.018f)
-                return TerrainBiome.River;
-
-            return TerrainBiome.Plains;
-        }
-
-        public int GetSurfaceHeight(int worldX, int worldZ)
-        {
-            int spawnDx = worldX - _spawnX;
-            int spawnDz = worldZ - _spawnZ;
-            if (spawnDx * spawnDx + spawnDz * spawnDz <= 40 * 40)
-                return _baseHeight;
-
-            TerrainBiome biome = GetBiome(worldX, worldZ);
-            float broad = Mathf.PerlinNoise(
-                (worldX + _seed * 0.173f) * Mathf.Max(0.002f, _noiseScale * 0.35f),
-                (worldZ + _seed * 0.317f) * Mathf.Max(0.002f, _noiseScale * 0.35f));
-            float detail = Mathf.PerlinNoise(
-                (worldX - _seed * 0.53f) * 0.018f,
-                (worldZ + _seed * 0.41f) * 0.018f);
-
-            switch (biome)
+            if (spawnDistance <= SpawnFlatRadius)
             {
-                case TerrainBiome.Mountains:
+                return new SurfaceProfile
                 {
-                    float mountainField = Mathf.PerlinNoise(
-                        (worldX - _seed * 5.37f) * 0.0032f,
-                        (worldZ + _seed * 9.17f) * 0.0032f);
-                    float ridge = Mathf.InverseLerp(0.69f, 0.99f, mountainField);
-                    float peaks = Mathf.Pow(Mathf.Clamp01(ridge), 1.7f) * 22f;
-                    float shoulders = detail * 4f;
-                    return _baseHeight + 5 + Mathf.RoundToInt(peaks + shoulders);
-                }
-                case TerrainBiome.Ocean:
-                    return _baseHeight - 8 + Mathf.FloorToInt(broad * 4f);
-                case TerrainBiome.River:
-                    return _baseHeight - 4 + Mathf.FloorToInt(detail * 3f);
-                default:
-                    int variation = Mathf.RoundToInt((broad - 0.5f) * _heightRange);
-                    return _baseHeight + variation;
+                    Biome = TerrainBiome.Flatlands,
+                    Height = _baseHeight
+                };
             }
+
+            // This low-frequency field assigns flat regions a discrete layer.
+            // Its continuous value is also the bridge height between adjacent terraces.
+            float regionNoise = SampleNoise(
+                worldX, worldZ, _flatRegionFrequency, 1);
+            float continuousLayer = (regionNoise * 2f - 1f) * MaximumRegionLayerOffset;
+            continuousLayer = Mathf.Clamp(
+                continuousLayer, -MaximumRegionLayerOffset, MaximumRegionLayerOffset);
+
+            int flatLayer = Mathf.Clamp(
+                Mathf.RoundToInt(continuousLayer),
+                -MaximumRegionLayerOffset,
+                MaximumRegionLayerOffset);
+            float distanceFromFlatCenter = Mathf.Abs(continuousLayer - flatLayer);
+
+            // Terrace centers are genuinely flat. The transition weight rises
+            // towards the midpoint between layer counts and reaches one there.
+            float layerTransition = Mathf.SmoothStep(
+                0f, 1f,
+                Mathf.InverseLerp(
+                    LayerTransitionStart, LayerTransitionEnd, distanceFromFlatCenter));
+
+            // A separate broad mask creates large rolling-hill regions.
+            float biomeField = SampleNoise(
+                worldX, worldZ, _rollingBiomeFrequency, 2);
+            float broadHillWeight = Mathf.SmoothStep(
+                0f, 1f, Mathf.InverseLerp(0.56f, 0.72f, biomeField));
+
+            float rollingWeight = Mathf.Max(layerTransition, broadHillWeight);
+            float flatHeight = _baseHeight + flatLayer * LayersPerTerrace;
+            float continuousRegionalHeight =
+                _baseHeight + continuousLayer * LayersPerTerrace;
+            float hillShape = GetRollingHillShape(worldX, worldZ);
+            float rollingHeight =
+                continuousRegionalHeight + hillShape * _rollingHillAmplitude;
+
+            float height = Mathf.Lerp(flatHeight, rollingHeight, rollingWeight);
+
+            // Fade the protected spawn plateau into the regional terrain over a
+            // broad radius, rather than ending the flat disk with a hard circular wall.
+            float spawnBlend = 1f - Mathf.SmoothStep(
+                0f, 1f, Mathf.InverseLerp(
+                    SpawnFlatRadius, SpawnBlendRadius, spawnDistance));
+            height = Mathf.Lerp(height, _baseHeight, spawnBlend);
+
+            // Current terrain supports five regional layer bands, sea level +/- 2.
+            height = Mathf.Clamp(
+                height,
+                _baseHeight - MaximumRegionLayerOffset * LayersPerTerrace,
+                _baseHeight + MaximumRegionLayerOffset * LayersPerTerrace);
+
+            bool isRolling =
+                rollingWeight > SurfaceTransitionEpsilon ||
+                spawnBlend > SurfaceTransitionEpsilon;
+
+            return new SurfaceProfile
+            {
+                Biome = isRolling ? TerrainBiome.RollingHills : TerrainBiome.Flatlands,
+                Height = height
+            };
         }
 
         /// <summary>
-        /// Creates a shared-corner surface for one-step terrain transitions.
-        /// Every grid vertex is evaluated from the same four surrounding columns,
-        /// so all cells meeting at that vertex receive exactly the same world-space height.
+        /// Long sine-like swells are domain-warped by broad Perlin noise, then
+        /// softened with an oblique second wave and natural low-amplitude variation.
         /// </summary>
+        private float GetRollingHillShape(int worldX, int worldZ)
+        {
+            float warpX = (SampleNoise(worldX, worldZ, 0.00135f, 3) - 0.5f) * 260f;
+            float warpZ = (SampleNoise(worldX, worldZ, 0.00135f, 4) - 0.5f) * 260f;
+
+            float x = worldX + warpX;
+            float z = worldZ + warpZ;
+            float phaseA = x * 0.0042f + z * 0.00165f +
+                           GetSeedPhase(5) * 6.2831853f;
+            float phaseB = z * 0.0051f - x * 0.00185f +
+                           GetSeedPhase(6) * 6.2831853f;
+
+            float broadVariation = SampleNoise(worldX, worldZ, 0.0022f, 7) - 0.5f;
+            float fineVariation = SampleNoise(worldX, worldZ, 0.0065f, 8) - 0.5f;
+
+            return Mathf.Sin(phaseA) * 0.58f +
+                   Mathf.Sin(phaseB) * 0.27f +
+                   broadVariation * 0.48f +
+                   fineVariation * 0.12f;
+        }
+
+        private float SampleNoise(int worldX, int worldZ, float frequency, int salt)
+        {
+            float offsetX = GetSeedOffset(salt * 2 + 1);
+            float offsetZ = GetSeedOffset(salt * 2 + 2);
+            return Mathf.PerlinNoise(
+                (worldX + offsetX) * frequency,
+                (worldZ + offsetZ) * frequency);
+        }
+
+        /// <summary>
+        /// Hash the full 32-bit seed into bounded offsets so large random New World
+        /// seeds retain useful Perlin precision.
+        /// </summary>
+        private float GetSeedOffset(int salt)
+        {
+            unchecked
+            {
+                uint hash = (uint)_seed ^ ((uint)(salt + 1) * 0x9E3779B9u);
+                hash ^= hash >> 16;
+                hash *= 0x7FEB352Du;
+                hash ^= hash >> 15;
+                hash *= 0x846CA68Bu;
+                hash ^= hash >> 16;
+                return (hash & 0x00FFFFFFu) / 65536f;
+            }
+        }
+
+        private float GetSeedPhase(int salt) => GetSeedOffset(salt) / 256f;
+
         public VoxelHammerState GetHammerState(
             int worldX, int worldY, int worldZ,
             System.Func<int, int, int, VoxelType> sampleVoxel = null)
@@ -130,10 +205,6 @@ namespace Reclaim.VoxelWorld
             if (!VoxelConstants.IsSolid(sampleVoxel(worldX, worldY, worldZ)))
                 return VoxelHammerState.FullBlock;
 
-            TerrainBiome biome = GetBiome(worldX, worldZ);
-            if (biome == TerrainBiome.Ocean || biome == TerrainBiome.River)
-                return VoxelHammerState.FullBlock;
-
             bool aboveSolid = VoxelConstants.IsSolid(sampleVoxel(worldX, worldY + 1, worldZ));
             bool belowSolid = VoxelConstants.IsSolid(sampleVoxel(worldX, worldY - 1, worldZ));
             bool floorSurface = !aboveSolid && belowSolid;
@@ -141,25 +212,16 @@ namespace Reclaim.VoxelWorld
             if (!floorSurface && !caveCeiling)
                 return VoxelHammerState.FullBlock;
 
-            // No horizontal same-height neighbors: preserve the requested isolated slab.
-            // A slab edge is a deliberate half-step, not a one-voxel ramp transition.
             if (!HasSurfaceNeighborWithinOneStep(
                     worldX, worldY, worldZ, caveCeiling, sampleVoxel))
                 return caveCeiling
                     ? VoxelHammerState.HalfSlabTop
                     : VoxelHammerState.HalfSlabBottom;
 
-            // Surface corners are ordered SW, SE, NE, NW. Each value is 0 or 1
-            // voxel above the current block's base. The same grid point is sampled
-            // identically by every adjacent cell, including across chunk boundaries.
-            int southWest = GetSurfaceCornerHeight(
-                worldX, worldY, worldZ, 0, caveCeiling, sampleVoxel);
-            int southEast = GetSurfaceCornerHeight(
-                worldX, worldY, worldZ, 1, caveCeiling, sampleVoxel);
-            int northEast = GetSurfaceCornerHeight(
-                worldX, worldY, worldZ, 2, caveCeiling, sampleVoxel);
-            int northWest = GetSurfaceCornerHeight(
-                worldX, worldY, worldZ, 3, caveCeiling, sampleVoxel);
+            int southWest = GetSurfaceCornerHeight(worldX, worldY, worldZ, 0, caveCeiling, sampleVoxel);
+            int southEast = GetSurfaceCornerHeight(worldX, worldY, worldZ, 1, caveCeiling, sampleVoxel);
+            int northEast = GetSurfaceCornerHeight(worldX, worldY, worldZ, 2, caveCeiling, sampleVoxel);
+            int northWest = GetSurfaceCornerHeight(worldX, worldY, worldZ, 3, caveCeiling, sampleVoxel);
 
             if (!caveCeiling)
             {
@@ -177,11 +239,6 @@ namespace Reclaim.VoxelWorld
                 southWest * 2, southEast * 2, northEast * 2, northWest * 2);
         }
 
-        /// <summary>
-        /// A surface is isolated only when none of its eight neighboring columns has
-        /// a supported exposed floor/ceiling within one voxel. This prevents an isolated
-        /// one-voxel high or low point from becoming a half slab against a nearby ramp.
-        /// </summary>
         private static bool HasSurfaceNeighborWithinOneStep(
             int worldX, int worldY, int worldZ, bool ceiling,
             System.Func<int, int, int, VoxelType> sampleVoxel)
@@ -211,10 +268,6 @@ namespace Reclaim.VoxelWorld
             return false;
         }
 
-        /// <summary>
-        /// Returns the local Y value for a surface corner. Invalid, unsupported, overhung,
-        /// or more-than-one-voxel transitions stay square at this corner.
-        /// </summary>
         private static int GetSurfaceCornerHeight(
             int worldX, int worldY, int worldZ, int corner,
             bool ceiling, System.Func<int, int, int, VoxelType> sampleVoxel)
@@ -223,10 +276,10 @@ namespace Reclaim.VoxelWorld
             int vertexZ = worldZ;
             switch (corner)
             {
-                case 0: break; // SW
-                case 1: vertexX++; break; // SE
-                case 2: vertexX++; vertexZ++; break; // NE
-                case 3: vertexZ++; break; // NW
+                case 0: break;
+                case 1: vertexX++; break;
+                case 2: vertexX++; vertexZ++; break;
+                case 3: vertexZ++; break;
             }
 
             if (!TryGetSharedSurfaceVertexHeight(
@@ -236,12 +289,6 @@ namespace Reclaim.VoxelWorld
             return Mathf.Clamp(sharedY - worldY, 0, 1);
         }
 
-        /// <summary>
-        /// A grid vertex belongs to four columns. For floors use the lowest valid
-        /// top surface; for ceilings use the highest valid underside. This is the
-        /// critical shared-edge rule that prevents neighboring ramps/corners from
-        /// disagreeing about their seam.
-        /// </summary>
         private static bool TryGetSharedSurfaceVertexHeight(
             int vertexX, int vertexZ, int referenceY, bool ceiling,
             System.Func<int, int, int, VoxelType> sampleVoxel,
@@ -291,14 +338,12 @@ namespace Reclaim.VoxelWorld
             bool above = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY + 1, columnZ));
             bool below = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY - 1, columnZ));
 
-            // Surface is at referenceY + 1.
             if (at && !above && below)
             {
                 surfaceY = referenceY + 1;
                 return true;
             }
 
-            // Surface is one step lower, at referenceY.
             bool oneBelow = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY - 1, columnZ));
             bool twoBelow = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY - 2, columnZ));
             if (!at && oneBelow && twoBelow)
@@ -307,7 +352,6 @@ namespace Reclaim.VoxelWorld
                 return true;
             }
 
-            // Surface is one step higher, at referenceY + 2.
             bool oneAbove = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY + 1, columnZ));
             bool twoAbove = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY + 2, columnZ));
             if (at && oneAbove && !twoAbove)
@@ -329,14 +373,12 @@ namespace Reclaim.VoxelWorld
             bool below = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY - 1, columnZ));
             bool above = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY + 1, columnZ));
 
-            // Underside is at referenceY.
             if (at && !below && above)
             {
                 undersideY = referenceY;
                 return true;
             }
 
-            // Underside is one step lower, at referenceY - 1.
             bool oneBelow = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY - 1, columnZ));
             bool twoBelow = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY - 2, columnZ));
             if (at && oneBelow && !twoBelow)
@@ -345,7 +387,6 @@ namespace Reclaim.VoxelWorld
                 return true;
             }
 
-            // Underside is one step higher, at referenceY + 1.
             bool twoAbove = VoxelConstants.IsSolid(sampleVoxel(columnX, referenceY + 2, columnZ));
             if (!at && !below && above && twoAbove)
             {
@@ -359,60 +400,24 @@ namespace Reclaim.VoxelWorld
 
         public VoxelType Sample(int worldX, int worldY, int worldZ)
         {
-            TerrainBiome biome = GetBiome(worldX, worldZ);
-            int surfaceHeight = GetSurfaceHeight(worldX, worldZ);
+            SurfaceProfile profile = GetSurfaceProfile(worldX, worldZ);
+            int surfaceHeight = Mathf.RoundToInt(profile.Height);
 
             if (worldY > surfaceHeight)
-            {
-                if ((biome == TerrainBiome.Ocean || biome == TerrainBiome.River) &&
-                    worldY <= SeaLevel)
-                    return VoxelType.Water;
-
                 return VoxelType.Air;
-            }
 
             float dx = (worldX - _spawnX) / 14f;
             float dz = (worldZ - _spawnZ) / 14f;
             float dy = (worldY + 24f) / 5.5f;
             float chamberShape = dx * dx + dz * dz + dy * dy;
-
-            if (worldY >= -30 && worldY <= -18 && chamberShape < 1f)
-            {
-                float caveNoise = Mathf.PerlinNoise(
-                    (worldX + _seed * 0.11f) * 0.13f,
-                    (worldZ - _seed * 0.07f) * 0.13f);
-                if (caveNoise > 0.29f)
-                    return VoxelType.Air;
-            }
+            if (worldY >= -30 && worldY <= -18 && chamberShape < 1f &&
+                SampleNoise(worldX, worldZ, 0.13f, 9) > 0.29f)
+                return VoxelType.Air;
 
             if (worldY == surfaceHeight)
-            {
-                switch (biome)
-                {
-                    case TerrainBiome.Plains:
-                        return VoxelType.Grass;
-                    case TerrainBiome.Ocean:
-                        return VoxelType.Sand;
-                    case TerrainBiome.River:
-                        return VoxelType.Gravel;
-                    case TerrainBiome.Mountains:
-                        return VoxelType.NaturalStone;
-                }
-            }
-
-            if (biome == TerrainBiome.Mountains)
-                return worldY <= -9 ? VoxelType.DeepRock : VoxelType.NaturalStone;
-
-            if (biome == TerrainBiome.Ocean || biome == TerrainBiome.River)
-            {
-                if (worldY >= surfaceHeight - 2)
-                    return biome == TerrainBiome.Ocean ? VoxelType.Sand : VoxelType.Gravel;
-            }
-            else if (worldY >= surfaceHeight - 2)
-            {
+                return VoxelType.Grass;
+            if (worldY >= surfaceHeight - 2)
                 return VoxelType.Dirt;
-            }
-
             return worldY <= -9 ? VoxelType.DeepRock : VoxelType.NaturalStone;
         }
     }
