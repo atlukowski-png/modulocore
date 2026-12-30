@@ -14,30 +14,49 @@ The manager captures the complete 3x3x3 neighborhood centered on each candidate 
 
 Inspect all 8 horizontally adjacent columns (cardinals and diagonals) across the three vertical cells in the stencil. If none contains a solid voxel, an exposed floor becomes HalfSlabBottom and an exposed cave ceiling becomes HalfSlabTop. Any local horizontal support keeps the voxel in the corner/ramp rules.
 
-## Four-corner rule
+## Eight-vertex deformation mask
 
-Each of the four corners (SW, SE, NE, NW) has a fixed baked list of the four X/Z columns meeting at that grid vertex. The ordering matches the mesher's original spatial corners exactly:
+The 3x3x3 stencil is evaluated against all eight geometric vertices of the center voxel. For each vertex, inspect the eight voxel cells sharing that exact world-space point (the 2x2x2 cell neighborhood around the vertex). Count cells for which `VoxelConstants.IsSolid` is true; Air and Water do not count.
 
-- SW -> local (0, 0, 0)
-- SE -> local (1, 0, 0)
-- NE -> local (1, 0, 1)
-- NW -> local (0, 0, 1)
+- Fewer than four shared solid voxels -> set this vertex's bit (deform it).
+- Four or more shared solid voxels -> leave this vertex unchanged.
 
-**Four-block deformation law:** a corner is deformable only when all four X/Z columns incident to that lattice vertex contain a real solid voxel somewhere in the three sampled Y cells. If fewer than four columns are supported, that corner is held at its original undeformed cube position. It is not deleted from the mesh, and the other three corners can still be evaluated independently. This keeps exterior edges, one-block-wide ridges, diagonal gaps, and chunk-boundary vertices from inventing a sloped point without four incident solid blocks. The support test is symmetric for floors and cave ceilings.
+The eight bits use the exact `ChunkMesher.CreateShapeCorners` order:
 
-For each of those four columns, the 3x3x3 stencil provides a relative integer surface level:
+| Bit | Vertex |
+|---:|---|
+| 0 | Bottom SW |
+| 1 | Bottom SE |
+| 2 | Bottom NE |
+| 3 | Bottom NW |
+| 4 | Top SW |
+| 5 | Top SE |
+| 6 | Top NE |
+| 7 | Top NW |
 
-- Floors: below-only = 0, same-level = 1, above = 2. Empty columns are neutral at 1.
-- Cave ceilings: below = -1, same-level = 0, above = 1. Empty columns are neutral at 0.
+The resulting byte is the complete input key for the baked 256-entry `BakedHammerStateByVertexMask` lookup. The runtime classifier does not average corner heights or infer a shape from Perlin values.
 
-The four samples must span no more than one voxel (max - min <= 1). The shared vertex is not an average:
+### Baked mask-to-shape rules
 
-- Floor corner = the **minimum** of the four levels.
-- Cave-ceiling corner = the **maximum** of the four levels.
+- Mask `0x00` -> FullBlock.
+- One, two-adjacent, or three bits on the **top ring only** -> existing floor inner-corner, cardinal-ramp, or outer-corner hammer types.
+- Four bits on the top ring (`0xF0`) -> HalfSlabBottom.
+- Opposite diagonal pairs on the top ring -> the corresponding packed floor-corner shape.
+- One, two-adjacent, or three bits on the **bottom ring only** -> mirrored cave-ceiling hammer types.
+- Four bits on the bottom ring (`0x0F`) -> HalfSlabTop.
+- Opposite diagonal pairs on the bottom ring -> the corresponding packed ceiling-corner shape.
+- Masks that deform both rings are FullBlock. The current shape library only contains closed floor-only or ceiling-only deformations; it does not yet contain a reliable closed shape for simultaneous top-and-bottom deformation.
 
-This is the common intersection height needed by all cells sharing that grid vertex. The selected level is encoded as 0 or 2 (base or top). Generated occupancy rules do not invent half-height (1) vertices; those are reserved for manually authored hammer states. If the four columns span two or more voxels, the corner is invalid and that voxel remains FullBlock. Empty columns are neutral, so they do not create an artificial midpoint.
+The table contains 256 entries. Unrepresented masks deliberately map to FullBlock rather than guessing a shape. This replaces the previous independent four-column level sampling, min/max corner calculation, and support-neutral rules.
 
-All four corners must be valid for the voxel to receive a packed corner shape. This keeps the rule local, deterministic, and independent of terrain-noise or biome information.
+### Edge cases
+
+- The center voxel must be solid.
+- Voxels with both vertical neighbors solid or both vertical neighbors empty are not floor/ceiling candidates and remain FullBlock.
+- A floor candidate may only return a top-ring shape; a ceiling candidate may only return a bottom-ring shape.
+- Water does not count as support because it is non-solid for voxel meshing.
+- The 3x3x3 capture samples global voxel coordinates across chunk boundaries, so all cells sharing a world-space vertex see the same occupancy.
+- A mask with deformation bits on both vertical rings falls back to FullBlock. This protects thin ledges, unsupported undersides, and other topologies that the existing shape catalog cannot represent without new geometry.
 
 ## Geometry and persistence
 

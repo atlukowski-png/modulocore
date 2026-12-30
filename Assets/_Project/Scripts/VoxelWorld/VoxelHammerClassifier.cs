@@ -1,5 +1,4 @@
 using System;
-using UnityEngine;
 
 namespace Reclaim.VoxelWorld
 {
@@ -47,18 +46,41 @@ namespace Reclaim.VoxelWorld
     }
 
     /// <summary>
-    /// Fixed local rules converting a 3x3x3 occupancy pattern into generated hammer
-    /// geometry. The result is stored in ChunkData and is not inferred by the mesher.
+    /// Baked vertex-mask classifier. Each of the voxel's eight geometric vertices
+    /// is checked against the eight voxels that share that world-space vertex.
+    /// Vertices shared by fewer than four solid voxels set a bit in an 8-bit mask.
+    /// The mask selects a pre-authored hammer shape from a complete 256-entry table.
     /// </summary>
     public static class VoxelHammerClassifier
     {
-        // Four columns meeting each voxel corner, ordered SW, SE, NE, NW.
-        private static readonly Vector2Int[,] CornerColumns =
+        private const int MinimumSharedSolidVoxels = 4;
+        private const byte BottomRingMask = 0x0F;
+        private const byte TopRingMask = 0xF0;
+
+        // Each byte is an existing VoxelHammerState value. The only non-full-block
+        // masks are the 15 bottom-ring patterns and 15 top-ring patterns that the
+        // current shape library can represent. Opposite diagonal pairs use the
+        // existing packed four-corner states. Mixed-ring masks are intentionally
+        // FullBlock because the current library has no closed two-sided shape.
+        // This is baked data: no corner averaging, ranking, or heuristic runs here.
+        private static readonly byte[] BakedHammerStateByVertexMask =
         {
-            { new Vector2Int(-1, -1), new Vector2Int(0, -1), new Vector2Int(-1, 0), new Vector2Int(0, 0) },
-            { new Vector2Int(0, -1), new Vector2Int(1, -1), new Vector2Int(0, 0), new Vector2Int(1, 0) },
-            { new Vector2Int(0, 0), new Vector2Int(1, 0), new Vector2Int(0, 1), new Vector2Int(1, 1) },
-            { new Vector2Int(-1, 0), new Vector2Int(0, 0), new Vector2Int(-1, 1), new Vector2Int(0, 1) }
+              0,  21,  20,   9,  19, 128,   8,  24,  22,  10, 168,  25,   7,  26,  23,   2, // 0x00-0x0f
+             13,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0, // 0x10-0x1f
+             12,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0, // 0x20-0x2f
+              3,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0, // 0x30-0x3f
+             11,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0, // 0x40-0x4f
+             87,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0, // 0x50-0x5f
+              6,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0, // 0x60-0x6f
+             16,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0, // 0x70-0x7f
+             14,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0, // 0x80-0x8f
+              4,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0, // 0x90-0x9f
+             47,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0, // 0xa0-0xaf
+             17,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0, // 0xb0-0xbf
+              5,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0, // 0xc0-0xcf
+             18,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0, // 0xd0-0xdf
+             15,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0, // 0xe0-0xef
+              1,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0 // 0xf0-0xff
         };
 
         public static VoxelHammerState Classify(VoxelNeighborhood3x3x3 neighborhood)
@@ -68,128 +90,54 @@ namespace Reclaim.VoxelWorld
 
             bool aboveSolid = neighborhood.IsSolid(0, 1, 0);
             bool belowSolid = neighborhood.IsSolid(0, -1, 0);
+            // Only a single exposed vertical surface is eligible: floor or ceiling.
             if (aboveSolid == belowSolid)
                 return VoxelHammerState.FullBlock;
 
-            bool ceiling = aboveSolid;
-            if (!HasHorizontalSupport(neighborhood))
-                return ceiling ? VoxelHammerState.HalfSlabTop : VoxelHammerState.HalfSlabBottom;
+            byte deformationMask = BuildVertexDeformationMask(neighborhood);
 
-            if (!TryGetCornerHeight(neighborhood, 0, ceiling, out int sw) ||
-                !TryGetCornerHeight(neighborhood, 1, ceiling, out int se) ||
-                !TryGetCornerHeight(neighborhood, 2, ceiling, out int ne) ||
-                !TryGetCornerHeight(neighborhood, 3, ceiling, out int nw))
+            // A floor may deform its top ring; a cave ceiling may deform its
+            // bottom ring. If support checks flag both rings, this voxel needs a
+            // two-sided shape that the current closed shape library does not have.
+            if (aboveSolid && (deformationMask & TopRingMask) != 0)
+                return VoxelHammerState.FullBlock;
+            if (!aboveSolid && (deformationMask & BottomRingMask) != 0)
                 return VoxelHammerState.FullBlock;
 
-            bool flatFloor = !ceiling &&
-                sw == 2 && se == 2 && ne == 2 && nw == 2;
-            bool flatCeiling = ceiling &&
-                sw == 0 && se == 0 && ne == 0 && nw == 0;
-
-            // A diagonal step can put every shared floor corner at the voxel's
-            // bottom ring (or every ceiling corner at its top ring). Encoding that
-            // as a packed ramp collapses the entire voxel to zero volume. Keep the
-            // voxel solid instead; single-corner and edge ramps remain valid.
-            bool collapsedFloor = !ceiling &&
-                sw == 0 && se == 0 && ne == 0 && nw == 0;
-            bool collapsedCeiling = ceiling &&
-                sw == 2 && se == 2 && ne == 2 && nw == 2;
-
-            if (flatFloor || flatCeiling || collapsedFloor || collapsedCeiling)
-                return VoxelHammerState.FullBlock;
-
-            return ceiling
-                ? VoxelHammerStateEncoding.PackCeiling(sw, se, ne, nw)
-                : VoxelHammerStateEncoding.PackFloor(sw, se, ne, nw);
+            return (VoxelHammerState)BakedHammerStateByVertexMask[deformationMask];
         }
 
-        private static bool HasHorizontalSupport(VoxelNeighborhood3x3x3 n)
+        /// <summary>
+        /// Bit order matches ChunkMesher.CreateShapeCorners exactly:
+        /// bottom SW, SE, NE, NW = bits 0..3; top SW, SE, NE, NW = bits 4..7.
+        /// A vertex is marked for deformation when fewer than four of the eight
+        /// surrounding voxels sharing that world-space vertex are solid.
+        /// </summary>
+        private static byte BuildVertexDeformationMask(VoxelNeighborhood3x3x3 n)
         {
-            // All eight surrounding X/Z columns count, including diagonal/cave-side support.
-            for (int z = -1; z <= 1; z++)
-            for (int x = -1; x <= 1; x++)
+            byte mask = 0;
+            for (int vertex = 0; vertex < 8; vertex++)
             {
-                if (x == 0 && z == 0) continue;
-                for (int y = -1; y <= 1; y++)
-                    if (n.IsSolid(x, y, z)) return true;
-            }
-            return false;
-        }
+                bool xHigh = vertex == 1 || vertex == 2 || vertex == 5 || vertex == 6;
+                bool yHigh = vertex >= 4;
+                bool zHigh = vertex == 2 || vertex == 3 || vertex == 6 || vertex == 7;
 
-        private static bool TryGetCornerHeight(
-            VoxelNeighborhood3x3x3 n, int corner, bool ceiling, out int encoded)
-        {
-            Vector2Int p0 = CornerColumns[corner, 0];
-            Vector2Int p1 = CornerColumns[corner, 1];
-            Vector2Int p2 = CornerColumns[corner, 2];
-            Vector2Int p3 = CornerColumns[corner, 3];
-            // A lattice corner may deform only when all four incident X/Z
-            // columns contain a real solid voxel that reaches this local height
-            // neighborhood. Air is not a neutral virtual support.
-            int supportCount = 0;
-            if (HasColumnSupport(n, p0.x, p0.y)) supportCount++;
-            if (HasColumnSupport(n, p1.x, p1.y)) supportCount++;
-            if (HasColumnSupport(n, p2.x, p2.y)) supportCount++;
-            if (HasColumnSupport(n, p3.x, p3.y)) supportCount++;
+                int minX = xHigh ? 0 : -1;
+                int minY = yHigh ? 0 : -1;
+                int minZ = zHigh ? 0 : -1;
+                int supportCount = 0;
 
-            if (supportCount < 4)
-            {
-                // Keep the original cube corner. Only its deformation is removed;
-                // other corners of this voxel remain independently classifiable.
-                encoded = ceiling ? 0 : 2;
-                return true;
+                for (int y = minY; y <= minY + 1; y++)
+                for (int z = minZ; z <= minZ + 1; z++)
+                for (int x = minX; x <= minX + 1; x++)
+                    if (n.IsSolid(x, y, z))
+                        supportCount++;
+
+                if (supportCount < MinimumSharedSolidVoxels)
+                    mask |= (byte)(1 << vertex);
             }
 
-            int a = GetColumnLevel(n, p0.x, p0.y, ceiling);
-            int b = GetColumnLevel(n, p1.x, p1.y, ceiling);
-            int c = GetColumnLevel(n, p2.x, p2.y, ceiling);
-            int d = GetColumnLevel(n, p3.x, p3.y, ceiling);
-
-            int min = Math.Min(Math.Min(a, b), Math.Min(c, d));
-            int max = Math.Max(Math.Max(a, b), Math.Max(c, d));
-            if (max - min > 1)
-            {
-                encoded = 0;
-                return false;
-            }
-
-            // A shared floor vertex is the lowest compatible height across its
-            // four incident columns. A shared cave-ceiling vertex is the highest.
-            // Median averaging invents unsupported half-voxel vertices and makes
-            // neighboring slopes disagree about their common corner.
-            int sharedLevel = ceiling ? max : min;
-            encoded = Mathf.Clamp(sharedLevel * 2, 0, 2);
-            return true;
+            return mask;
         }
-
-        private static bool HasColumnSupport(
-            VoxelNeighborhood3x3x3 n, int x, int z)
-        {
-            return n.IsSolid(x, -1, z) ||
-                   n.IsSolid(x, 0, z) ||
-                   n.IsSolid(x, 1, z);
-        }
-
-        private static int GetColumnLevel(VoxelNeighborhood3x3x3 n, int x, int z, bool ceiling)
-        {
-            bool below = n.IsSolid(x, -1, z);
-            bool at = n.IsSolid(x, 0, z);
-            bool above = n.IsSolid(x, 1, z);
-            if (!ceiling)
-            {
-                // Floor levels: lower=0, same=1, higher=2; empty columns are neutral.
-                if (above) return 2;
-                if (at) return 1;
-                if (below) return 0;
-                return 1;
-            }
-
-            // Ceiling levels: lower=-1, same=0, higher=1; empty columns are neutral.
-            if (below) return -1;
-            if (at) return 0;
-            if (above) return 1;
-            return 0;
-        }
-
     }
 }
