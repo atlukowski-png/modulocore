@@ -50,6 +50,15 @@ namespace Reclaim.VoxelWorld
             new Dictionary<Vector2Int, int>(512);
         private readonly List<Vector2Int> _staleSurfaceColumns =
             new List<Vector2Int>(128);
+        private readonly List<Vector3Int> _missingChunksScratch =
+            new List<Vector3Int>(1024);
+        private readonly List<Vector3Int> _chunksToUnloadScratch =
+            new List<Vector3Int>(128);
+        private readonly int[] _columnSurfaceScratch =
+            new int[VoxelConstants.ChunkSize * VoxelConstants.ChunkSize];
+        private readonly Dictionary<Vector3Int, VoxelType> _shapeSampleCacheScratch =
+            new Dictionary<Vector3Int, VoxelType>(256);
+        private Comparison<Vector3Int> _chunkLoadComparison;
 
         private PerlinTerrainGenerator _terrain;
         private ChunkSaveStore _saveStore;
@@ -454,7 +463,8 @@ namespace Reclaim.VoxelWorld
             _desiredChunks.Clear();
             _loadQueue.Clear();
 
-            var missing = new List<Vector3Int>();
+            List<Vector3Int> missing = _missingChunksScratch;
+            missing.Clear();
             for (int z = -radius; z <= radius; z++)
             for (int x = -radius; x <= radius; x++)
             for (int y = highestChunkY; y >= lowestChunkY; y--)
@@ -465,17 +475,9 @@ namespace Reclaim.VoxelWorld
                     missing.Add(coordinate);
             }
 
-            missing.Sort((a, b) =>
-            {
-                int ax = a.x - _streamCenter.x;
-                int az = a.z - _streamCenter.z;
-                int bx = b.x - _streamCenter.x;
-                int bz = b.z - _streamCenter.z;
-                int distanceCompare = (ax * ax + az * az).CompareTo(bx * bx + bz * bz);
-                if (distanceCompare != 0)
-                    return distanceCompare;
-                return b.y.CompareTo(a.y); // Build surface chunks before deeper layers.
-            });
+            if (_chunkLoadComparison == null)
+                _chunkLoadComparison = CompareChunkLoadPriority;
+            missing.Sort(_chunkLoadComparison);
 
             foreach (Vector3Int coordinate in missing)
             {
@@ -484,6 +486,18 @@ namespace Reclaim.VoxelWorld
 
             UnloadDistantChunks();
             PruneSurfaceHeightCache();
+        }
+
+        private int CompareChunkLoadPriority(Vector3Int a, Vector3Int b)
+        {
+            int ax = a.x - _streamCenter.x;
+            int az = a.z - _streamCenter.z;
+            int bx = b.x - _streamCenter.x;
+            int bz = b.z - _streamCenter.z;
+            int distanceCompare = (ax * ax + az * az).CompareTo(bx * bx + bz * bz);
+            if (distanceCompare != 0)
+                return distanceCompare;
+            return b.y.CompareTo(a.y); // Build surface chunks before deeper layers.
         }
 
         private int GetCachedSurfaceHeight(int worldX, int worldZ)
@@ -532,7 +546,7 @@ namespace Reclaim.VoxelWorld
 
             // The terrain surface is a function of X/Z, not Y. Compute it once per
             // column and reuse the exact rounded result for all sixteen voxels.
-            var columnSurfaceHeights = new int[VoxelConstants.ChunkSize * VoxelConstants.ChunkSize];
+            int[] columnSurfaceHeights = _columnSurfaceScratch;
             for (int z = 0; z < VoxelConstants.ChunkSize; z++)
             for (int x = 0; x < VoxelConstants.ChunkSize; x++)
             {
@@ -558,7 +572,8 @@ namespace Reclaim.VoxelWorld
 
             // Cache samples shared by adjacent surface-corner queries. The same world
             // voxel is requested by several neighboring blocks during corner generation.
-            var shapeSampleCache = new Dictionary<Vector3Int, VoxelType>(256);
+            Dictionary<Vector3Int, VoxelType> shapeSampleCache = _shapeSampleCacheScratch;
+            shapeSampleCache.Clear();
             System.Func<int, int, int, VoxelType> chunkSampler = (sampleX, sampleY, sampleZ) =>
             {
                 // Most corner-neighborhood samples are still inside this chunk. Read
@@ -630,7 +645,8 @@ namespace Reclaim.VoxelWorld
 
         private void UnloadDistantChunks()
         {
-            var toUnload = new List<Vector3Int>();
+            List<Vector3Int> toUnload = _chunksToUnloadScratch;
+            toUnload.Clear();
             foreach (Vector3Int coordinate in _chunks.Keys)
             {
                 if (Mathf.Abs(coordinate.x - _streamCenter.x) > unloadRadius ||
