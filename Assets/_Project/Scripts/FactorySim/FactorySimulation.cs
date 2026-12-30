@@ -93,6 +93,9 @@ namespace Reclaim.FactorySim
             return 0;
         }
 
+        public int TryStoreIronOre(int count) => TryStore(ItemType.IronOre, count);
+        public int TryStoreIronIngot(int count) => TryStore(ItemType.IronIngot, count);
+
         public int TakeStoredIronOre(int count)
         {
             int n = count < StoredIronOre ? count : StoredIronOre;
