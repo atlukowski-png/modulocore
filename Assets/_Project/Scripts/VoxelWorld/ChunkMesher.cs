@@ -513,8 +513,11 @@ namespace Reclaim.VoxelWorld
             if (!AllPointsOnFaceBoundary(currentFace, face, boundary))
                 return false;
 
-            Vector3[] neighborCorners = CreateShapeCorners(
-                sampleWorldHammerState(neighborPosition));
+            VoxelHammerState neighborState = sampleWorldHammerState(neighborPosition);
+            if (neighborState == VoxelHammerState.FullBlock)
+                return true;
+
+            Vector3[] neighborCorners = CreateShapeCorners(neighborState);
             Vector3[] neighborFace = GetFaceFromCorners(
                 neighborCorners, OppositeFace[face]);
 
