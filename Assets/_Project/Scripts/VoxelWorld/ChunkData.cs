@@ -3,10 +3,14 @@ using UnityEngine;
 
 namespace Reclaim.VoxelWorld
 {
-    /// <summary>CPU-side voxel storage for one 16-cubed chunk.</summary>
+    /// <summary>
+    /// One 16-cubed chunk stores voxel type bytes and independent hammer-state bytes.
+    /// Shape variants therefore do not consume block IDs.
+    /// </summary>
     public sealed class ChunkData
     {
         private readonly byte[] _voxels;
+        private readonly byte[] _hammerStates;
 
         public Vector3Int Coordinate { get; }
         public Vector3Int WorldOrigin => Coordinate * VoxelConstants.ChunkSize;
@@ -16,6 +20,7 @@ namespace Reclaim.VoxelWorld
         {
             Coordinate = coordinate;
             _voxels = new byte[VoxelConstants.ChunkVolume];
+            _hammerStates = new byte[VoxelConstants.ChunkVolume];
         }
 
         public VoxelType Get(int x, int y, int z)
@@ -29,21 +34,76 @@ namespace Reclaim.VoxelWorld
             ValidateLocalCoordinate(x, y, z);
             int index = VoxelConstants.GetIndex(x, y, z);
             byte value = (byte)type;
-            if (_voxels[index] == value)
+            bool changed = _voxels[index] != value;
+            bool shapeReset = changed && _hammerStates[index] != (byte)VoxelHammerState.FullBlock;
+            if (!changed && !shapeReset)
                 return false;
 
             _voxels[index] = value;
+            if (changed)
+                _hammerStates[index] = (byte)VoxelHammerState.FullBlock;
             return true;
         }
 
+        public VoxelHammerState GetHammerState(int x, int y, int z)
+        {
+            ValidateLocalCoordinate(x, y, z);
+            return (VoxelHammerState)_hammerStates[VoxelConstants.GetIndex(x, y, z)];
+        }
+
+        public bool SetHammerState(int x, int y, int z, VoxelHammerState state)
+        {
+            ValidateLocalCoordinate(x, y, z);
+            int index = VoxelConstants.GetIndex(x, y, z);
+            byte value = (byte)state;
+            if (_hammerStates[index] == value)
+                return false;
+            _hammerStates[index] = value;
+            return true;
+        }
+
+        /// <summary>Legacy type-only snapshot API; hammer states default to full blocks.</summary>
         public byte[] CopyRawData() => (byte[])_voxels.Clone();
 
         public void LoadRawData(byte[] data)
         {
             if (data == null || data.Length != VoxelConstants.ChunkVolume)
-                throw new ArgumentException("A chunk snapshot must contain exactly 4096 bytes.", nameof(data));
+                throw new ArgumentException("A legacy chunk snapshot must contain 4096 voxel bytes.", nameof(data));
+            Buffer.BlockCopy(data, 0, _voxels, 0, _voxels.Length);
+            Array.Clear(_hammerStates, 0, _hammerStates.Length);
+        }
+
+        /// <summary>8192-byte payload: voxel types followed by hammer states; accepts legacy 4096-byte payloads.</summary>
+        public byte[] CopySnapshotData()
+        {
+            byte[] snapshot = new byte[VoxelConstants.ChunkVolume * 2];
+            Buffer.BlockCopy(_voxels, 0, snapshot, 0, _voxels.Length);
+            Buffer.BlockCopy(_hammerStates, 0, snapshot, _voxels.Length, _hammerStates.Length);
+            return snapshot;
+        }
+
+        public void LoadSnapshotData(byte[] data)
+        {
+            if (data == null ||
+                (data.Length != VoxelConstants.ChunkVolume &&
+                 data.Length != VoxelConstants.ChunkVolume * 2))
+                throw new ArgumentException("A chunk snapshot must contain 4096 or 8192 bytes.", nameof(data));
 
             Buffer.BlockCopy(data, 0, _voxels, 0, _voxels.Length);
+            if (data.Length == VoxelConstants.ChunkVolume)
+            {
+                Array.Clear(_hammerStates, 0, _hammerStates.Length);
+                return;
+            }
+
+            Buffer.BlockCopy(data, _voxels.Length, _hammerStates, 0, _hammerStates.Length);
+            for (int i = 0; i < _hammerStates.Length; i++)
+            {
+                if (_hammerStates[i] > (byte)VoxelHammerState.RampWest ||
+                    _voxels[i] == (byte)VoxelType.Air ||
+                    _voxels[i] == (byte)VoxelType.Water)
+                    _hammerStates[i] = (byte)VoxelHammerState.FullBlock;
+            }
         }
 
         private static void ValidateLocalCoordinate(int x, int y, int z)
