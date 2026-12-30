@@ -10,10 +10,6 @@ Only a solid voxel with exactly one exposed vertical face is classified:
 
 The manager captures the complete 3x3x3 neighborhood centered on each candidate surface voxel. The 27 solid/air values are packed into one uint. The standalone `VoxelHammerClassifier` applies deterministic rules to that snapshot; it has no dependency on PerlinTerrainGenerator, biome values, or surface-height profiles. The result is written into ChunkData's existing hammer-state byte before meshing. The mesher consumes the stored type and never infers a ramp from terrain noise.
 
-## Half-slab rule
-
-Inspect all 8 horizontally adjacent columns (cardinals and diagonals) across the three vertical cells in the stencil. If none contains a solid voxel, an exposed floor becomes HalfSlabBottom and an exposed cave ceiling becomes HalfSlabTop. Any local horizontal support keeps the voxel in the corner/ramp rules.
-
 ## Eight-vertex deformation mask
 
 The 3x3x3 stencil is evaluated against all eight geometric vertices of the center voxel. For each vertex, inspect the eight voxel cells sharing that exact world-space point (the 2x2x2 cell neighborhood around the vertex). Count cells for which `VoxelConstants.IsSolid` is true; Air and Water do not count.
@@ -34,7 +30,7 @@ The eight bits use the exact `ChunkMesher.CreateShapeCorners` order:
 | 6 | Top NE |
 | 7 | Top NW |
 
-The resulting byte is the complete input key for the baked 256-entry `BakedHammerStateByVertexMask` lookup. The runtime classifier does not average corner heights or infer a shape from Perlin values.
+The resulting byte is the complete input key for the baked 256-entry `BakedHammerStateByVertexMask` lookup. Each table entry packs two results: floor hammer state in its low byte and ceiling hammer state in its high byte. The classifier chooses the result matching the exposed vertical face. A floor uses its top four vertex bits and leaves the bottom ring anchored; a cave ceiling uses its bottom four vertex bits and leaves the top ring anchored. All eight support checks still run and contribute to the raw 8-bit key. The runtime classifier does not average corner heights or infer a shape from Perlin values.
 
 ### Baked mask-to-shape rules
 
@@ -45,9 +41,9 @@ The resulting byte is the complete input key for the baked 256-entry `BakedHamme
 - One, two-adjacent, or three bits on the **bottom ring only** -> mirrored cave-ceiling hammer types.
 - Four bits on the bottom ring (`0x0F`) -> HalfSlabTop.
 - Opposite diagonal pairs on the bottom ring -> the corresponding packed ceiling-corner shape.
-- Masks that deform both rings are FullBlock. The current shape library only contains closed floor-only or ceiling-only deformations; it does not yet contain a reliable closed shape for simultaneous top-and-bottom deformation.
+- The opposite ring is the support/base ring for the current surface orientation and is kept anchored by the selected shape.
 
-The table contains 256 entries. Unrepresented masks deliberately map to FullBlock rather than guessing a shape. This replaces the previous independent four-column level sampling, min/max corner calculation, and support-neutral rules.
+The table contains 256 entries, one for every possible 8-bit mask. Each entry stores both floor and ceiling outputs. Every one of the 16 possible active-ring patterns has a result: flat, inner-corner, cardinal-ramp, opposite-diagonal packed-corner, outer-corner, or half-slab. This replaces the previous independent four-column level sampling, min/max corner calculation, and support-neutral rules.
 
 ### Edge cases
 
@@ -56,7 +52,7 @@ The table contains 256 entries. Unrepresented masks deliberately map to FullBloc
 - A floor candidate may only return a top-ring shape; a ceiling candidate may only return a bottom-ring shape.
 - Water does not count as support because it is non-solid for voxel meshing.
 - The 3x3x3 capture samples global voxel coordinates across chunk boundaries, so all cells sharing a world-space vertex see the same occupancy.
-- A mask with deformation bits on both vertical rings falls back to FullBlock. This protects thin ledges, unsupported undersides, and other topologies that the existing shape catalog cannot represent without new geometry.
+- The raw mask may mark vertices on both rings. This is expected at thin or isolated surfaces: the orientation-specific lookup deforms only the exposed ring and keeps the opposite ring anchored.
 
 ## Geometry and persistence
 
