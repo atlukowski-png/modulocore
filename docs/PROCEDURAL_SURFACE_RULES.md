@@ -23,6 +23,8 @@ Each of the four corners (SW, SE, NE, NW) has a fixed baked list of the four X/Z
 - NE -> local (1, 0, 1)
 - NW -> local (0, 0, 1)
 
+**Four-block deformation law:** a corner is deformable only when all four X/Z columns incident to that lattice vertex contain a real solid voxel somewhere in the three sampled Y cells. If fewer than four columns are supported, that corner is held at its original undeformed cube position. It is not deleted from the mesh, and the other three corners can still be evaluated independently. This keeps exterior edges, one-block-wide ridges, diagonal gaps, and chunk-boundary vertices from inventing a sloped point without four incident solid blocks. The support test is symmetric for floors and cave ceilings.
+
 For each of those four columns, the 3x3x3 stencil provides a relative integer surface level:
 
 - Floors: below-only = 0, same-level = 1, above = 2. Empty columns are neutral at 1.
@@ -51,14 +53,16 @@ The classifier's fixed local rule contract covers these occupancy cases:
 
 - Flat exposed floor and flat cave ceiling -> FullBlock geometry (no packed shape state).
 - Isolated exposed floor / ceiling with no horizontal support in the stencil -> bottom / top half slab.
-- A one-voxel neighboring step on one diagonal -> a packed corner with only that shared corner lowered; the other three corners remain at the top ring.
-- A one-voxel cardinal step -> a packed edge ramp with the two corners along the lower side adjusted together.
+- A one-voxel neighboring step on one diagonal -> a packed corner only when all four blocks incident to its lattice vertex are present; otherwise the unsupported vertex remains at its original cube position.
+- A one-voxel cardinal step -> a packed edge ramp only at vertices with four incident supporting blocks; exposed edge vertices stay undeformed.
+- A one-, two-, or three-block junction -> every vertex with fewer than four incident supporting columns remains at its original position; no synthetic support is inferred.
+- A four-block interior junction -> the shared corner is computed from the same four world columns and the minimum floor / maximum ceiling rule, independently of which of the four blocks evaluates it.
 - A raised voxel surrounded by lower columns -> the candidate corner profile would put all four floor corners on the bottom ring. This zero-volume shape is rejected and the voxel remains a FullBlock, preserving the vertical cliff face. The mirrored cave-ceiling case (all four corners on the top ring) is rejected the same way.
 - A mixed lower-and-upper corner spanning two voxels at one shared vertex -> FullBlock fallback for that voxel. This is intentional: a single-cell shape cannot reach outside the current cell without creating a stretched or phantom vertex.
 - An empty adjacent column -> neutral sample; it does not create a ramp into open air.
 - The same occupancy pattern is independent of terrain biome and noise source because the classifier consumes only the captured 27-bit mask.
 
-The high-slope and diagonal rules were checked with mirrored floor and ceiling fixtures: flat surfaces stay FullBlock; a one-voxel cardinal step produces a packed edge ramp; a single one-voxel diagonal step produces a one-corner packed shape; a raised voxel surrounded by lower columns is kept FullBlock rather than being encoded as a zero-volume shape; and a two-voxel mixed corner falls back to FullBlock. This preserves valid diagonal corners while preventing collapsed voxels. These are deterministic neighborhood-rule checks, not Unity mesh or collision tests.
+The high-slope and diagonal rules were checked with mirrored floor and ceiling fixtures. The four-block deformation law additionally requires full support at each individual vertex: 0-3 incident columns leave that vertex on the original cube ring; exactly 4 columns permit the min/max height rule; flat, diagonal, cardinal, and cliff-edge patterns are checked in both floor and ceiling orientation. A two-voxel mixed corner still falls back to FullBlock. These deterministic occupancy checks do not claim Unity mesh, collider, or Play Mode validation.
 
 These are deterministic rule expectations, not a claim that Unity compilation, mesh-collider behavior, or Play Mode visual tests have been run.
 

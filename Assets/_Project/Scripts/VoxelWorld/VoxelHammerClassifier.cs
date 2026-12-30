@@ -123,6 +123,23 @@ namespace Reclaim.VoxelWorld
             Vector2Int p1 = CornerColumns[corner, 1];
             Vector2Int p2 = CornerColumns[corner, 2];
             Vector2Int p3 = CornerColumns[corner, 3];
+            // A lattice corner may deform only when all four incident X/Z
+            // columns contain a real solid voxel that reaches this local height
+            // neighborhood. Air is not a neutral virtual support.
+            int supportCount = 0;
+            if (HasColumnSupport(n, p0.x, p0.y)) supportCount++;
+            if (HasColumnSupport(n, p1.x, p1.y)) supportCount++;
+            if (HasColumnSupport(n, p2.x, p2.y)) supportCount++;
+            if (HasColumnSupport(n, p3.x, p3.y)) supportCount++;
+
+            if (supportCount < 4)
+            {
+                // Keep the original cube corner. Only its deformation is removed;
+                // other corners of this voxel remain independently classifiable.
+                encoded = ceiling ? 0 : 2;
+                return true;
+            }
+
             int a = GetColumnLevel(n, p0.x, p0.y, ceiling);
             int b = GetColumnLevel(n, p1.x, p1.y, ceiling);
             int c = GetColumnLevel(n, p2.x, p2.y, ceiling);
@@ -143,6 +160,14 @@ namespace Reclaim.VoxelWorld
             int sharedLevel = ceiling ? max : min;
             encoded = Mathf.Clamp(sharedLevel * 2, 0, 2);
             return true;
+        }
+
+        private static bool HasColumnSupport(
+            VoxelNeighborhood3x3x3 n, int x, int z)
+        {
+            return n.IsSolid(x, -1, z) ||
+                   n.IsSolid(x, 0, z) ||
+                   n.IsSolid(x, 1, z);
         }
 
         private static int GetColumnLevel(VoxelNeighborhood3x3x3 n, int x, int z, bool ceiling)
