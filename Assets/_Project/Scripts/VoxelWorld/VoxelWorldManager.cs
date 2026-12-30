@@ -772,7 +772,7 @@ namespace Reclaim.VoxelWorld
         private static bool CanRecordPriorityTransitionOverride(
             int worldX, int worldY, int worldZ, VoxelHammerState state,
             Vector3Int chunkOrigin, VoxelHammerState[] overrideStates,
-            byte[] overrideFlags, byte[] priorities, out int index)
+            byte[] overrideFlags, byte[] priorities, byte incomingPriority, out int index)
         {
             int localX = worldX - chunkOrigin.x;
             int localY = worldY - chunkOrigin.y;
@@ -786,44 +786,45 @@ namespace Reclaim.VoxelWorld
             }
 
             index = VoxelConstants.GetIndex(localX, localY, localZ);
-            if (overrideFlags[index] == 0 || priorities[index] < 2)
+            if (overrideFlags[index] == 0 || priorities[index] < incomingPriority)
                 return true;
 
-            return overrideStates[index] == state;
+            return priorities[index] == incomingPriority &&
+                   overrideStates[index] == state;
         }
 
         private static void CommitPriorityTransitionOverride(
             int index, VoxelHammerState state,
             VoxelHammerState[] overrideStates, byte[] overrideFlags,
-            byte[] priorities)
+            byte[] priorities, byte priority)
         {
             if (index < 0)
                 return;
             overrideStates[index] = state;
             overrideFlags[index] = 1;
-            priorities[index] = 2;
+            priorities[index] = priority;
         }
 
         // Priority-2 mixed ramp/L transition overrides any generic priority-1
         // proposals, but rejects a conflicting priority-2 group atomically.
         private static bool TryRecordPriorityTransitionGroup3(
             Vector3Int chunkOrigin, VoxelHammerState[] overrideStates,
-            byte[] overrideFlags, byte[] priorities,
+            byte[] overrideFlags, byte[] priorities, byte priority,
             int x0, int y0, int z0, VoxelHammerState state0,
             int x1, int y1, int z1, VoxelHammerState state1,
             int x2, int y2, int z2, VoxelHammerState state2)
         {
             if (!CanRecordPriorityTransitionOverride(
-                    x0,y0,z0,state0,chunkOrigin,overrideStates,overrideFlags,priorities,out int i0) ||
+                    x0,y0,z0,state0,chunkOrigin,overrideStates,overrideFlags,priorities,priority,out int i0) ||
                 !CanRecordPriorityTransitionOverride(
-                    x1,y1,z1,state1,chunkOrigin,overrideStates,overrideFlags,priorities,out int i1) ||
+                    x1,y1,z1,state1,chunkOrigin,overrideStates,overrideFlags,priorities,priority,out int i1) ||
                 !CanRecordPriorityTransitionOverride(
-                    x2,y2,z2,state2,chunkOrigin,overrideStates,overrideFlags,priorities,out int i2))
+                    x2,y2,z2,state2,chunkOrigin,overrideStates,overrideFlags,priorities,priority,out int i2))
                 return false;
 
-            CommitPriorityTransitionOverride(i0,state0,overrideStates,overrideFlags,priorities);
-            CommitPriorityTransitionOverride(i1,state1,overrideStates,overrideFlags,priorities);
-            CommitPriorityTransitionOverride(i2,state2,overrideStates,overrideFlags,priorities);
+            CommitPriorityTransitionOverride(i0,state0,overrideStates,overrideFlags,priorities,priority);
+            CommitPriorityTransitionOverride(i1,state1,overrideStates,overrideFlags,priorities,priority);
+            CommitPriorityTransitionOverride(i2,state2,overrideStates,overrideFlags,priorities,priority);
             return true;
         }
 
@@ -999,6 +1000,25 @@ namespace Reclaim.VoxelWorld
                     return sampledState;
                 };
 
+            System.Func<int, int, int, VoxelHammerState> effectiveHammerSampler =
+                (sampleX, sampleY, sampleZ) =>
+                {
+                    int localX = sampleX - origin.x;
+                    int localY = sampleY - origin.y;
+                    int localZ = sampleZ - origin.z;
+                    if ((uint)localX < VoxelConstants.ChunkSize &&
+                        (uint)localY < VoxelConstants.ChunkSize &&
+                        (uint)localZ < VoxelConstants.ChunkSize)
+                    {
+                        int index = VoxelConstants.GetIndex(localX, localY, localZ);
+                        return _transitionHammerOverrideFlagsScratch[index] == 1
+                            ? _transitionHammerOverrideScratch[index]
+                            : _baseHammerStateScratch[index];
+                    }
+
+                    return baseHammerSampler(sampleX, sampleY, sampleZ);
+                };
+
             // Scan a one-cell X/Z margin and one lower Y row. This makes each chunk
             // resolve cross-boundary transition triples from global voxel occupancy,
             // independent of which neighboring chunk happened to load first.
@@ -1085,6 +1105,7 @@ namespace Reclaim.VoxelWorld
                             _transitionHammerOverrideScratch,
                             _transitionHammerOverrideFlagsScratch,
                             _transitionHammerOverridePriorityScratch,
+                            2,
                             x, origin.y + y, z, centerShape,
                             x - firstDx, origin.y + y, z - firstDz, firstNeighborShape,
                             x - secondDx, origin.y + y, z - secondDz, secondNeighborShape);
@@ -1164,6 +1185,39 @@ namespace Reclaim.VoxelWorld
                         x - firstDx, origin.y + y, z - firstDz, firstRampShape,
                         x - secondDx, origin.y + y, z - secondDz, secondRampShape);
                 }
+            }
+
+            // Literal 3x3x3 FullBlock occupancy pattern. Neighbor hammer states are
+            // not used; the exact stencil determines which two side voxels to reshape.
+            // Try all rotations/reflections and the vertically mirrored ceiling form.
+            // Priority 3 lets this specific stencil supersede earlier generic proposals.
+            for (int y = 0; y < VoxelConstants.ChunkSize; y++)
+            for (int z = origin.z - 1;
+                 z <= origin.z + VoxelConstants.ChunkSize;
+                 z++)
+            for (int x = origin.x - 1;
+                 x <= origin.x + VoxelConstants.ChunkSize;
+                 x++)
+            {
+                if (!VoxelHammerTransitionRules.TryBuildFullBlockOccupancyCornerTransition(
+                        x, origin.y + y, z,
+                        isSolidForTransition, baseHammerSampler, effectiveHammerSampler,
+                        out VoxelHammerState centerShape,
+                        out VoxelHammerState xNeighborShape,
+                        out VoxelHammerState zNeighborShape,
+                        out int xNeighborOffset,
+                        out int zNeighborOffset))
+                    continue;
+
+                TryRecordPriorityTransitionGroup3(
+                    origin,
+                    _transitionHammerOverrideScratch,
+                    _transitionHammerOverrideFlagsScratch,
+                    _transitionHammerOverridePriorityScratch,
+                    3,
+                    x, origin.y + y, z, centerShape,
+                    x + xNeighborOffset, origin.y + y, z, xNeighborShape,
+                    x, origin.y + y, z + zNeighborOffset, zNeighborShape);
             }
 
             for (int y = 0; y < VoxelConstants.ChunkSize; y++)

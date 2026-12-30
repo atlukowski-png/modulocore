@@ -112,6 +112,29 @@ The two directions must be perpendicular. The center must be a solid FullBlock, 
 
 On a match, the center becomes the inner/L corner at the shared vertex, while both the ramp and the existing L become their matching outer/point-corner forms. The checker is mirrored for cave ceilings and is applied through the manager's three-cell atomic transition group. The mixed checker has priority over generic edge-rule proposals but remains atomic. If any member conflicts with a different priority-2 pattern, none of its three replacements are committed.
 
+## FullBlock-centred 3x3x3 occupancy transition
+
+This rule matches the supplied literal occupancy stencil, not neighboring hammer-shape enums. The center voxel must be solid and its base hammer state must be FullBlock.
+
+Stencil convention: columns are X=-1..+1 (west to east), rows are Z=-1..+1 (south to north), and layers are listed Y=-1, Y=0, Y=+1. Values:
+
+- `0` = must be air/non-solid.
+- `1` = must be solid.
+- `2` = wildcard; either solid or air.
+
+```text
+Y = -1        Y = 0         Y = +1
+1 1 2         1 1 1         2 2 2
+1 1 1         1 1 1         0 2 2
+2 1 1         0 1 1         2 0 2
+```
+
+All four horizontal rotations and their reflected forms are tested. The stencil is also vertically mirrored for cave ceilings. The unique middle-layer air cell identifies the diagonal; the two cardinal cells bordering that diagonal become outer/point corners, and the center FullBlock becomes the corresponding inner/L corner.
+
+Extra guard: in the floor version, the voxel directly above the center must be air or a point triangle. In the ceiling mirror, the voxel directly below the center must be air or a point triangle. The point test recognizes legacy outer-corner hammer states and packed corner states with one extreme corner and three corners at the opposite extreme. The two side target voxels are selected from occupancy and do not need to be recognized as ramp/L enums.
+
+The three-cell replacement is atomic and uses priority 3, above the earlier generic and ramp/L transition proposals. If multiple wildcard-compatible transforms imply different diagonals/orientations, the pattern is rejected as ambiguous. The base four-support threshold and baked 256-entry lookup remain unchanged.
+
 ## Geometry and persistence
 
 Generated corner layouts encode four ternary corner heights in one VoxelHammerState byte (0 = base, 1 = half, 2 = top). Existing manual states 0-26 are unchanged. Generated floor and ceiling packed ranges are appended as values 27-188. ChunkData still stores 4096 voxel bytes plus 4096 shape bytes, so chunk save version 2 and its 8192-byte payload are unchanged.

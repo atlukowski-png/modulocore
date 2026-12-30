@@ -164,6 +164,200 @@ namespace Reclaim.VoxelWorld
         private static readonly int[] DirectionX = { 0, 1, 0, -1 };
         private static readonly int[] DirectionZ = { 1, 0, -1, 0 };
 
+        // Literal 3x3x3 occupancy stencil. Index order is [Y layer, Z row, X column].
+        // 0 = air, 1 = solid, 2 = wildcard.
+        private static readonly byte[,,] FullBlockCornerOccupancyPattern =
+            new byte[3, 3, 3]
+            {
+                {
+                    { 1, 1, 2 },
+                    { 1, 1, 1 },
+                    { 2, 1, 1 }
+                },
+                {
+                    { 1, 1, 1 },
+                    { 1, 1, 1 },
+                    { 0, 1, 1 }
+                },
+                {
+                    { 2, 2, 2 },
+                    { 0, 2, 2 },
+                    { 2, 0, 2 }
+                }
+            };
+
+        /// <summary>
+        /// Matches the supplied FullBlock-centred occupancy pattern. Neighbor
+        /// hammer states are deliberately ignored; occupancy identifies the two
+        /// side cells and shared corner. All horizontal dihedral transforms and
+        /// the vertical mirror for cave ceilings are tested.
+        /// </summary>
+        public static bool TryBuildFullBlockOccupancyCornerTransition(
+            int centerX, int centerY, int centerZ,
+            Func<int, int, int, bool> isSolid,
+            Func<int, int, int, VoxelHammerState> getBaseState,
+            Func<int, int, int, VoxelHammerState> getEffectiveState,
+            out VoxelHammerState centerShape,
+            out VoxelHammerState xNeighborShape,
+            out VoxelHammerState zNeighborShape,
+            out int xNeighborOffset,
+            out int zNeighborOffset)
+        {
+            centerShape = VoxelHammerState.FullBlock;
+            xNeighborShape = VoxelHammerState.FullBlock;
+            zNeighborShape = VoxelHammerState.FullBlock;
+            xNeighborOffset = 0;
+            zNeighborOffset = 0;
+
+            if (isSolid == null || getBaseState == null || getEffectiveState == null ||
+                !isSolid(centerX, centerY, centerZ) ||
+                getBaseState(centerX, centerY, centerZ) != VoxelHammerState.FullBlock)
+                return false;
+
+            bool found = false;
+            bool matchedCeiling = false;
+            int matchedDiagonalX = 0;
+            int matchedDiagonalZ = 0;
+
+            for (int verticalMirror = 0; verticalMirror < 2; verticalMirror++)
+            for (int reflectX = 0; reflectX < 2; reflectX++)
+            for (int rotation = 0; rotation < 4; rotation++)
+            {
+                bool ceiling = verticalMirror != 0;
+                if (!MatchesFullBlockCornerOccupancyPattern(
+                        centerX, centerY, centerZ, isSolid,
+                        reflectX != 0, rotation, ceiling))
+                    continue;
+
+                TransformPatternOffset(-1, 1, reflectX != 0, rotation,
+                    out int diagonalX, out int diagonalZ);
+
+                // Floor version: above center must be air or a point triangle.
+                // Ceiling mirror: below center must be air or a point triangle.
+                int guardY = centerY + (ceiling ? -1 : 1);
+                if (isSolid(centerX, guardY, centerZ) &&
+                    !IsPointTriangle(getEffectiveState(centerX, guardY, centerZ), ceiling))
+                    continue;
+
+                if (found &&
+                    (matchedCeiling != ceiling ||
+                     matchedDiagonalX != diagonalX ||
+                     matchedDiagonalZ != diagonalZ))
+                {
+                    // Wildcards can permit multiple transforms. Reject ambiguity
+                    // rather than selecting one based on iteration order.
+                    return false;
+                }
+
+                found = true;
+                matchedCeiling = ceiling;
+                matchedDiagonalX = diagonalX;
+                matchedDiagonalZ = diagonalZ;
+            }
+
+            if (!found ||
+                (matchedDiagonalX != -1 && matchedDiagonalX != 1) ||
+                (matchedDiagonalZ != -1 && matchedDiagonalZ != 1))
+                return false;
+
+            int centerCornerX = matchedDiagonalX < 0 ? 0 : 1;
+            int centerCornerZ = matchedDiagonalZ < 0 ? 0 : 1;
+            int centerCorner = GetCornerIndex(centerCornerX, centerCornerZ);
+
+            int xNeighborCorner = GetCornerIndex(
+                matchedDiagonalX < 0 ? 1 : 0, centerCornerZ);
+            int zNeighborCorner = GetCornerIndex(
+                centerCornerX, matchedDiagonalZ < 0 ? 1 : 0);
+
+            centerShape = GetInnerCornerState(matchedCeiling, centerCorner);
+            xNeighborShape = GetOuterCornerState(matchedCeiling, xNeighborCorner);
+            zNeighborShape = GetOuterCornerState(matchedCeiling, zNeighborCorner);
+            xNeighborOffset = matchedDiagonalX;
+            zNeighborOffset = matchedDiagonalZ;
+
+            return centerShape != VoxelHammerState.FullBlock &&
+                   xNeighborShape != VoxelHammerState.FullBlock &&
+                   zNeighborShape != VoxelHammerState.FullBlock;
+        }
+
+        private static bool MatchesFullBlockCornerOccupancyPattern(
+            int centerX, int centerY, int centerZ,
+            Func<int, int, int, bool> isSolid,
+            bool reflectX, int rotation, bool verticalMirror)
+        {
+            for (int sourceY = -1; sourceY <= 1; sourceY++)
+            for (int sourceZ = -1; sourceZ <= 1; sourceZ++)
+            for (int sourceX = -1; sourceX <= 1; sourceX++)
+            {
+                byte expected = FullBlockCornerOccupancyPattern[
+                    sourceY + 1, sourceZ + 1, sourceX + 1];
+                if (expected == 2)
+                    continue;
+
+                TransformPatternOffset(sourceX, sourceZ, reflectX, rotation,
+                    out int offsetX, out int offsetZ);
+                int offsetY = verticalMirror ? -sourceY : sourceY;
+                bool solid = isSolid(
+                    centerX + offsetX, centerY + offsetY, centerZ + offsetZ);
+
+                if (expected == 1 ? !solid : solid)
+                    return false;
+            }
+
+            return true;
+        }
+
+        private static void TransformPatternOffset(
+            int sourceX, int sourceZ, bool reflectX, int rotation,
+            out int transformedX, out int transformedZ)
+        {
+            int x = reflectX ? -sourceX : sourceX;
+            int z = sourceZ;
+            switch (rotation & 3)
+            {
+                case 0: transformedX = x;  transformedZ = z;  return;
+                case 1: transformedX = -z; transformedZ = x;  return;
+                case 2: transformedX = -x; transformedZ = -z; return;
+                default: transformedX = z; transformedZ = -x; return;
+            }
+        }
+
+        private static bool IsPointTriangle(VoxelHammerState state, bool ceiling)
+        {
+            int value = (byte)state;
+            if (ceiling)
+            {
+                if (value >= (int)VoxelHammerState.RampCeilingOuterNorthEast &&
+                    value <= (int)VoxelHammerState.RampCeilingOuterNorthWest)
+                    return true;
+                if (!VoxelHammerStateEncoding.IsPackedCeiling(state))
+                    return false;
+            }
+            else
+            {
+                if (value >= (int)VoxelHammerState.RampOuterNorthEast &&
+                    value <= (int)VoxelHammerState.RampOuterNorthWest)
+                    return true;
+                if (!VoxelHammerStateEncoding.IsPackedFloor(state))
+                    return false;
+            }
+
+            VoxelHammerStateEncoding.Decode(
+                state, out int sw, out int se, out int ne, out int nw);
+            int zeroCount = (sw == 0 ? 1 : 0) + (se == 0 ? 1 : 0) +
+                            (ne == 0 ? 1 : 0) + (nw == 0 ? 1 : 0);
+            int fullCount = (sw == 2 ? 1 : 0) + (se == 2 ? 1 : 0) +
+                            (ne == 2 ? 1 : 0) + (nw == 2 ? 1 : 0);
+            int halfCount = (sw == 1 ? 1 : 0) + (se == 1 ? 1 : 0) +
+                            (ne == 1 ? 1 : 0) + (nw == 1 ? 1 : 0);
+
+            // A packed point triangle has one extreme corner and three at the
+            // opposite extreme. Accept either polarity to account for ceiling encoding.
+            return halfCount == 0 &&
+                   ((zeroCount == 3 && fullCount == 1) ||
+                    (zeroCount == 1 && fullCount == 3));
+        }
+
         /// <summary>
         /// Matches an ascending three-cell corner sequence:
         /// A = exposed inner/L corner; B = solid cell beside A; C = cardinal
