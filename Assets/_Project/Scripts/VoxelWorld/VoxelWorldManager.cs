@@ -24,6 +24,7 @@ namespace Reclaim.VoxelWorld
         [SerializeField, Min(1)] private int loadRadius = 5;
         [SerializeField, Min(1)] private int unloadRadius = 6;
         [SerializeField, Min(1)] private int initialLoadRadius = 1;
+        [SerializeField, Min(1)] private int collisionRadiusChunks = 2;
         [SerializeField, Min(1)] private int maxChunkLoadsPerFrame = 2;
         [SerializeField, Min(1)] private int maxChunkRebuildsPerFrame = 2;
 
@@ -116,6 +117,7 @@ namespace Reclaim.VoxelWorld
             loadRadius = Mathf.Max(1, loadRadius);
             unloadRadius = Mathf.Max(loadRadius + 1, unloadRadius);
             initialLoadRadius = Mathf.Clamp(initialLoadRadius, 1, loadRadius);
+            collisionRadiusChunks = Mathf.Max(1, collisionRadiusChunks);
             maxChunkLoadsPerFrame = Mathf.Max(1, maxChunkLoadsPerFrame);
             maxChunkRebuildsPerFrame = Mathf.Max(1, maxChunkRebuildsPerFrame);
             maxChunkSavesPerFrame = Mathf.Max(1, maxChunkSavesPerFrame);
@@ -486,6 +488,7 @@ namespace Reclaim.VoxelWorld
 
             UnloadDistantChunks();
             PruneSurfaceHeightCache();
+            UpdateChunkCollisionRange();
         }
 
         private int CompareChunkLoadPriority(Vector3Int a, Vector3Int b)
@@ -719,8 +722,7 @@ namespace Reclaim.VoxelWorld
             {
                 Root = root,
                 MeshFilter = root.AddComponent<MeshFilter>(),
-                MeshRenderer = root.AddComponent<MeshRenderer>(),
-                MeshCollider = root.AddComponent<MeshCollider>()
+                MeshRenderer = root.AddComponent<MeshRenderer>()
             };
 
             // Most generated chunks are dry. Create the water child only when a
@@ -745,8 +747,7 @@ namespace Reclaim.VoxelWorld
             Mesh oldWaterMesh = render.WaterMeshFilter != null
                 ? render.WaterMeshFilter.sharedMesh : null;
             render.MeshFilter.sharedMesh = newMesh;
-            render.MeshCollider.sharedMesh = null;
-            render.MeshCollider.sharedMesh = newMesh;
+            ApplyChunkCollider(coordinate, render, newMesh);
 
             if (newWaterMesh != null)
             {
@@ -775,6 +776,45 @@ namespace Reclaim.VoxelWorld
                 Destroy(oldMesh);
             if (oldWaterMesh != null)
                 Destroy(oldWaterMesh);
+        }
+
+        private bool ShouldHaveChunkCollider(Vector3Int coordinate) =>
+            Mathf.Abs(coordinate.x - _streamCenter.x) <= collisionRadiusChunks &&
+            Mathf.Abs(coordinate.z - _streamCenter.z) <= collisionRadiusChunks;
+
+        private void ApplyChunkCollider(
+            Vector3Int coordinate, ChunkRenderData render, Mesh mesh)
+        {
+            bool shouldHaveCollider = ShouldHaveChunkCollider(coordinate);
+            if (!shouldHaveCollider)
+            {
+                if (render.MeshCollider != null)
+                {
+                    render.MeshCollider.sharedMesh = null;
+                    Destroy(render.MeshCollider);
+                    render.MeshCollider = null;
+                }
+                return;
+            }
+
+            if (render.MeshCollider == null)
+                render.MeshCollider = render.Root.AddComponent<MeshCollider>();
+
+            if (render.MeshCollider.sharedMesh != mesh)
+            {
+                render.MeshCollider.sharedMesh = null;
+                render.MeshCollider.sharedMesh = mesh;
+            }
+        }
+
+        private void UpdateChunkCollisionRange()
+        {
+            foreach (KeyValuePair<Vector3Int, ChunkRenderData> pair in _renderData)
+            {
+                Mesh mesh = pair.Value.MeshFilter != null
+                    ? pair.Value.MeshFilter.sharedMesh : null;
+                ApplyChunkCollider(pair.Key, pair.Value, mesh);
+            }
         }
 
         private void MarkChunkDirty(Vector3Int coordinate)
