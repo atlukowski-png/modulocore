@@ -15,6 +15,7 @@ namespace Reclaim.Game
         [SerializeField, Min(0f)] private float sprintSpeed = 8f;
         [SerializeField, Min(0f)] private float jumpHeight = 1.25f;
         [SerializeField] private float gravity = -24f;
+        [SerializeField, Range(45f, 75f)] private float generatedRampSlopeLimit = 58f;
 
         [Header("Look")]
         [SerializeField, Min(0.001f)] private float mouseSensitivity = 0.08f;
@@ -72,11 +73,24 @@ namespace Reclaim.Game
             _weapon = weapon;
             _factoryController = factoryController;
             _characterController = GetComponent<CharacterController>();
+            ConfigureGeneratedRampWalkability();
         }
 
         private void Awake()
         {
             _characterController = GetComponent<CharacterController>();
+            ConfigureGeneratedRampWalkability();
+        }
+
+        private void ConfigureGeneratedRampWalkability()
+        {
+            if (_characterController == null)
+                return;
+
+            // Generated diagonal triangles reach 54.736 degrees. Keep a small
+            // margin so the CharacterController can walk those faces reliably.
+            _characterController.slopeLimit = Mathf.Max(
+                _characterController.slopeLimit, generatedRampSlopeLimit);
         }
 
         private void Update()
