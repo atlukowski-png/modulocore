@@ -696,12 +696,10 @@ namespace Reclaim.VoxelWorld
             }
         }
 
-        private static void RecordTransitionOverride(
-            int worldX, int worldY, int worldZ,
-            VoxelHammerState state,
-            Vector3Int chunkOrigin,
-            VoxelHammerState[] overrideStates,
-            byte[] overrideFlags)
+        private static bool CanRecordTransitionOverride(
+            int worldX, int worldY, int worldZ, VoxelHammerState state,
+            Vector3Int chunkOrigin, VoxelHammerState[] overrideStates,
+            byte[] overrideFlags, out int index)
         {
             int localX = worldX - chunkOrigin.x;
             int localY = worldY - chunkOrigin.y;
@@ -709,20 +707,63 @@ namespace Reclaim.VoxelWorld
             if ((uint)localX >= VoxelConstants.ChunkSize ||
                 (uint)localY >= VoxelConstants.ChunkSize ||
                 (uint)localZ >= VoxelConstants.ChunkSize)
-                return;
+            {
+                index = -1;
+                return true;
+            }
 
-            int index = VoxelConstants.GetIndex(localX, localY, localZ);
+            index = VoxelConstants.GetIndex(localX, localY, localZ);
             byte flag = overrideFlags[index];
-            if (flag == 0)
-            {
-                overrideStates[index] = state;
-                overrideFlags[index] = 1;
-            }
-            else if (overrideStates[index] != state)
-            {
-                // Conflicting pattern matches leave this voxel's base state intact.
-                overrideFlags[index] = 2;
-            }
+            return flag == 0 || (flag == 1 && overrideStates[index] == state);
+        }
+
+        private static void CommitTransitionOverride(
+            int index, VoxelHammerState state,
+            VoxelHammerState[] overrideStates, byte[] overrideFlags)
+        {
+            if (index < 0 || overrideFlags[index] == 1)
+                return;
+            overrideStates[index] = state;
+            overrideFlags[index] = 1;
+        }
+
+        // Each matched pattern is a single geometric decision. Preflight every
+        // member before writing any, so a conflict never leaves half a transition.
+        private static bool TryRecordTransitionGroup3(
+            Vector3Int chunkOrigin, VoxelHammerState[] overrideStates, byte[] overrideFlags,
+            int x0, int y0, int z0, VoxelHammerState state0,
+            int x1, int y1, int z1, VoxelHammerState state1,
+            int x2, int y2, int z2, VoxelHammerState state2)
+        {
+            if (!CanRecordTransitionOverride(x0,y0,z0,state0,chunkOrigin,overrideStates,overrideFlags,out int i0) ||
+                !CanRecordTransitionOverride(x1,y1,z1,state1,chunkOrigin,overrideStates,overrideFlags,out int i1) ||
+                !CanRecordTransitionOverride(x2,y2,z2,state2,chunkOrigin,overrideStates,overrideFlags,out int i2))
+                return false;
+
+            CommitTransitionOverride(i0,state0,overrideStates,overrideFlags);
+            CommitTransitionOverride(i1,state1,overrideStates,overrideFlags);
+            CommitTransitionOverride(i2,state2,overrideStates,overrideFlags);
+            return true;
+        }
+
+        private static bool TryRecordTransitionGroup4(
+            Vector3Int chunkOrigin, VoxelHammerState[] overrideStates, byte[] overrideFlags,
+            int x0, int y0, int z0, VoxelHammerState state0,
+            int x1, int y1, int z1, VoxelHammerState state1,
+            int x2, int y2, int z2, VoxelHammerState state2,
+            int x3, int y3, int z3, VoxelHammerState state3)
+        {
+            if (!CanRecordTransitionOverride(x0,y0,z0,state0,chunkOrigin,overrideStates,overrideFlags,out int i0) ||
+                !CanRecordTransitionOverride(x1,y1,z1,state1,chunkOrigin,overrideStates,overrideFlags,out int i1) ||
+                !CanRecordTransitionOverride(x2,y2,z2,state2,chunkOrigin,overrideStates,overrideFlags,out int i2) ||
+                !CanRecordTransitionOverride(x3,y3,z3,state3,chunkOrigin,overrideStates,overrideFlags,out int i3))
+                return false;
+
+            CommitTransitionOverride(i0,state0,overrideStates,overrideFlags);
+            CommitTransitionOverride(i1,state1,overrideStates,overrideFlags);
+            CommitTransitionOverride(i2,state2,overrideStates,overrideFlags);
+            CommitTransitionOverride(i3,state3,overrideStates,overrideFlags);
+            return true;
         }
 
         private void LoadChunk(Vector3Int coordinate)
@@ -925,18 +966,11 @@ namespace Reclaim.VoxelWorld
 
                     int dx = direction == 1 ? 1 : direction == 3 ? -1 : 0;
                     int dz = direction == 0 ? 1 : direction == 2 ? -1 : 0;
-                    RecordTransitionOverride(
+                    TryRecordTransitionGroup3(
+                        origin, _transitionHammerOverrideScratch, _transitionHammerOverrideFlagsScratch,
                         anchorX, anchorY, anchorZ, anchorShape,
-                        origin, _transitionHammerOverrideScratch,
-                        _transitionHammerOverrideFlagsScratch);
-                    RecordTransitionOverride(
                         anchorX + dx, anchorY, anchorZ + dz, lowerShape,
-                        origin, _transitionHammerOverrideScratch,
-                        _transitionHammerOverrideFlagsScratch);
-                    RecordTransitionOverride(
-                        anchorX + dx, anchorY + 1, anchorZ + dz, upperShape,
-                        origin, _transitionHammerOverrideScratch,
-                        _transitionHammerOverrideFlagsScratch);
+                        anchorX + dx, anchorY + 1, anchorZ + dz, upperShape);
                 }
             }
 
@@ -974,18 +1008,11 @@ namespace Reclaim.VoxelWorld
                     int secondDz = secondDirection == 0 ? 1 :
                                    secondDirection == 2 ? -1 : 0;
 
-                    RecordTransitionOverride(
+                    TryRecordTransitionGroup3(
+                        origin, _transitionHammerOverrideScratch, _transitionHammerOverrideFlagsScratch,
                         x, origin.y + y, z, centerShape,
-                        origin, _transitionHammerOverrideScratch,
-                        _transitionHammerOverrideFlagsScratch);
-                    RecordTransitionOverride(
                         x - firstDx, origin.y + y, z - firstDz, firstNeighborShape,
-                        origin, _transitionHammerOverrideScratch,
-                        _transitionHammerOverrideFlagsScratch);
-                    RecordTransitionOverride(
-                        x - secondDx, origin.y + y, z - secondDz, secondNeighborShape,
-                        origin, _transitionHammerOverrideScratch,
-                        _transitionHammerOverrideFlagsScratch);
+                        x - secondDx, origin.y + y, z - secondDz, secondNeighborShape);
                 }
             }
 
@@ -1012,22 +1039,12 @@ namespace Reclaim.VoxelWorld
                             out VoxelHammerState neShape))
                         continue;
 
-                    RecordTransitionOverride(
+                    TryRecordTransitionGroup4(
+                        origin, _transitionHammerOverrideScratch, _transitionHammerOverrideFlagsScratch,
                         x, origin.y + y, z, swShape,
-                        origin, _transitionHammerOverrideScratch,
-                        _transitionHammerOverrideFlagsScratch);
-                    RecordTransitionOverride(
                         x + 1, origin.y + y, z, seShape,
-                        origin, _transitionHammerOverrideScratch,
-                        _transitionHammerOverrideFlagsScratch);
-                    RecordTransitionOverride(
                         x, origin.y + y, z + 1, nwShape,
-                        origin, _transitionHammerOverrideScratch,
-                        _transitionHammerOverrideFlagsScratch);
-                    RecordTransitionOverride(
-                        x + 1, origin.y + y, z + 1, neShape,
-                        origin, _transitionHammerOverrideScratch,
-                        _transitionHammerOverrideFlagsScratch);
+                        x + 1, origin.y + y, z + 1, neShape);
                 }
             }
 
@@ -1065,18 +1082,11 @@ namespace Reclaim.VoxelWorld
                     int secondDz = secondDirection == 0 ? 1 :
                                    secondDirection == 2 ? -1 : 0;
 
-                    RecordTransitionOverride(
+                    TryRecordTransitionGroup3(
+                        origin, _transitionHammerOverrideScratch, _transitionHammerOverrideFlagsScratch,
                         x, origin.y + y, z, centerShape,
-                        origin, _transitionHammerOverrideScratch,
-                        _transitionHammerOverrideFlagsScratch);
-                    RecordTransitionOverride(
                         x - firstDx, origin.y + y, z - firstDz, firstRampShape,
-                        origin, _transitionHammerOverrideScratch,
-                        _transitionHammerOverrideFlagsScratch);
-                    RecordTransitionOverride(
-                        x - secondDx, origin.y + y, z - secondDz, secondRampShape,
-                        origin, _transitionHammerOverrideScratch,
-                        _transitionHammerOverrideFlagsScratch);
+                        x - secondDx, origin.y + y, z - secondDz, secondRampShape);
                 }
             }
 

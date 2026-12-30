@@ -346,10 +346,11 @@ namespace Reclaim.VoxelWorld
             if (directionDifference != 1 && directionDifference != 3)
                 return false;
 
+            // The center is a junction FullBlock, not necessarily an exposed
+            // floor/ceiling candidate. The ramp and L neighbor states establish
+            // the orientation for the coordinated replacement.
             if (!isSolid(centerX, centerY, centerZ) ||
-                getBaseState(centerX, centerY, centerZ) != VoxelHammerState.FullBlock ||
-                !TryGetExposedSurfaceOrientation(
-                    centerX, centerY, centerZ, isSolid, out bool ceiling))
+                getBaseState(centerX, centerY, centerZ) != VoxelHammerState.FullBlock)
                 return false;
 
             int firstDx = DirectionX[firstDirection];
@@ -406,6 +407,7 @@ namespace Reclaim.VoxelWorld
 
             int firstSharedCorner = GetCornerIndex(firstCornerX, firstCornerZ);
             int secondSharedCorner = GetCornerIndex(secondCornerX, secondCornerZ);
+            bool ceiling = firstIsRamp ? firstRampCeiling : secondRampCeiling;
 
             if (firstIsRamp)
             {

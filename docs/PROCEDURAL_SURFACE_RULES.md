@@ -97,7 +97,7 @@ A further localized transition handles two perpendicular cardinal ramps whose hi
 - The center FullBlock becomes an inner/L corner at the shared vertex.
 - Both cardinal ramps become outer/point corners at that same shared vertex.
 
-Parallel or opposite-facing ramps, mismatched ceiling/floor orientations, and non-ramp neighbors do not match. The rule is mirrored for cave ceilings and runs after the base mask lookup alongside the other localized transition rules. Chunk-margin scanning and conflict-aware proposals prevent chunk seams and ambiguous overlaps from choosing arbitrary shapes.
+Parallel or opposite-facing ramps, mismatched ceiling/floor orientations, and non-ramp neighbors do not match. The rule is mirrored for cave ceilings and runs after the base mask lookup alongside the other localized transition rules. Chunk-margin scanning and conflict-aware proposals prevent chunk seams and ambiguous overlaps from choosing arbitrary shapes. Each multi-voxel pattern is recorded as one atomic group, preventing an overlap from leaving a lone point corner or ramp behind.
 
 **Saved-chunk note:** transition rules currently run during fresh chunk generation, before an existing chunk snapshot is restored. A previously saved chunk therefore restores its older hammer bytes over the new checker result; this fix is visible on newly generated chunks, while an old saved chunk must be regenerated without its previous snapshot to show it.
 
@@ -105,13 +105,13 @@ Parallel or opposite-facing ramps, mismatched ceiling/floor orientations, and no
 
 A localized override handles one cardinal ramp and one inner/L corner whose directions converge on the same exposed FullBlock:
 
-- The center must be an exposed FullBlock.
-- The two neighbors must be perpendicular and exposed on the same floor/ceiling orientation as the center.
+- The center must be a solid FullBlock junction; it does not itself need to be a separately classified exposed floor/ceiling.
+- The two neighbors must be perpendicular and have matching floor/ceiling orientation; their hammer states establish the orientation.
 - Exactly one neighbor must be a cardinal ramp whose high direction points toward the center.
 - The other must be an inner/L corner whose special corner is exactly the shared world-space vertex with the center.
 - The center becomes the inner/L corner at that shared vertex; both the cardinal ramp and the existing inner/L neighbor become outer/point corners at their corresponding local representations of the same vertex.
 
-The matcher accepts either neighbor ordering, mirrors for cave ceilings, and runs as a separate post-classification pass. Parallel directions, two ramps, two L corners, a misdirected ramp, or an L corner at a different vertex do not match. Cross-chunk cases use the existing one-cell margin and conflicting proposals leave the base shapes unchanged.
+The matcher accepts either neighbor ordering, mirrors for cave ceilings, and runs as a separate post-classification pass. Its three replacements are committed atomically: if any participating voxel conflicts with another matched pattern, none of the three changes are applied. Parallel directions, two ramps, two L corners, a misdirected ramp, or an L corner at a different vertex do not match. Cross-chunk cases use the existing one-cell margin and conflicting proposals leave the base shapes unchanged.
 
 ## Geometry and persistence
 
