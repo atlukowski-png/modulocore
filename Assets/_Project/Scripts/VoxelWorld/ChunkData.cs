@@ -11,7 +11,9 @@ namespace Reclaim.VoxelWorld
     {
         private readonly byte[] _voxels;
         private readonly byte[] _hammerStates;
+        private int _waterVoxelCount;
 
+        public bool HasWater => _waterVoxelCount > 0;
         public Vector3Int Coordinate { get; }
         public Vector3Int WorldOrigin => Coordinate * VoxelConstants.ChunkSize;
         public int VoxelCount => _voxels.Length;
@@ -34,14 +36,19 @@ namespace Reclaim.VoxelWorld
             ValidateLocalCoordinate(x, y, z);
             int index = VoxelConstants.GetIndex(x, y, z);
             byte value = (byte)type;
-            bool changed = _voxels[index] != value;
+            byte previousValue = _voxels[index];
+            bool changed = previousValue != value;
             bool shapeReset = changed && _hammerStates[index] != (byte)VoxelHammerState.FullBlock;
             if (!changed && !shapeReset)
                 return false;
 
             _voxels[index] = value;
             if (changed)
+            {
+                if (previousValue == (byte)VoxelType.Water) _waterVoxelCount--;
+                if (value == (byte)VoxelType.Water) _waterVoxelCount++;
                 _hammerStates[index] = (byte)VoxelHammerState.FullBlock;
+            }
             return true;
         }
 
@@ -74,6 +81,7 @@ namespace Reclaim.VoxelWorld
                 throw new ArgumentException("A legacy chunk snapshot must contain 4096 voxel bytes.", nameof(data));
             Buffer.BlockCopy(data, 0, _voxels, 0, _voxels.Length);
             Array.Clear(_hammerStates, 0, _hammerStates.Length);
+            RecountWaterVoxels();
         }
 
         /// <summary>8192-byte payload: voxel types followed by hammer states; accepts legacy 4096-byte payloads.</summary>
@@ -96,6 +104,7 @@ namespace Reclaim.VoxelWorld
             if (data.Length == VoxelConstants.ChunkVolume)
             {
                 Array.Clear(_hammerStates, 0, _hammerStates.Length);
+                RecountWaterVoxels();
                 return;
             }
 
@@ -106,6 +115,17 @@ namespace Reclaim.VoxelWorld
                     _voxels[i] == (byte)VoxelType.Air ||
                     _voxels[i] == (byte)VoxelType.Water)
                     _hammerStates[i] = (byte)VoxelHammerState.FullBlock;
+            }
+            RecountWaterVoxels();
+        }
+
+        private void RecountWaterVoxels()
+        {
+            _waterVoxelCount = 0;
+            for (int i = 0; i < _voxels.Length; i++)
+            {
+                if (_voxels[i] == (byte)VoxelType.Water)
+                    _waterVoxelCount++;
             }
         }
 

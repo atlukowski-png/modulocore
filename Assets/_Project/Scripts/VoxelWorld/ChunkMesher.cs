@@ -82,13 +82,13 @@ namespace Reclaim.VoxelWorld
                 {
                     for (int face = 0; face < FaceDirections.Length; face++)
                         AddBoundaryFace(vertices, uvs, materialTriangles, localOrigin, worldCell,
-                            FaceCorners[face], face, sampleWorldVoxel, VoxelHammerState.FullBlock,
-                            sampleWorldHammerState);
+                            chunk, x, y, z, FaceCorners[face], face, sampleWorldVoxel,
+                            VoxelHammerState.FullBlock, sampleWorldHammerState);
                 }
                 else
                 {
                     AddHammerShape(vertices, uvs, materialTriangles, localOrigin, worldCell,
-                        state, sampleWorldVoxel, sampleWorldHammerState);
+                        chunk, x, y, z, state, sampleWorldVoxel, sampleWorldHammerState);
                 }
             }
 
@@ -231,6 +231,10 @@ namespace Reclaim.VoxelWorld
             List<int> triangles,
             Vector3 origin,
             Vector3Int worldCell,
+            ChunkData chunk,
+            int localX,
+            int localY,
+            int localZ,
             VoxelHammerState state,
             Func<Vector3Int, VoxelType> sampleWorldVoxel,
             Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
@@ -246,14 +250,14 @@ namespace Reclaim.VoxelWorld
                     continue;
 
                 AddBoundaryFace(vertices, uvs, triangles, origin, worldCell,
-                    GetFaceFromCorners(corners, face), face, sampleWorldVoxel, state,
-                    sampleWorldHammerState);
+                    chunk, localX, localY, localZ, GetFaceFromCorners(corners, face),
+                    face, sampleWorldVoxel, state, sampleWorldHammerState);
             }
 
             Vector3[] exposedSurface = GetFaceFromCorners(corners, exposedSurfaceFace);
             if (!IsFaceFullyOccludedByNeighbor(
-                    exposedSurface, exposedSurfaceFace, worldCell,
-                    sampleWorldVoxel, sampleWorldHammerState))
+                    exposedSurface, exposedSurfaceFace, worldCell, chunk,
+                    localX, localY, localZ, sampleWorldVoxel, sampleWorldHammerState))
                 AddCornerFace(vertices, uvs, triangles, origin, corners, exposedSurfaceFace, state);
         }
 
@@ -475,6 +479,10 @@ namespace Reclaim.VoxelWorld
             List<int> triangles,
             Vector3 origin,
             Vector3Int worldCell,
+            ChunkData chunk,
+            int localX,
+            int localY,
+            int localZ,
             Vector3[] polygon,
             int boundaryDir,
             Func<Vector3Int, VoxelType> sampleWorldVoxel,
@@ -482,8 +490,8 @@ namespace Reclaim.VoxelWorld
             Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
         {
             if (IsFaceFullyOccludedByNeighbor(
-                    polygon, boundaryDir, worldCell,
-                    sampleWorldVoxel, sampleWorldHammerState))
+                    polygon, boundaryDir, worldCell, chunk,
+                    localX, localY, localZ, sampleWorldVoxel, sampleWorldHammerState))
                 return;
 
             AddPolygon(vertices, uvs, triangles, origin, polygon,
@@ -501,22 +509,59 @@ namespace Reclaim.VoxelWorld
             Vector3[] currentFace,
             int face,
             Vector3Int worldCell,
+            ChunkData chunk,
+            int localX,
+            int localY,
+            int localZ,
             Func<Vector3Int, VoxelType> sampleWorldVoxel,
             Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
         {
-            Vector3Int direction = FaceDirections[face];
-            Vector3Int neighborPosition = worldCell + direction;
-            if (!VoxelConstants.IsSolid(sampleWorldVoxel(neighborPosition)))
-                return false;
-
             float boundary = IsPositiveFace(face) ? 1f : 0f;
+            // Internal ramp planes do not touch the shared chunk boundary. Reject
+            // them before doing any neighbor lookup.
             if (!AllPointsOnFaceBoundary(currentFace, face, boundary))
                 return false;
 
-            VoxelHammerState neighborState = sampleWorldHammerState(neighborPosition);
+            Vector3Int direction = FaceDirections[face];
+            int nx = localX + direction.x;
+            int ny = localY + direction.y;
+            int nz = localZ + direction.z;
+            VoxelType neighborType;
+            VoxelHammerState neighborState = VoxelHammerState.FullBlock;
+
+            if ((uint)nx < VoxelConstants.ChunkSize &&
+                (uint)ny < VoxelConstants.ChunkSize &&
+                (uint)nz < VoxelConstants.ChunkSize)
+            {
+                neighborType = chunk.Get(nx, ny, nz);
+                if (VoxelConstants.IsSolid(neighborType))
+                    neighborState = chunk.GetHammerState(nx, ny, nz);
+            }
+            else
+            {
+                Vector3Int neighborPosition = worldCell + direction;
+                neighborType = sampleWorldVoxel(neighborPosition);
+                if (VoxelConstants.IsSolid(neighborType))
+                    neighborState = sampleWorldHammerState(neighborPosition);
+            }
+
+            return IsFaceFullyOccludedByNeighbor(
+                currentFace, face, boundary, neighborType, neighborState);
+        }
+
+        private static bool IsFaceFullyOccludedByNeighbor(
+            Vector3[] currentFace,
+            int face,
+            float boundary,
+            VoxelType neighborType,
+            VoxelHammerState neighborState)
+        {
+            if (!VoxelConstants.IsSolid(neighborType))
+                return false;
             if (neighborState == VoxelHammerState.FullBlock)
                 return true;
 
+            Vector3Int direction = FaceDirections[face];
             Vector3[] neighborCorners = CreateShapeCorners(neighborState);
             Vector3[] neighborFace = GetFaceFromCorners(
                 neighborCorners, OppositeFace[face]);

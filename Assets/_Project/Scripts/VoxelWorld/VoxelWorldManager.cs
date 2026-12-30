@@ -21,8 +21,8 @@ namespace Reclaim.VoxelWorld
         [SerializeField] private int highestChunkY = 2;
 
         [Header("Chunk streaming")]
-        [SerializeField, Min(1)] private int loadRadius = 3;
-        [SerializeField, Min(1)] private int unloadRadius = 4;
+        [SerializeField, Min(1)] private int loadRadius = 5;
+        [SerializeField, Min(1)] private int unloadRadius = 6;
         [SerializeField, Min(1)] private int initialLoadRadius = 1;
         [SerializeField, Min(1)] private int maxChunkLoadsPerFrame = 2;
         [SerializeField, Min(1)] private int maxChunkRebuildsPerFrame = 2;
@@ -504,14 +504,27 @@ namespace Reclaim.VoxelWorld
                 int worldX = origin.x + x;
                 int worldY = origin.y + y;
                 int worldZ = origin.z + z;
-                VoxelType voxel = _terrain.Sample(worldX, worldY, worldZ);
+                int surfaceHeight = columnSurfaceHeights[x + z * VoxelConstants.ChunkSize];
+                VoxelType voxel = _terrain.SampleAtHeight(
+                    worldX, worldY, worldZ, surfaceHeight);
                 if (voxel != VoxelType.Air)
                     chunk.Set(x, y, z, voxel);
             }
 
             // Cache samples shared by adjacent surface-corner queries. The same world
             // voxel is requested by several neighboring blocks during corner generation.
+            var columnSurfaceHeights = new int[VoxelConstants.ChunkSize * VoxelConstants.ChunkSize];
+            for (int z = 0; z < VoxelConstants.ChunkSize; z++)
+            for (int x = 0; x < VoxelConstants.ChunkSize; x++)
+            {
+                int worldX = origin.x + x;
+                int worldZ = origin.z + z;
+                columnSurfaceHeights[x + z * VoxelConstants.ChunkSize] =
+                    _terrain.GetSurfaceHeight(worldX, worldZ);
+            }
+
             var shapeSampleCache = new Dictionary<Vector3Int, VoxelType>(2048);
+            var fallbackColumnHeights = new Dictionary<Vector2Int, int>(64);
             System.Func<int, int, int, VoxelType> chunkSampler = (sampleX, sampleY, sampleZ) =>
             {
                 Vector3Int samplePosition = new Vector3Int(sampleX, sampleY, sampleZ);
@@ -532,7 +545,15 @@ namespace Reclaim.VoxelWorld
                 }
                 else
                 {
-                    sampled = _terrain.Sample(sampleX, sampleY, sampleZ);
+                    var column = new Vector2Int(sampleX, sampleZ);
+                    if (!fallbackColumnHeights.TryGetValue(column, out int surfaceHeight))
+                    {
+                        surfaceHeight = _terrain.GetSurfaceHeight(sampleX, sampleZ);
+                        fallbackColumnHeights.Add(column, surfaceHeight);
+                    }
+
+                    sampled = _terrain.SampleAtHeight(
+                        sampleX, sampleY, sampleZ, surfaceHeight);
                 }
 
                 shapeSampleCache.Add(samplePosition, sampled);
@@ -673,7 +694,7 @@ namespace Reclaim.VoxelWorld
             Mesh newMesh = _factoryLayerViewActive
                 ? ChunkMesher.BuildLayerSlice(chunk, _factoryLayerViewY)
                 : ChunkMesher.Build(chunk, GetVoxel, GetHammerState);
-            Mesh newWaterMesh = _factoryLayerViewActive
+            Mesh newWaterMesh = _factoryLayerViewActive || !chunk.HasWater
                 ? null : ChunkMesher.BuildWater(chunk, GetVoxel);
 
             Mesh oldMesh = render.MeshFilter.sharedMesh;

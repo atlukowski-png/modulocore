@@ -41,6 +41,14 @@ namespace Reclaim.VoxelWorld
             public float Height;
         }
 
+        private static readonly Vector2Int[] SurfaceNeighborOffsets =
+        {
+            new Vector2Int(0, 1), new Vector2Int(1, 0),
+            new Vector2Int(0, -1), new Vector2Int(-1, 0),
+            new Vector2Int(1, 1), new Vector2Int(1, -1),
+            new Vector2Int(-1, -1), new Vector2Int(-1, 1)
+        };
+
         public PerlinTerrainGenerator(
             int seed,
             int baseHeight = SeaLevel,
@@ -64,6 +72,31 @@ namespace Reclaim.VoxelWorld
 
         public int GetSurfaceHeight(int worldX, int worldZ) =>
             Mathf.RoundToInt(GetSurfaceProfile(worldX, worldZ).Height);
+
+        /// <summary>
+        /// Samples one voxel using a surface height already computed for its X/Z column.
+        /// Chunk generation uses this to avoid repeating biome and hill noise for all
+        /// sixteen vertical voxels in the same column.
+        /// </summary>
+        public VoxelType SampleAtHeight(int worldX, int worldY, int worldZ, int surfaceHeight)
+        {
+            if (worldY > surfaceHeight)
+                return VoxelType.Air;
+
+            float dx = (worldX - _spawnX) / 14f;
+            float dz = (worldZ - _spawnZ) / 14f;
+            float dy = (worldY + 24f) / 5.5f;
+            float chamberShape = dx * dx + dz * dz + dy * dy;
+            if (worldY >= -30 && worldY <= -18 && chamberShape < 1f &&
+                SampleNoise(worldX, worldZ, 0.13f, 9) > 0.29f)
+                return VoxelType.Air;
+
+            if (worldY == surfaceHeight)
+                return VoxelType.Grass;
+            if (worldY >= surfaceHeight - 2)
+                return VoxelType.Dirt;
+            return worldY <= -9 ? VoxelType.DeepRock : VoxelType.NaturalStone;
+        }
 
         private SurfaceProfile GetSurfaceProfile(int worldX, int worldZ)
         {
@@ -109,13 +142,16 @@ namespace Reclaim.VoxelWorld
 
             float rollingWeight = Mathf.Max(layerTransition, broadHillWeight);
             float flatHeight = _baseHeight + flatLayer * LayersPerTerrace;
-            float continuousRegionalHeight =
-                _baseHeight + continuousLayer * LayersPerTerrace;
-            float hillShape = GetRollingHillShape(worldX, worldZ);
-            float rollingHeight =
-                continuousRegionalHeight + hillShape * _rollingHillAmplitude;
-
-            float height = Mathf.Lerp(flatHeight, rollingHeight, rollingWeight);
+            float height = flatHeight;
+            if (rollingWeight > 0f)
+            {
+                float continuousRegionalHeight =
+                    _baseHeight + continuousLayer * LayersPerTerrace;
+                float hillShape = GetRollingHillShape(worldX, worldZ);
+                float rollingHeight =
+                    continuousRegionalHeight + hillShape * _rollingHillAmplitude;
+                height = Mathf.Lerp(flatHeight, rollingHeight, rollingWeight);
+            }
 
             // Fade the protected spawn plateau into the regional terrain over a
             // broad radius, rather than ending the flat disk with a hard circular wall.
@@ -243,26 +279,29 @@ namespace Reclaim.VoxelWorld
             int worldX, int worldY, int worldZ, bool ceiling,
             System.Func<int, int, int, VoxelType> sampleVoxel)
         {
-            int[,] offsets =
+            for (int i = 0; i < SurfaceNeighborOffsets.Length; i++)
             {
-                { 0, 1 }, { 1, 0 }, { 0, -1 }, { -1, 0 },
-                { 1, 1 }, { 1, -1 }, { -1, -1 }, { -1, 1 }
-            };
+                Vector2Int offset = SurfaceNeighborOffsets[i];
+                int x = worldX + offset.x;
+                int z = worldZ + offset.y;
 
-            for (int i = 0; i < 8; i++)
-            {
-                int x = worldX + offsets[i, 0];
-                int z = worldZ + offsets[i, 1];
-                for (int step = -1; step <= 1; step++)
-                {
-                    int y = worldY + step;
-                    bool at = VoxelConstants.IsSolid(sampleVoxel(x, y, z));
-                    bool below = VoxelConstants.IsSolid(sampleVoxel(x, y - 1, z));
-                    bool above = VoxelConstants.IsSolid(sampleVoxel(x, y + 1, z));
+                // The three candidate surface heights overlap vertically. Read each
+                // voxel once instead of resampling the same above/below cells repeatedly.
+                bool yMinus2 = VoxelConstants.IsSolid(sampleVoxel(x, worldY - 2, z));
+                bool yMinus1 = VoxelConstants.IsSolid(sampleVoxel(x, worldY - 1, z));
+                bool yZero = VoxelConstants.IsSolid(sampleVoxel(x, worldY, z));
+                bool yPlus1 = VoxelConstants.IsSolid(sampleVoxel(x, worldY + 1, z));
+                bool yPlus2 = VoxelConstants.IsSolid(sampleVoxel(x, worldY + 2, z));
 
-                    if (ceiling ? (at && !below && above) : (at && !above && below))
-                        return true;
-                }
+                bool hasSurface = ceiling
+                    ? (yMinus1 && !yMinus2 && yZero) ||
+                      (yZero && !yMinus1 && yPlus1) ||
+                      (yPlus1 && !yZero && yPlus2)
+                    : (yMinus1 && !yZero && yMinus2) ||
+                      (yZero && !yPlus1 && yMinus1) ||
+                      (yPlus1 && !yPlus2 && yZero);
+                if (hasSurface)
+                    return true;
             }
 
             return false;
@@ -400,25 +439,8 @@ namespace Reclaim.VoxelWorld
 
         public VoxelType Sample(int worldX, int worldY, int worldZ)
         {
-            SurfaceProfile profile = GetSurfaceProfile(worldX, worldZ);
-            int surfaceHeight = Mathf.RoundToInt(profile.Height);
-
-            if (worldY > surfaceHeight)
-                return VoxelType.Air;
-
-            float dx = (worldX - _spawnX) / 14f;
-            float dz = (worldZ - _spawnZ) / 14f;
-            float dy = (worldY + 24f) / 5.5f;
-            float chamberShape = dx * dx + dz * dz + dy * dy;
-            if (worldY >= -30 && worldY <= -18 && chamberShape < 1f &&
-                SampleNoise(worldX, worldZ, 0.13f, 9) > 0.29f)
-                return VoxelType.Air;
-
-            if (worldY == surfaceHeight)
-                return VoxelType.Grass;
-            if (worldY >= surfaceHeight - 2)
-                return VoxelType.Dirt;
-            return worldY <= -9 ? VoxelType.DeepRock : VoxelType.NaturalStone;
+            int surfaceHeight = GetSurfaceHeight(worldX, worldZ);
+            return SampleAtHeight(worldX, worldY, worldZ, surfaceHeight);
         }
     }
 }

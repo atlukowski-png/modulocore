@@ -105,6 +105,8 @@ namespace Reclaim.Game
             playerCamera.cullingMask &= ~(1 << 31);
             cameraObject.AddComponent<AudioListener>();
 
+            playerRoot.AddComponent<PerformanceHud>();
+
             PlayerInventory inventory = playerRoot.AddComponent<PlayerInventory>();
             inventory.Initialize(world);
 
