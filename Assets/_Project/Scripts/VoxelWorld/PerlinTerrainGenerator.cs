@@ -182,20 +182,25 @@ namespace Reclaim.VoxelWorld
                                 (1f - center.SpawnBlend);
 
             float layerFraction = center.ContinuousLayer - center.FlatLayer;
-            bool lowSideOfHigherTerrace =
-                layerFraction > 0.015f &&
-                center.FlatLayer < MaximumRegionLayerOffset;
+            bool nearTerraceBoundary =
+                Mathf.Abs(layerFraction) > 0.015f &&
+                (layerFraction >= 0f
+                    ? center.FlatLayer < MaximumRegionLayerOffset
+                    : center.FlatLayer > -MaximumRegionLayerOffset);
 
+            // The cliff lip is built on both sides of the boundary. Its upper face
+            // always follows the higher of the two adjacent terrace layers, so the
+            // cap is rooted into that higher landmass instead of floating off its edge.
             float distanceToCliffEdge = float.PositiveInfinity;
-            if (lowSideOfHigherTerrace && gradientMagnitude > 0.0001f)
-                distanceToCliffEdge = Mathf.Max(0f, 0.5f - layerFraction) /
-                                       gradientMagnitude;
+            if (nearTerraceBoundary && gradientMagnitude > 0.0001f)
+                distanceToCliffEdge = Mathf.Max(
+                    0f, 0.5f - Mathf.Abs(layerFraction)) / gradientMagnitude;
 
             float cliffDepth = _cliffOverhangDepth *
                                Mathf.Lerp(0.55f, 1f, cliffWeight);
             bool hasOverhang =
                 _cliffOverhangDepth > 0.1f &&
-                lowSideOfHigherTerrace &&
+                nearTerraceBoundary &&
                 cliffWeight > 0.43f &&
                 distanceToCliffEdge < cliffDepth;
 
@@ -213,7 +218,7 @@ namespace Reclaim.VoxelWorld
                 tangentZ = gradientX / gradientMagnitude;
 
                 int higherLayer = Mathf.Clamp(
-                    center.FlatLayer + 1,
+                    layerFraction >= 0f ? center.FlatLayer + 1 : center.FlatLayer,
                     -MaximumRegionLayerOffset,
                     MaximumRegionLayerOffset);
                 float highTerraceHeight =

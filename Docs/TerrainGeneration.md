@@ -10,7 +10,7 @@ Each of the five terrace layers uses its own deterministic Perlin detail field. 
 
 The regional layer field is sampled around each column to estimate its local gradient. Where a terrace transition becomes steep, the generator narrows the transition into a cliff corridor. The corridor follows the warped field's contour, so its edge can bend and switch back rather than forming a straight line.
 
-On the lower side of selected cliff corridors, a separate upper rock layer extends from the high terrace toward the lower ground. Its upper surface tapers down with distance from the cliff edge. This is stored in the column profile separately from the primary ground height, allowing the voxel sampler to produce actual overhang geometry instead of filling every voxel below one height value.
+Across selected cliff corridors, a separate upper rock layer spans the boundary and tapers down on both sides. Its upper surface follows the higher adjacent terrace, anchoring the lip into that landmass instead of leaving a floating shelf. This is stored in the column profile separately from the primary ground height, allowing the voxel sampler to produce actual overhang geometry instead of filling every voxel below one height value.
 
 Some overhang segments receive an arch opening. The opening is swept along the local cliff tangent, has a curved roof profile, and only removes material from the upper lip. It does not generate a deep tunnel or a full cave network. The remaining rock above the opening forms the arch roof.
 
