@@ -204,6 +204,7 @@ namespace Reclaim.VoxelWorld
             PendingSaveCount = pendingSaveCount;
             SurfaceCacheCount = surfaceCacheCount;
 
+            Accumulate(LastWorldUpdateMs, ref _sumWorld, ref _windowWorldPeak);
             Accumulate(LastStreamingMs, ref _sumStreaming, ref _peakStreaming);
             Accumulate(LastRefreshStreamingMs, ref _sumRefreshStreaming, ref _peakRefreshStreaming);
             Accumulate(LastCollisionRangeMs, ref _sumCollisionRange, ref _peakCollisionRange);
