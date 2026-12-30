@@ -5,15 +5,56 @@ namespace Reclaim.VoxelWorld
     public enum TerrainBiome : byte
     {
         Flatlands = 0,
-        RollingHills = 1
+        RollingHills = 1,
+        Cliffs = 2
     }
 
     /// <summary>
-    /// Generates broad, seed-based flatland terraces and rolling-hill regions.
-    /// Flat terrace tops align with chunk-bottom factory layers and vary from
-    /// two layers below sea level to two layers above it. Rolling hills form
-    /// continuous transitions between those terraces and broad wavy regions.
-    /// Every decision is sampled in global world coordinates, never per chunk.
+    /// Deterministic per-column terrain data. SurfaceHeight is the ground surface;
+    /// HighestSolidHeight also includes an upper cliff lip when one is generated.
+    /// </summary>
+    public readonly struct ColumnProfile
+    {
+        public readonly TerrainBiome Biome;
+        public readonly int SurfaceHeight;
+        public readonly int HighestSolidHeight;
+        public readonly int CliffTopHeight;
+        public readonly float CliffTangentX;
+        public readonly float CliffTangentZ;
+        public readonly float ArchCenter;
+        public readonly float ArchHalfWidth;
+        public readonly float ArchRise;
+        public readonly bool HasCliffOverhang;
+        public readonly bool HasArch;
+
+        public ColumnProfile(
+            TerrainBiome biome, int surfaceHeight, int cliffTopHeight,
+            float cliffTangentX, float cliffTangentZ,
+            float archCenter, float archHalfWidth, float archRise,
+            bool hasCliffOverhang, bool hasArch)
+        {
+            Biome = biome;
+            SurfaceHeight = surfaceHeight;
+            CliffTopHeight = cliffTopHeight;
+            HighestSolidHeight = hasCliffOverhang
+                ? Mathf.Max(surfaceHeight, cliffTopHeight)
+                : surfaceHeight;
+            CliffTangentX = cliffTangentX;
+            CliffTangentZ = cliffTangentZ;
+            ArchCenter = archCenter;
+            ArchHalfWidth = archHalfWidth;
+            ArchRise = archRise;
+            HasCliffOverhang = hasCliffOverhang;
+            HasArch = hasArch;
+        }
+    }
+
+    /// <summary>
+    /// Generates broad chunk-aligned terraces, shorter warped transition fields,
+    /// independent detail noise per terrace layer, supported cliff lips and shallow
+    /// arch openings. A deterministic thermal pass transfers material downhill where
+    /// neighbor height differences exceed a talus threshold; flat plateau interiors
+    /// remain unchanged because they have no such differences.
     /// </summary>
     public sealed class PerlinTerrainGenerator
     {
@@ -26,6 +67,8 @@ namespace Reclaim.VoxelWorld
         private const float SpawnFlatRadius = 40f;
         private const float SpawnBlendRadius = 180f;
         private const float SurfaceTransitionEpsilon = 0.001f;
+        private const int TerrainProfileSampleStep = 4;
+        private const float ArchSpacing = 52f;
 
         private readonly int _seed;
         private readonly int _baseHeight;
@@ -34,21 +77,25 @@ namespace Reclaim.VoxelWorld
         private readonly float _flatRegionFrequency;
         private readonly float _rollingBiomeFrequency;
         private readonly float _rollingHillAmplitude;
+        private readonly float _layerWarpFrequency;
+        private readonly float _layerWarpAmplitude;
+        private readonly float _layerDetailFrequency;
+        private readonly float _layerDetailAmplitude;
+        private readonly float _cliffOverhangDepth;
+        private readonly float _thermalErosionStrength;
+        private readonly float _thermalErosionTalus;
         private readonly float[] _seedOffsetCache = new float[32];
 
-        private struct SurfaceProfile
+        private struct BaseSurfaceProfile
         {
             public TerrainBiome Biome;
             public float Height;
+            public float ContinuousLayer;
+            public int FlatLayer;
+            public float LayerTransitionWeight;
+            public float BroadHillWeight;
+            public float SpawnBlend;
         }
-
-        private static readonly Vector2Int[] SurfaceNeighborOffsets =
-        {
-            new Vector2Int(0, 1), new Vector2Int(1, 0),
-            new Vector2Int(0, -1), new Vector2Int(-1, 0),
-            new Vector2Int(1, 1), new Vector2Int(1, -1),
-            new Vector2Int(-1, -1), new Vector2Int(-1, 1)
-        };
 
         public PerlinTerrainGenerator(
             int seed,
@@ -57,7 +104,12 @@ namespace Reclaim.VoxelWorld
             int spawnZ = 32,
             float flatRegionScale = 550f,
             float rollingBiomeScale = 337.5f,
-            float rollingHillAmplitude = 5.5f)
+            float rollingHillAmplitude = 5.5f,
+            float layerWarpAmplitude = 1.15f,
+            float layerDetailAmplitude = 2.8f,
+            float cliffOverhangDepth = 13f,
+            float thermalErosionStrength = 0.18f,
+            float thermalErosionTalus = 1.35f)
         {
             _seed = seed;
             _baseHeight = baseHeight;
@@ -66,28 +118,194 @@ namespace Reclaim.VoxelWorld
             _flatRegionFrequency = 1f / Mathf.Max(500f, flatRegionScale);
             _rollingBiomeFrequency = 1f / Mathf.Max(300f, rollingBiomeScale);
             _rollingHillAmplitude = Mathf.Clamp(rollingHillAmplitude, 0f, 12f);
+            _layerWarpFrequency = 1f / 165f;
+            _layerWarpAmplitude = Mathf.Clamp(layerWarpAmplitude, 0f, 2f);
+            _layerDetailFrequency = 1f / 62f;
+            _layerDetailAmplitude = Mathf.Clamp(layerDetailAmplitude, 0f, 5f);
+            _cliffOverhangDepth = Mathf.Clamp(cliffOverhangDepth, 0f, 24f);
+            _thermalErosionStrength = Mathf.Clamp(thermalErosionStrength, 0f, 0.5f);
+            _thermalErosionTalus = Mathf.Clamp(thermalErosionTalus, 0f, 5f);
+
             for (int i = 0; i < _seedOffsetCache.Length; i++)
                 _seedOffsetCache[i] = GetSeedOffset(i);
         }
 
         public TerrainBiome GetBiome(int worldX, int worldZ) =>
-            GetSurfaceProfile(worldX, worldZ).Biome;
+            GetColumnProfile(worldX, worldZ).Biome;
+
+        public ColumnProfile GetColumnProfile(int worldX, int worldZ)
+        {
+            BaseSurfaceProfile center = GetBaseSurfaceProfile(worldX, worldZ);
+            BaseSurfaceProfile west = GetBaseSurfaceProfile(
+                worldX - TerrainProfileSampleStep, worldZ);
+            BaseSurfaceProfile east = GetBaseSurfaceProfile(
+                worldX + TerrainProfileSampleStep, worldZ);
+            BaseSurfaceProfile south = GetBaseSurfaceProfile(
+                worldX, worldZ - TerrainProfileSampleStep);
+            BaseSurfaceProfile north = GetBaseSurfaceProfile(
+                worldX, worldZ + TerrainProfileSampleStep);
+
+            float sampleSpan = TerrainProfileSampleStep * 2f;
+            float gradientX = (east.ContinuousLayer - west.ContinuousLayer) / sampleSpan;
+            float gradientZ = (north.ContinuousLayer - south.ContinuousLayer) / sampleSpan;
+            float gradientMagnitude = Mathf.Sqrt(
+                gradientX * gradientX + gradientZ * gradientZ);
+            float verticalSlope = gradientMagnitude * LayersPerTerrace;
+
+            // Symmetric thermal transfers move material away from above-talus edges.
+            // Flat terrace interiors are exactly unchanged because all four fluxes are zero.
+            float erodedHeight = center.Height;
+            if (_thermalErosionStrength > 0f && center.SpawnBlend < 0.98f)
+            {
+                erodedHeight += ThermalTransfer(center.Height, west.Height);
+                erodedHeight += ThermalTransfer(center.Height, east.Height);
+                erodedHeight += ThermalTransfer(center.Height, south.Height);
+                erodedHeight += ThermalTransfer(center.Height, north.Height);
+            }
+
+            int surfaceHeight = Mathf.RoundToInt(erodedHeight);
+            float cliffSlopeWeight = Mathf.SmoothStep(0.16f, 0.42f, verticalSlope);
+            float cliffWeight = cliffSlopeWeight * center.LayerTransitionWeight *
+                                (1f - center.BroadHillWeight * 0.72f) *
+                                (1f - center.SpawnBlend);
+
+            float layerFraction = center.ContinuousLayer - center.FlatLayer;
+            bool lowSideOfHigherTerrace =
+                layerFraction > 0.015f &&
+                center.FlatLayer < MaximumRegionLayerOffset;
+
+            float distanceToCliffEdge = float.PositiveInfinity;
+            if (lowSideOfHigherTerrace && gradientMagnitude > 0.0001f)
+                distanceToCliffEdge = Mathf.Max(0f, 0.5f - layerFraction) /
+                                       gradientMagnitude;
+
+            float cliffDepth = _cliffOverhangDepth *
+                               Mathf.Lerp(0.55f, 1f, cliffWeight);
+            bool hasOverhang =
+                _cliffOverhangDepth > 0.1f &&
+                lowSideOfHigherTerrace &&
+                cliffWeight > 0.43f &&
+                distanceToCliffEdge < cliffDepth;
+
+            float tangentX = 0f;
+            float tangentZ = 0f;
+            int cliffTopHeight = surfaceHeight;
+            float archCenter = 0f;
+            float archHalfWidth = 0f;
+            float archRise = 0f;
+            bool hasArch = false;
+
+            if (hasOverhang)
+            {
+                tangentX = -gradientZ / gradientMagnitude;
+                tangentZ = gradientX / gradientMagnitude;
+
+                int higherLayer = Mathf.Clamp(
+                    center.FlatLayer + 1,
+                    -MaximumRegionLayerOffset,
+                    MaximumRegionLayerOffset);
+                float highTerraceHeight =
+                    _baseHeight + higherLayer * LayersPerTerrace +
+                    GetLayerDetailNoise(worldX, worldZ, higherLayer) *
+                    center.LayerTransitionWeight * (1f - center.SpawnBlend);
+
+                // If independently displaced terrace layers nearly collide, keep a
+                // small positive lip rather than inverting or deleting the upper surface.
+                float compressedTop = surfaceHeight + 3f + cliffWeight * 3f;
+                float desiredTop = Mathf.Max(highTerraceHeight, compressedTop);
+                float edgeT = Mathf.Clamp01(
+                    distanceToCliffEdge / Mathf.Max(0.001f, cliffDepth));
+                float roundedEdge = Mathf.SmoothStep(0f, 1f, edgeT);
+                cliffTopHeight = Mathf.RoundToInt(
+                    Mathf.Lerp(desiredTop, surfaceHeight + 1f, roundedEdge));
+
+                if (cliffTopHeight > surfaceHeight + 2)
+                {
+                    float tangentCoordinate =
+                        worldX * tangentX + worldZ * tangentZ;
+                    float phase = _seedOffsetCache[25] * 0.0001f * ArchSpacing;
+                    int segment = Mathf.FloorToInt(
+                        (tangentCoordinate + phase) / ArchSpacing);
+                    float segmentCoordinate = segment * ArchSpacing;
+
+                    float centerJitter = SampleNoise(
+                        segmentCoordinate, 17f, 0.083f, 13);
+                    float archChance = SampleNoise(
+                        segmentCoordinate, 71f, 0.037f, 14);
+
+                    archCenter = segmentCoordinate + ArchSpacing * 0.5f -
+                                 phase + (centerJitter - 0.5f) * 12f;
+                    archHalfWidth = 7f + centerJitter * 4f;
+                    archRise = Mathf.Min(
+                        8f,
+                        Mathf.Max(0f, cliffTopHeight - surfaceHeight - 1) * 0.92f);
+                    hasArch = cliffWeight > 0.58f &&
+                              archChance > 0.60f &&
+                              archRise >= 3f;
+                }
+                else
+                {
+                    hasOverhang = false;
+                }
+            }
+
+            TerrainBiome biome = hasOverhang ? TerrainBiome.Cliffs : center.Biome;
+            return new ColumnProfile(
+                biome, surfaceHeight, cliffTopHeight,
+                tangentX, tangentZ, archCenter, archHalfWidth, archRise,
+                hasOverhang, hasArch);
+        }
 
         public int GetSurfaceHeight(int worldX, int worldZ) =>
-            Mathf.RoundToInt(GetSurfaceProfile(worldX, worldZ).Height);
+            GetColumnProfile(worldX, worldZ).HighestSolidHeight;
 
-        /// <summary>
-        /// Samples one voxel using a surface height already computed for its X/Z column.
-        /// Chunk generation uses this to avoid repeating biome and hill noise for all
-        /// sixteen vertical voxels in the same column.
-        /// </summary>
+        /// <summary>Compatibility path for older height-only callers.</summary>
         public VoxelType SampleAtHeight(int worldX, int worldY, int worldZ, int surfaceHeight)
         {
-            if (worldY > surfaceHeight)
-                return VoxelType.Air;
+            ColumnProfile profile = GetColumnProfile(worldX, worldZ);
+            if (profile.SurfaceHeight != surfaceHeight &&
+                profile.HighestSolidHeight != surfaceHeight)
+            {
+                profile = new ColumnProfile(
+                    profile.Biome, surfaceHeight, profile.CliffTopHeight,
+                    profile.CliffTangentX, profile.CliffTangentZ,
+                    profile.ArchCenter, profile.ArchHalfWidth, profile.ArchRise,
+                    profile.HasCliffOverhang, profile.HasArch);
+            }
+            return SampleAtColumnProfile(worldX, worldY, worldZ, profile);
+        }
 
-            // The cave only exists in this vertical band. Avoid its distance and
-            // noise calculations for the other thirteen-plus Y levels in a column.
+        public VoxelType SampleAtColumnProfile(
+            int worldX, int worldY, int worldZ, ColumnProfile profile)
+        {
+            if (worldY > profile.SurfaceHeight)
+            {
+                if (!profile.HasCliffOverhang || worldY > profile.CliffTopHeight)
+                    return VoxelType.Air;
+
+                if (profile.HasArch)
+                {
+                    float tangentCoordinate =
+                        worldX * profile.CliffTangentX +
+                        worldZ * profile.CliffTangentZ;
+                    float normalized = Mathf.Abs(
+                        tangentCoordinate - profile.ArchCenter) /
+                        Mathf.Max(0.001f, profile.ArchHalfWidth);
+                    if (normalized < 1f)
+                    {
+                        float archRoof = profile.SurfaceHeight + 1f +
+                            profile.ArchRise * Mathf.Sqrt(
+                                Mathf.Max(0f, 1f - normalized * normalized));
+                        if (worldY < archRoof)
+                            return VoxelType.Air;
+                    }
+                }
+
+                return worldY >= profile.CliffTopHeight - 1
+                    ? VoxelType.NaturalStone
+                    : VoxelType.DeepRock;
+            }
+
             if (worldY >= -30 && worldY <= -18)
             {
                 float dx = (worldX - _spawnX) / 14f;
@@ -99,14 +317,14 @@ namespace Reclaim.VoxelWorld
                     return VoxelType.Air;
             }
 
-            if (worldY == surfaceHeight)
+            if (worldY == profile.SurfaceHeight)
                 return VoxelType.Grass;
-            if (worldY >= surfaceHeight - 2)
+            if (worldY >= profile.SurfaceHeight - 2)
                 return VoxelType.Dirt;
             return worldY <= -9 ? VoxelType.DeepRock : VoxelType.NaturalStone;
         }
 
-        private SurfaceProfile GetSurfaceProfile(int worldX, int worldZ)
+        private BaseSurfaceProfile GetBaseSurfaceProfile(int worldX, int worldZ)
         {
             float spawnDistance = Vector2.Distance(
                 new Vector2(worldX, worldZ),
@@ -114,61 +332,58 @@ namespace Reclaim.VoxelWorld
 
             if (spawnDistance <= SpawnFlatRadius)
             {
-                return new SurfaceProfile
+                return new BaseSurfaceProfile
                 {
                     Biome = TerrainBiome.Flatlands,
-                    Height = _baseHeight
+                    Height = _baseHeight,
+                    ContinuousLayer = 0f,
+                    FlatLayer = 0,
+                    LayerTransitionWeight = 0f,
+                    BroadHillWeight = 0f,
+                    SpawnBlend = 1f
                 };
             }
 
-            // This low-frequency field assigns flat regions a discrete layer.
-            // Its continuous value is also the bridge height between adjacent terraces.
-            float regionNoise = SampleNoise(
-                worldX, worldZ, _flatRegionFrequency, 1);
-            float continuousLayer = (regionNoise - 0.5f) * 8f;
-            continuousLayer = Mathf.Clamp(
-                continuousLayer, -MaximumRegionLayerOffset, MaximumRegionLayerOffset);
-
+            float continuousLayer = GetContinuousLayerField(worldX, worldZ);
             int flatLayer = Mathf.Clamp(
                 Mathf.RoundToInt(continuousLayer),
                 -MaximumRegionLayerOffset,
                 MaximumRegionLayerOffset);
             float distanceFromFlatCenter = Mathf.Abs(continuousLayer - flatLayer);
 
-            // Terrace centers are genuinely flat. The transition weight rises
-            // towards the midpoint between layer counts and reaches one there.
             float layerTransition = Mathf.SmoothStep(
                 0f, 1f,
                 Mathf.InverseLerp(
                     LayerTransitionStart, LayerTransitionEnd, distanceFromFlatCenter));
 
-            // A separate broad mask creates large rolling-hill regions.
             float biomeField = SampleNoise(
                 worldX, worldZ, _rollingBiomeFrequency, 2);
             float broadHillWeight = Mathf.SmoothStep(
                 0f, 1f, Mathf.InverseLerp(0.60f, 0.76f, biomeField));
 
-            float rollingWeight = Mathf.Max(layerTransition, broadHillWeight);
-            float flatHeight = _baseHeight + flatLayer * LayersPerTerrace;
-            float height = flatHeight;
-            if (rollingWeight > 0f)
-            {
-                float continuousRegionalHeight =
-                    _baseHeight + continuousLayer * LayersPerTerrace;
-                float hillShape = GetRollingHillShape(worldX, worldZ);
-                float rollingHeight =
-                    continuousRegionalHeight + hillShape * _rollingHillAmplitude;
-                height = Mathf.Lerp(flatHeight, rollingHeight, rollingWeight);
-            }
-
-            // Fade the protected spawn plateau into the regional terrain over a
-            // broad radius, rather than ending the flat disk with a hard circular wall.
             float spawnBlend = 1f - Mathf.SmoothStep(
                 0f, 1f, Mathf.InverseLerp(
                     SpawnFlatRadius, SpawnBlendRadius, spawnDistance));
-            height = Mathf.Lerp(height, _baseHeight, spawnBlend);
 
-            // Current terrain supports five regional layer bands, sea level +/- 2.
+            float detailWeight = Mathf.Max(layerTransition, broadHillWeight) *
+                                 (1f - spawnBlend);
+            float layerDetail = GetLayerDetailNoise(worldX, worldZ, flatLayer);
+            float detailOffset = layerDetail * detailWeight;
+
+            float flatHeight =
+                _baseHeight + flatLayer * LayersPerTerrace + detailOffset;
+            float continuousRegionalHeight =
+                _baseHeight + continuousLayer * LayersPerTerrace + detailOffset;
+            float rollingHeight =
+                continuousRegionalHeight +
+                GetRollingHillShape(worldX, worldZ) * _rollingHillAmplitude;
+
+            float rollingWeight = Mathf.Max(layerTransition, broadHillWeight);
+            float height = rollingWeight > 0f
+                ? Mathf.Lerp(flatHeight, rollingHeight, rollingWeight)
+                : flatHeight;
+
+            height = Mathf.Lerp(height, _baseHeight, spawnBlend);
             height = Mathf.Clamp(
                 height,
                 _baseHeight - MaximumRegionLayerOffset * LayersPerTerrace,
@@ -178,29 +393,66 @@ namespace Reclaim.VoxelWorld
                 rollingWeight > SurfaceTransitionEpsilon ||
                 spawnBlend > SurfaceTransitionEpsilon;
 
-            return new SurfaceProfile
+            return new BaseSurfaceProfile
             {
                 Biome = isRolling ? TerrainBiome.RollingHills : TerrainBiome.Flatlands,
-                Height = height
+                Height = height,
+                ContinuousLayer = continuousLayer,
+                FlatLayer = flatLayer,
+                LayerTransitionWeight = layerTransition,
+                BroadHillWeight = broadHillWeight,
+                SpawnBlend = spawnBlend
             };
         }
 
-        /// <summary>
-        /// Long sine-like swells are domain-warped by broad Perlin noise, then
-        /// softened with an oblique second wave and natural low-amplitude variation.
-        /// </summary>
+        private float GetContinuousLayerField(float worldX, float worldZ)
+        {
+            float regionNoise = SampleNoise(
+                worldX, worldZ, _flatRegionFrequency, 1);
+            float broadLayer = (regionNoise - 0.5f) * 8f;
+            float layerWarp = (SampleNoise(
+                worldX, worldZ, _layerWarpFrequency, 0) - 0.5f) *
+                2f * _layerWarpAmplitude;
+
+            return Mathf.Clamp(
+                broadLayer + layerWarp,
+                -MaximumRegionLayerOffset,
+                MaximumRegionLayerOffset);
+        }
+
+        private float GetLayerDetailNoise(int worldX, int worldZ, int layer)
+        {
+            int salt = 10 + Mathf.Clamp(
+                layer + MaximumRegionLayerOffset, 0, 4);
+            return (SampleNoise(
+                worldX, worldZ, _layerDetailFrequency, salt) - 0.5f) *
+                2f * _layerDetailAmplitude;
+        }
+
+        private float ThermalTransfer(float centerHeight, float neighborHeight)
+        {
+            float difference = centerHeight - neighborHeight;
+            if (difference > _thermalErosionTalus)
+                return -Mathf.Min(
+                    0.70f,
+                    (difference - _thermalErosionTalus) * _thermalErosionStrength);
+            if (difference < -_thermalErosionTalus)
+                return Mathf.Min(
+                    0.70f,
+                    (-difference - _thermalErosionTalus) * _thermalErosionStrength);
+            return 0f;
+        }
+
         private float GetRollingHillShape(int worldX, int worldZ)
         {
             float warpX = (SampleNoise(worldX, worldZ, 0.0054f, 3) - 0.5f) * 65f;
             float warpZ = (SampleNoise(worldX, worldZ, 0.0054f, 4) - 0.5f) * 65f;
-
             float x = worldX + warpX;
             float z = worldZ + warpZ;
             float phaseA = x * 0.0168f + z * 0.0066f +
                            GetSeedPhase(5) * 6.2831853f;
             float phaseB = z * 0.0204f - x * 0.0074f +
                            GetSeedPhase(6) * 6.2831853f;
-
             float broadVariation = SampleNoise(worldX, worldZ, 0.0088f, 7) - 0.5f;
             float fineVariation = SampleNoise(worldX, worldZ, 0.026f, 8) - 0.5f;
 
@@ -210,7 +462,10 @@ namespace Reclaim.VoxelWorld
                    fineVariation * 0.12f;
         }
 
-        private float SampleNoise(int worldX, int worldZ, float frequency, int salt)
+        private float SampleNoise(int worldX, int worldZ, float frequency, int salt) =>
+            SampleNoise((float)worldX, (float)worldZ, frequency, salt);
+
+        private float SampleNoise(float worldX, float worldZ, float frequency, int salt)
         {
             float offsetX = _seedOffsetCache[salt * 2 + 1];
             float offsetZ = _seedOffsetCache[salt * 2 + 2];
@@ -219,10 +474,6 @@ namespace Reclaim.VoxelWorld
                 (worldZ + offsetZ) * frequency);
         }
 
-        /// <summary>
-        /// Hash the full 32-bit seed into bounded offsets so large random New World
-        /// seeds retain useful Perlin precision.
-        /// </summary>
         private float GetSeedOffset(int salt)
         {
             unchecked

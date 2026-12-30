@@ -34,6 +34,11 @@ namespace Reclaim.VoxelWorld
         [SerializeField, Min(500f)] private float flatRegionScale = 550f;
         [SerializeField, Min(300f)] private float rollingBiomeScale = 337.5f;
         [SerializeField, Range(0f, 12f)] private float rollingHillAmplitude = 5.5f;
+        [SerializeField, Range(0f, 2f)] private float layerWarpAmplitude = 1.15f;
+        [SerializeField, Range(0f, 5f)] private float layerDetailAmplitude = 2.8f;
+        [SerializeField, Range(0f, 24f)] private float cliffOverhangDepth = 13f;
+        [SerializeField, Range(0f, 0.5f)] private float thermalErosionStrength = 0.18f;
+        [SerializeField, Range(0f, 5f)] private float thermalErosionTalus = 1.35f;
 
         [Header("Saving")]
         [SerializeField, Min(1f)] private float autosaveIntervalSeconds = 25f;
@@ -57,16 +62,17 @@ namespace Reclaim.VoxelWorld
         private readonly Queue<Vector3Int> _loadQueue = new Queue<Vector3Int>();
         private readonly Dictionary<Vector3Int, byte[]> _pendingSaves =
             new Dictionary<Vector3Int, byte[]>();
-        private readonly Dictionary<Vector2Int, int> _surfaceHeightCache =
-            new Dictionary<Vector2Int, int>(512);
+        private readonly Dictionary<Vector2Int, PerlinTerrainGenerator.ColumnProfile> _surfaceHeightCache =
+            new Dictionary<Vector2Int, PerlinTerrainGenerator.ColumnProfile>(512);
         private readonly List<Vector2Int> _staleSurfaceColumns =
             new List<Vector2Int>(128);
         private readonly List<Vector3Int> _missingChunksScratch =
             new List<Vector3Int>(1024);
         private readonly List<Vector3Int> _chunksToUnloadScratch =
             new List<Vector3Int>(128);
-        private readonly int[] _columnSurfaceScratch =
-            new int[VoxelConstants.ChunkSize * VoxelConstants.ChunkSize];
+        private readonly PerlinTerrainGenerator.ColumnProfile[] _columnSurfaceScratch =
+            new PerlinTerrainGenerator.ColumnProfile[
+                VoxelConstants.ChunkSize * VoxelConstants.ChunkSize];
         private readonly Dictionary<Vector3Int, VoxelType> _shapeSampleCacheScratch =
             new Dictionary<Vector3Int, VoxelType>(256);
         private Comparison<Vector3Int> _chunkLoadComparison;
@@ -174,7 +180,12 @@ namespace Reclaim.VoxelWorld
                     spawnX: initialSpawnX, spawnZ: initialSpawnZ,
                     flatRegionScale: flatRegionScale,
                     rollingBiomeScale: rollingBiomeScale,
-                    rollingHillAmplitude: rollingHillAmplitude);
+                    rollingHillAmplitude: rollingHillAmplitude,
+                    layerWarpAmplitude: layerWarpAmplitude,
+                    layerDetailAmplitude: layerDetailAmplitude,
+                    cliffOverhangDepth: cliffOverhangDepth,
+                    thermalErosionStrength: thermalErosionStrength,
+                    thermalErosionTalus: thermalErosionTalus);
             _saveStore = new ChunkSaveStore(worldSeed);
             BuildMaterials();
             _autosaveTimer = autosaveIntervalSeconds;
@@ -259,7 +270,12 @@ namespace Reclaim.VoxelWorld
                     spawnX: initialSpawnX, spawnZ: initialSpawnZ,
                     flatRegionScale: flatRegionScale,
                     rollingBiomeScale: rollingBiomeScale,
-                    rollingHillAmplitude: rollingHillAmplitude);
+                    rollingHillAmplitude: rollingHillAmplitude,
+                    layerWarpAmplitude: layerWarpAmplitude,
+                    layerDetailAmplitude: layerDetailAmplitude,
+                    cliffOverhangDepth: cliffOverhangDepth,
+                    thermalErosionStrength: thermalErosionStrength,
+                    thermalErosionTalus: thermalErosionTalus);
 
             int surface = _terrain.GetSurfaceHeight(initialSpawnX, initialSpawnZ);
 
@@ -590,16 +606,21 @@ namespace Reclaim.VoxelWorld
             return b.y.CompareTo(a.y); // Build surface chunks before deeper layers.
         }
 
-        private int GetCachedSurfaceHeight(int worldX, int worldZ)
+        private PerlinTerrainGenerator.ColumnProfile GetCachedColumnProfile(
+            int worldX, int worldZ)
         {
             Vector2Int key = new Vector2Int(worldX, worldZ);
-            if (_surfaceHeightCache.TryGetValue(key, out int height))
-                return height;
+            if (_surfaceHeightCache.TryGetValue(
+                    key, out PerlinTerrainGenerator.ColumnProfile profile))
+                return profile;
 
-            height = _terrain.GetSurfaceHeight(worldX, worldZ);
-            _surfaceHeightCache.Add(key, height);
-            return height;
+            profile = _terrain.GetColumnProfile(worldX, worldZ);
+            _surfaceHeightCache.Add(key, profile);
+            return profile;
         }
+
+        private int GetCachedSurfaceHeight(int worldX, int worldZ) =>
+            GetCachedColumnProfile(worldX, worldZ).HighestSolidHeight;
 
         private void PruneSurfaceHeightCache()
         {
@@ -673,18 +694,20 @@ namespace Reclaim.VoxelWorld
             Vector3Int origin = chunk.WorldOrigin;
             long terrainFillTimer = VoxelWorldDiagnostics.StartTimer();
 
-            // The terrain surface is a function of X/Z, not Y. Compute it once per
-            // column and reuse the exact rounded result for all sixteen voxels.
-            int[] columnSurfaceHeights = _columnSurfaceScratch;
+            // Compute the complete multi-layer profile once per X/Z column and reuse
+            // it for all sixteen Y voxels. HighestSolidHeight includes cliff lips.
+            PerlinTerrainGenerator.ColumnProfile[] columnProfiles = _columnSurfaceScratch;
             int maximumSurfaceHeight = int.MinValue;
             for (int z = 0; z < VoxelConstants.ChunkSize; z++)
             for (int x = 0; x < VoxelConstants.ChunkSize; x++)
             {
                 int worldX = origin.x + x;
                 int worldZ = origin.z + z;
-                int height = GetCachedSurfaceHeight(worldX, worldZ);
-                columnSurfaceHeights[x + z * VoxelConstants.ChunkSize] = height;
-                if (height > maximumSurfaceHeight) maximumSurfaceHeight = height;
+                PerlinTerrainGenerator.ColumnProfile profile =
+                    GetCachedColumnProfile(worldX, worldZ);
+                columnProfiles[x + z * VoxelConstants.ChunkSize] = profile;
+                if (profile.HighestSolidHeight > maximumSurfaceHeight)
+                    maximumSurfaceHeight = profile.HighestSolidHeight;
             }
 
             if (maximumSurfaceHeight >= origin.y)
@@ -696,9 +719,10 @@ namespace Reclaim.VoxelWorld
                 int worldX = origin.x + x;
                 int worldY = origin.y + y;
                 int worldZ = origin.z + z;
-                int surfaceHeight = columnSurfaceHeights[x + z * VoxelConstants.ChunkSize];
-                VoxelType voxel = _terrain.SampleAtHeight(
-                    worldX, worldY, worldZ, surfaceHeight);
+                PerlinTerrainGenerator.ColumnProfile profile =
+                    columnProfiles[x + z * VoxelConstants.ChunkSize];
+                VoxelType voxel = _terrain.SampleAtColumnProfile(
+                    worldX, worldY, worldZ, profile);
                 if (voxel != VoxelType.Air)
                     chunk.Set(x, y, z, voxel);
             }
@@ -737,9 +761,10 @@ namespace Reclaim.VoxelWorld
                 }
                 else
                 {
-                    int surfaceHeight = GetCachedSurfaceHeight(sampleX, sampleZ);
-                    sampled = _terrain.SampleAtHeight(
-                        sampleX, sampleY, sampleZ, surfaceHeight);
+                    PerlinTerrainGenerator.ColumnProfile profile =
+                        GetCachedColumnProfile(sampleX, sampleZ);
+                    sampled = _terrain.SampleAtColumnProfile(
+                        sampleX, sampleY, sampleZ, profile);
                 }
 
                 shapeSampleCache.Add(samplePosition, sampled);
