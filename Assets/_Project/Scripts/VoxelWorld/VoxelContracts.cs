@@ -25,6 +25,20 @@ namespace Reclaim.VoxelWorld
         Smelter = 20
     }
 
+    /// <summary>
+    /// Terraria-style hammer states stored separately from the block's VoxelType.
+    /// </summary>
+    public enum VoxelHammerState : byte
+    {
+        FullBlock = 0,
+        HalfSlabBottom = 1,
+        HalfSlabTop = 2,
+        RampNorth = 3,
+        RampEast = 4,
+        RampSouth = 5,
+        RampWest = 6
+    }
+
     public static class VoxelConstants
     {
         public const int ChunkSize = 16;
