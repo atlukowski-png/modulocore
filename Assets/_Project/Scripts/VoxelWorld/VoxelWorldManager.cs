@@ -75,6 +75,15 @@ namespace Reclaim.VoxelWorld
                 VoxelConstants.ChunkSize * VoxelConstants.ChunkSize];
         private readonly Dictionary<Vector3Int, VoxelType> _shapeSampleCacheScratch =
             new Dictionary<Vector3Int, VoxelType>(256);
+        private readonly Dictionary<Vector3Int, VoxelHammerState> _transitionHammerStateCacheScratch =
+            new Dictionary<Vector3Int, VoxelHammerState>(128);
+        private readonly VoxelHammerState[] _baseHammerStateScratch =
+            new VoxelHammerState[VoxelConstants.ChunkVolume];
+        private readonly VoxelHammerState[] _transitionHammerOverrideScratch =
+            new VoxelHammerState[VoxelConstants.ChunkVolume];
+        // 0 = no proposal, 1 = one consistent proposal, 2 = conflicting proposals.
+        private readonly byte[] _transitionHammerOverrideFlagsScratch =
+            new byte[VoxelConstants.ChunkVolume];
         private Comparison<Vector3Int> _chunkLoadComparison;
 
         private PerlinTerrainGenerator _terrain;
@@ -687,6 +696,35 @@ namespace Reclaim.VoxelWorld
             }
         }
 
+        private static void RecordTransitionOverride(
+            int worldX, int worldY, int worldZ,
+            VoxelHammerState state,
+            Vector3Int chunkOrigin,
+            VoxelHammerState[] overrideStates,
+            byte[] overrideFlags)
+        {
+            int localX = worldX - chunkOrigin.x;
+            int localY = worldY - chunkOrigin.y;
+            int localZ = worldZ - chunkOrigin.z;
+            if ((uint)localX >= VoxelConstants.ChunkSize ||
+                (uint)localY >= VoxelConstants.ChunkSize ||
+                (uint)localZ >= VoxelConstants.ChunkSize)
+                return;
+
+            int index = VoxelConstants.GetIndex(localX, localY, localZ);
+            byte flag = overrideFlags[index];
+            if (flag == 0)
+            {
+                overrideStates[index] = state;
+                overrideFlags[index] = 1;
+            }
+            else if (overrideStates[index] != state)
+            {
+                // Conflicting pattern matches leave this voxel's base state intact.
+                overrideFlags[index] = 2;
+            }
+        }
+
         private void LoadChunk(Vector3Int coordinate)
         {
             long chunkGenerationTimer = VoxelWorldDiagnostics.StartTimer();
@@ -804,6 +842,114 @@ namespace Reclaim.VoxelWorld
                 if (state != VoxelHammerState.FullBlock)
                     chunk.SetHammerState(x, y, z, state);
             }
+            // Preserve the base eight-vertex classifications, then apply coordinated
+            // three-cell transition rules as a separate final shape-selection pass.
+            for (int y = 0; y < VoxelConstants.ChunkSize; y++)
+            for (int z = 0; z < VoxelConstants.ChunkSize; z++)
+            for (int x = 0; x < VoxelConstants.ChunkSize; x++)
+                _baseHammerStateScratch[VoxelConstants.GetIndex(x, y, z)] =
+                    chunk.GetHammerState(x, y, z);
+
+            Array.Clear(_transitionHammerOverrideFlagsScratch, 0,
+                _transitionHammerOverrideFlagsScratch.Length);
+            _transitionHammerStateCacheScratch.Clear();
+
+            System.Func<int, int, int, bool> isSolidForTransition =
+                (sampleX, sampleY, sampleZ) =>
+                    VoxelConstants.IsSolid(chunkSampler(sampleX, sampleY, sampleZ));
+
+            System.Func<int, int, int, VoxelHammerState> baseHammerSampler =
+                (sampleX, sampleY, sampleZ) =>
+                {
+                    int localX = sampleX - origin.x;
+                    int localY = sampleY - origin.y;
+                    int localZ = sampleZ - origin.z;
+                    if ((uint)localX < VoxelConstants.ChunkSize &&
+                        (uint)localY < VoxelConstants.ChunkSize &&
+                        (uint)localZ < VoxelConstants.ChunkSize)
+                        return _baseHammerStateScratch[
+                            VoxelConstants.GetIndex(localX, localY, localZ)];
+
+                    Vector3Int samplePosition = new Vector3Int(sampleX, sampleY, sampleZ);
+                    if (_transitionHammerStateCacheScratch.TryGetValue(
+                            samplePosition, out VoxelHammerState cachedState))
+                        return cachedState;
+
+                    VoxelHammerState sampledState = VoxelHammerState.FullBlock;
+                    if (VoxelConstants.IsSolid(chunkSampler(sampleX, sampleY, sampleZ)))
+                    {
+                        bool sampleAbove = VoxelConstants.IsSolid(
+                            chunkSampler(sampleX, sampleY + 1, sampleZ));
+                        bool sampleBelow = VoxelConstants.IsSolid(
+                            chunkSampler(sampleX, sampleY - 1, sampleZ));
+                        if (sampleAbove != sampleBelow)
+                        {
+                            VoxelNeighborhood3x3x3 sampleNeighborhood =
+                                VoxelNeighborhood3x3x3.Capture(
+                                    sampleX, sampleY, sampleZ, chunkSampler);
+                            sampledState = VoxelHammerClassifier.Classify(sampleNeighborhood);
+                        }
+                    }
+
+                    _transitionHammerStateCacheScratch.Add(samplePosition, sampledState);
+                    return sampledState;
+                };
+
+            // Scan a one-cell X/Z margin and one lower Y row. This makes each chunk
+            // resolve cross-boundary transition triples from global voxel occupancy,
+            // independent of which neighboring chunk happened to load first.
+            for (int anchorY = origin.y - 1;
+                 anchorY < origin.y + VoxelConstants.ChunkSize;
+                 anchorY++)
+            for (int anchorZ = origin.z - 1;
+                 anchorZ <= origin.z + VoxelConstants.ChunkSize;
+                 anchorZ++)
+            for (int anchorX = origin.x - 1;
+                 anchorX <= origin.x + VoxelConstants.ChunkSize;
+                 anchorX++)
+            {
+                VoxelHammerState anchorBase =
+                    baseHammerSampler(anchorX, anchorY, anchorZ);
+                if (!VoxelHammerTransitionRules.IsFloorOrCeilingInnerCorner(anchorBase))
+                    continue;
+
+                for (int direction = 0; direction < 4; direction++)
+                {
+                    if (!VoxelHammerTransitionRules.TryBuildAscendingCornerTransition(
+                            anchorX, anchorY, anchorZ, direction,
+                            isSolidForTransition, baseHammerSampler,
+                            out VoxelHammerState anchorShape,
+                            out VoxelHammerState lowerShape,
+                            out VoxelHammerState upperShape))
+                        continue;
+
+                    int dx = direction == 1 ? 1 : direction == 3 ? -1 : 0;
+                    int dz = direction == 0 ? 1 : direction == 2 ? -1 : 0;
+                    RecordTransitionOverride(
+                        anchorX, anchorY, anchorZ, anchorShape,
+                        origin, _transitionHammerOverrideScratch,
+                        _transitionHammerOverrideFlagsScratch);
+                    RecordTransitionOverride(
+                        anchorX + dx, anchorY, anchorZ + dz, lowerShape,
+                        origin, _transitionHammerOverrideScratch,
+                        _transitionHammerOverrideFlagsScratch);
+                    RecordTransitionOverride(
+                        anchorX + dx, anchorY + 1, anchorZ + dz, upperShape,
+                        origin, _transitionHammerOverrideScratch,
+                        _transitionHammerOverrideFlagsScratch);
+                }
+            }
+
+            for (int y = 0; y < VoxelConstants.ChunkSize; y++)
+            for (int z = 0; z < VoxelConstants.ChunkSize; z++)
+            for (int x = 0; x < VoxelConstants.ChunkSize; x++)
+            {
+                int index = VoxelConstants.GetIndex(x, y, z);
+                if (_transitionHammerOverrideFlagsScratch[index] == 1)
+                    chunk.SetHammerState(
+                        x, y, z, _transitionHammerOverrideScratch[index]);
+            }
+
             VoxelWorldDiagnostics.RecordShapeClassificationMs(
                 VoxelWorldDiagnostics.ElapsedMilliseconds(shapeClassificationTimer));
             }

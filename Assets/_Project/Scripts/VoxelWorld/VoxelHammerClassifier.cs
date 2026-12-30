@@ -152,4 +152,201 @@ namespace Reclaim.VoxelWorld
             return mask;
         }
     }
+
+
+    /// <summary>
+    /// Narrow, deterministic shape-transition overrides. Add each future edge case
+    /// as a separate pattern here; keep the base eight-vertex lookup unchanged.
+    /// </summary>
+    public static class VoxelHammerTransitionRules
+    {
+        // Cardinal directions are ordered North, East, South, West.
+        private static readonly int[] DirectionX = { 0, 1, 0, -1 };
+        private static readonly int[] DirectionZ = { 1, 0, -1, 0 };
+
+        /// <summary>
+        /// Matches an ascending three-cell corner sequence:
+        /// A = exposed inner/L corner; B = solid cell beside A; C = cardinal
+        /// ramp directly above B, rising in the A-to-B direction.
+        ///
+        /// A -> cardinal ramp; B -> inner/L corner; C -> outer/point triangle.
+        /// This pattern is mirrored for cave ceilings.
+        /// </summary>
+        public static bool TryBuildAscendingCornerTransition(
+            int anchorX, int anchorY, int anchorZ, int direction,
+            Func<int, int, int, bool> isSolid,
+            Func<int, int, int, VoxelHammerState> getBaseState,
+            out VoxelHammerState anchorShape,
+            out VoxelHammerState lowerShape,
+            out VoxelHammerState upperShape)
+        {
+            anchorShape = VoxelHammerState.FullBlock;
+            lowerShape = VoxelHammerState.FullBlock;
+            upperShape = VoxelHammerState.FullBlock;
+
+            if ((uint)direction >= 4u || isSolid == null || getBaseState == null)
+                return false;
+
+            int dx = DirectionX[direction];
+            int dz = DirectionZ[direction];
+            int lowerX = anchorX + dx;
+            int lowerY = anchorY;
+            int lowerZ = anchorZ + dz;
+            int upperX = lowerX;
+            int upperY = lowerY + 1;
+            int upperZ = lowerZ;
+
+            if (!isSolid(lowerX, lowerY, lowerZ))
+                return false;
+
+            VoxelHammerState anchorBase = getBaseState(anchorX, anchorY, anchorZ);
+            VoxelHammerState upperBase = getBaseState(upperX, upperY, upperZ);
+
+            if (!TryGetInnerCorner(anchorBase, out bool ceiling, out int anchorCorner) ||
+                !TryGetCardinalRamp(upperBase, out bool upperCeiling, out int upperDirection) ||
+                ceiling != upperCeiling || upperDirection != direction)
+                return false;
+
+            GetCornerCoordinates(anchorCorner, out int anchorCornerX, out int anchorCornerZ);
+            if (!IsCornerOnDirectionEdge(anchorCornerX, anchorCornerZ, direction))
+                return false;
+
+            // Translate the shared A/B world vertex to B/C-local coordinates.
+            int lowerCornerX = anchorCornerX - dx;
+            int lowerCornerZ = anchorCornerZ - dz;
+            if ((uint)lowerCornerX > 1u || (uint)lowerCornerZ > 1u)
+                return false;
+
+            int sharedCorner = GetCornerIndex(lowerCornerX, lowerCornerZ);
+            int oppositeDirection = (direction + 2) & 3;
+
+            anchorShape = GetCardinalRampState(ceiling, oppositeDirection);
+            lowerShape = GetInnerCornerState(ceiling, sharedCorner);
+            upperShape = GetOuterCornerState(ceiling, sharedCorner);
+            return anchorShape != VoxelHammerState.FullBlock &&
+                   lowerShape != VoxelHammerState.FullBlock &&
+                   upperShape != VoxelHammerState.FullBlock;
+        }
+
+        public static bool IsFloorOrCeilingInnerCorner(VoxelHammerState state)
+        {
+            return (state >= VoxelHammerState.RampInnerNorthEast &&
+                    state <= VoxelHammerState.RampInnerNorthWest) ||
+                   (state >= VoxelHammerState.RampCeilingInnerNorthEast &&
+                    state <= VoxelHammerState.RampCeilingInnerNorthWest);
+        }
+
+        private static bool TryGetInnerCorner(
+            VoxelHammerState state, out bool ceiling, out int cornerIndex)
+        {
+            ceiling = false;
+            switch (state)
+            {
+                case VoxelHammerState.RampInnerNorthEast: cornerIndex = 6; return true;
+                case VoxelHammerState.RampInnerSouthEast: cornerIndex = 5; return true;
+                case VoxelHammerState.RampInnerSouthWest: cornerIndex = 4; return true;
+                case VoxelHammerState.RampInnerNorthWest: cornerIndex = 7; return true;
+                case VoxelHammerState.RampCeilingInnerNorthEast: ceiling = true; cornerIndex = 6; return true;
+                case VoxelHammerState.RampCeilingInnerSouthEast: ceiling = true; cornerIndex = 5; return true;
+                case VoxelHammerState.RampCeilingInnerSouthWest: ceiling = true; cornerIndex = 4; return true;
+                case VoxelHammerState.RampCeilingInnerNorthWest: ceiling = true; cornerIndex = 7; return true;
+                default: cornerIndex = -1; return false;
+            }
+        }
+
+        private static bool TryGetCardinalRamp(
+            VoxelHammerState state, out bool ceiling, out int direction)
+        {
+            ceiling = false;
+            switch (state)
+            {
+                case VoxelHammerState.RampNorth: direction = 0; return true;
+                case VoxelHammerState.RampEast: direction = 1; return true;
+                case VoxelHammerState.RampSouth: direction = 2; return true;
+                case VoxelHammerState.RampWest: direction = 3; return true;
+                case VoxelHammerState.RampCeilingNorth: ceiling = true; direction = 0; return true;
+                case VoxelHammerState.RampCeilingEast: ceiling = true; direction = 1; return true;
+                case VoxelHammerState.RampCeilingSouth: ceiling = true; direction = 2; return true;
+                case VoxelHammerState.RampCeilingWest: ceiling = true; direction = 3; return true;
+                default: direction = -1; return false;
+            }
+        }
+
+        private static bool IsCornerOnDirectionEdge(int x, int z, int direction)
+        {
+            switch (direction)
+            {
+                case 0: return z == 1;
+                case 1: return x == 1;
+                case 2: return z == 0;
+                default: return x == 0;
+            }
+        }
+
+        private static void GetCornerCoordinates(int cornerIndex, out int x, out int z)
+        {
+            switch (cornerIndex)
+            {
+                case 4: x = 0; z = 0; return;
+                case 5: x = 1; z = 0; return;
+                case 6: x = 1; z = 1; return;
+                default: x = 0; z = 1; return;
+            }
+        }
+
+        private static int GetCornerIndex(int x, int z)
+        {
+            if (z == 0) return x == 0 ? 4 : 5;
+            return x == 0 ? 7 : 6;
+        }
+
+        private static VoxelHammerState GetCardinalRampState(bool ceiling, int direction)
+        {
+            return (VoxelHammerState)((ceiling ? 7 : 3) + direction);
+        }
+
+        private static VoxelHammerState GetInnerCornerState(bool ceiling, int cornerIndex)
+        {
+            if (ceiling)
+            {
+                switch (cornerIndex)
+                {
+                    case 4: return VoxelHammerState.RampCeilingInnerSouthWest;
+                    case 5: return VoxelHammerState.RampCeilingInnerSouthEast;
+                    case 6: return VoxelHammerState.RampCeilingInnerNorthEast;
+                    default: return VoxelHammerState.RampCeilingInnerNorthWest;
+                }
+            }
+
+            switch (cornerIndex)
+            {
+                case 4: return VoxelHammerState.RampInnerSouthWest;
+                case 5: return VoxelHammerState.RampInnerSouthEast;
+                case 6: return VoxelHammerState.RampInnerNorthEast;
+                default: return VoxelHammerState.RampInnerNorthWest;
+            }
+        }
+
+        private static VoxelHammerState GetOuterCornerState(bool ceiling, int cornerIndex)
+        {
+            if (ceiling)
+            {
+                switch (cornerIndex)
+                {
+                    case 4: return VoxelHammerState.RampCeilingOuterNorthEast;
+                    case 5: return VoxelHammerState.RampCeilingOuterNorthWest;
+                    case 6: return VoxelHammerState.RampCeilingOuterSouthWest;
+                    default: return VoxelHammerState.RampCeilingOuterSouthEast;
+                }
+            }
+
+            switch (cornerIndex)
+            {
+                case 4: return VoxelHammerState.RampOuterNorthEast;
+                case 5: return VoxelHammerState.RampOuterNorthWest;
+                case 6: return VoxelHammerState.RampOuterSouthWest;
+                default: return VoxelHammerState.RampOuterSouthEast;
+            }
+        }
+    }
 }

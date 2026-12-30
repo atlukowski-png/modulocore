@@ -54,6 +54,24 @@ The table contains 256 entries, one for every possible 8-bit mask. Each entry st
 - The 3x3x3 capture samples global voxel coordinates across chunk boundaries, so all cells sharing a world-space vertex see the same occupancy.
 - The raw mask may mark vertices on both rings. This is expected at thin or isolated surfaces: the orientation-specific lookup deforms only the exposed ring and keeps the opposite ring anchored.
 
+## Shape transition overrides
+
+The base 8-bit vertex-mask lookup remains unchanged. After base states are classified, a deterministic transition pass scans a one-cell X/Z margin and one lower Y row so a matched pattern can cross chunk boundaries.
+
+The first override recognizes an ascending three-cell corner sequence in either floor or cave-ceiling orientation:
+
+- **A (anchor):** an inner/L corner whose special corner lies on the cardinal edge facing B.
+- **B (lower support):** the solid voxel immediately beside A.
+- **C (upper ramp):** the voxel directly above B, classified as a cardinal ramp rising in the A-to-B direction.
+
+When the complete pattern matches, all three shapes change together:
+
+- A -> cardinal ramp whose high edge points away from B.
+- B -> inner/L corner at the shared A/B corner.
+- C -> outer/point triangle at the corresponding corner.
+
+The rule is mirrored for cave ceilings. Ramp direction, corner orientation, and shared-edge position must all agree. If overlapping rules propose different states for the same voxel, that voxel keeps its base lookup result. Future edge cases can be added as separate deterministic pattern rules in `VoxelHammerTransitionRules` without changing the base lookup.
+
 ## Geometry and persistence
 
 Generated corner layouts encode four ternary corner heights in one VoxelHammerState byte (0 = base, 1 = half, 2 = top). Existing manual states 0-26 are unchanged. Generated floor and ceiling packed ranges are appended as values 27-188. ChunkData still stores 4096 voxel bytes plus 4096 shape bytes, so chunk save version 2 and its 8192-byte payload are unchanged.
