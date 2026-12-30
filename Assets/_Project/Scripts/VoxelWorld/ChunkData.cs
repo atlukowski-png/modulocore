@@ -55,7 +55,7 @@ namespace Reclaim.VoxelWorld
         {
             ValidateLocalCoordinate(x, y, z);
             int index = VoxelConstants.GetIndex(x, y, z);
-            byte value = (byte)state;
+            byte value = (byte)(state < VoxelHammerState.Count ? state : VoxelHammerState.FullBlock);
             if (_hammerStates[index] == value)
                 return false;
             _hammerStates[index] = value;
@@ -99,7 +99,7 @@ namespace Reclaim.VoxelWorld
             Buffer.BlockCopy(data, _voxels.Length, _hammerStates, 0, _hammerStates.Length);
             for (int i = 0; i < _hammerStates.Length; i++)
             {
-                if (_hammerStates[i] > (byte)VoxelHammerState.RampWest ||
+                if (_hammerStates[i] >= (byte)VoxelHammerState.Count ||
                     _voxels[i] == (byte)VoxelType.Air ||
                     _voxels[i] == (byte)VoxelType.Water)
                     _hammerStates[i] = (byte)VoxelHammerState.FullBlock;

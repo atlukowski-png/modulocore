@@ -485,21 +485,6 @@ namespace Reclaim.VoxelWorld
         {
             var chunk = new ChunkData(coordinate);
             Vector3Int origin = chunk.WorldOrigin;
-            var surfaceHeights = new int[VoxelConstants.ChunkSize, VoxelConstants.ChunkSize];
-            var surfaceShapes = new VoxelHammerState[VoxelConstants.ChunkSize, VoxelConstants.ChunkSize];
-
-            // Surface height and hammer state depend only on X/Z. Cache each column once
-            // instead of re-evaluating four neighboring height fields for every solid voxel.
-            for (int z = 0; z < VoxelConstants.ChunkSize; z++)
-            for (int x = 0; x < VoxelConstants.ChunkSize; x++)
-            {
-                int worldX = origin.x + x;
-                int worldZ = origin.z + z;
-                surfaceHeights[x, z] = _terrain.GetSurfaceHeight(worldX, worldZ);
-                surfaceShapes[x, z] = _terrain.GetHammerState(
-                    worldX, surfaceHeights[x, z], worldZ);
-            }
-
             for (int y = 0; y < VoxelConstants.ChunkSize; y++)
             for (int z = 0; z < VoxelConstants.ChunkSize; z++)
             for (int x = 0; x < VoxelConstants.ChunkSize; x++)
@@ -508,13 +493,35 @@ namespace Reclaim.VoxelWorld
                 int worldY = origin.y + y;
                 int worldZ = origin.z + z;
                 VoxelType voxel = _terrain.Sample(worldX, worldY, worldZ);
-                if (voxel == VoxelType.Air)
-                    continue;
+                if (voxel != VoxelType.Air)
+                    chunk.Set(x, y, z, voxel);
+            }
 
-                chunk.Set(x, y, z, voxel);
-                if (worldY == surfaceHeights[x, z] &&
-                    surfaceShapes[x, z] != VoxelHammerState.FullBlock)
-                    chunk.SetHammerState(x, y, z, surfaceShapes[x, z]);
+            System.Func<int, int, int, VoxelType> chunkSampler = (sampleX, sampleY, sampleZ) =>
+            {
+                int localX = sampleX - origin.x;
+                int localY = sampleY - origin.y;
+                int localZ = sampleZ - origin.z;
+                if ((uint)localX < VoxelConstants.ChunkSize &&
+                    (uint)localY < VoxelConstants.ChunkSize &&
+                    (uint)localZ < VoxelConstants.ChunkSize)
+                    return chunk.Get(localX, localY, localZ);
+                return _terrain.Sample(sampleX, sampleY, sampleZ);
+            };
+
+            // Classify all generated exposed surfaces, not only the world-height surface.
+            // This deliberately includes cave floors and cave ceilings for visual testing.
+            for (int y = 0; y < VoxelConstants.ChunkSize; y++)
+            for (int z = 0; z < VoxelConstants.ChunkSize; z++)
+            for (int x = 0; x < VoxelConstants.ChunkSize; x++)
+            {
+                if (!VoxelConstants.IsSolid(chunk.Get(x, y, z)))
+                    continue;
+                Vector3Int worldPosition = origin + new Vector3Int(x, y, z);
+                VoxelHammerState state = _terrain.GetHammerState(
+                    worldPosition.x, worldPosition.y, worldPosition.z, chunkSampler);
+                if (state != VoxelHammerState.FullBlock)
+                    chunk.SetHammerState(x, y, z, state);
             }
 
             // A not-yet-written unload snapshot takes precedence over the disk copy.

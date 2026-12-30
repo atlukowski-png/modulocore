@@ -445,7 +445,7 @@ namespace Reclaim.Game
 
             VoxelHammerState current = _world.GetHammerState(position);
             VoxelHammerState next = (VoxelHammerState)(
-                ((int)current + 1) % ((int)VoxelHammerState.RampWest + 1));
+                ((int)current + 1) % (int)VoxelHammerState.Count);
             if (_world.TrySetHammerState(position, next))
                 _world.SaveNow();
         }
@@ -462,7 +462,7 @@ namespace Reclaim.Game
 
             VoxelHammerState current = _world.GetHammerState(position);
             VoxelHammerState next = (VoxelHammerState)(
-                ((int)current + 1) % ((int)VoxelHammerState.RampWest + 1));
+                ((int)current + 1) % (int)VoxelHammerState.Count);
             if (_world.TrySetHammerState(position, next))
                 _world.SaveNow();
         }

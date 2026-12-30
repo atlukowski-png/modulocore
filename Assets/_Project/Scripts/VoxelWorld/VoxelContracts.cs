@@ -36,7 +36,28 @@ namespace Reclaim.VoxelWorld
         RampNorth = 3,
         RampEast = 4,
         RampSouth = 5,
-        RampWest = 6
+        RampWest = 6,
+        RampCeilingNorth = 7,
+        RampCeilingEast = 8,
+        RampCeilingSouth = 9,
+        RampCeilingWest = 10,
+        RampInnerNorthEast = 11,
+        RampInnerSouthEast = 12,
+        RampInnerSouthWest = 13,
+        RampInnerNorthWest = 14,
+        RampOuterNorthEast = 15,
+        RampOuterSouthEast = 16,
+        RampOuterSouthWest = 17,
+        RampOuterNorthWest = 18,
+        RampCeilingInnerNorthEast = 19,
+        RampCeilingInnerSouthEast = 20,
+        RampCeilingInnerSouthWest = 21,
+        RampCeilingInnerNorthWest = 22,
+        RampCeilingOuterNorthEast = 23,
+        RampCeilingOuterSouthEast = 24,
+        RampCeilingOuterSouthWest = 25,
+        RampCeilingOuterNorthWest = 26,
+        Count = 27
     }
 
     public static class VoxelConstants

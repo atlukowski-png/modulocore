@@ -36,7 +36,7 @@ Project Reclaim is a Unity 6.7 first-person factory-automation, voxel-world, and
 | Select factory layer | Page Up / Page Down |
 | Place / remove factory machine in build mode | Left / right mouse button |
 | Save world and inventory now | F5 |
-| Unlock cursor | Escape |
+| Hammer voxel shape | H / middle mouse |\n| Unlock cursor | Escape |
 | Re-lock cursor | Left click while unlocked |
 
 ## Streaming and persistence
@@ -112,8 +112,8 @@ Factory save format v4 persists smelter input/output buffers, processing time re
 
 ## Hammerable voxel geometry, factory elbows, and placement ghosts
 
-- Hammer states are geometry settings of the existing block, not additional block types: Full Block, Bottom Half Slab, Top Half Slab, and four directional ramps. Press H in first-person mode or middle mouse in first-person/top-down factory mode to cycle a solid non-factory block. Material and VoxelType remain unchanged.
-- Procedural terrain assigns ramps to exposed land-surface blocks adjacent to a one-voxel lower column. Shape state is persisted alongside voxel type in chunk save v2; v1 chunk saves still load as full blocks.
+- Hammer states are geometry settings of the existing block, not additional block types: Full Block, Bottom/Top Half Slabs, four floor ramps, four mirrored cave-ceiling ramps, and inner/outer corner ramps in all four orientations (with ceiling-mirrored corner variants). Press H in first-person mode or middle mouse in first-person/top-down factory mode to cycle a solid non-factory block. Material and VoxelType remain unchanged.
+- Procedural generation assigns slabs, directional ramps, and inner/outer corner ramps to exposed floor surfaces and cave ceilings based on four-way horizontal adjacency and vertical support. Shape state is persisted alongside voxel type in chunk save v2; v1 chunk saves still load as full blocks.
 - Conveyor belts use an L-shaped elbow model when exactly one incoming belt feeds the cell from a perpendicular side; its blue port is the side input and orange path points to the forward output.
 - New factory machinery faces its orange output toward the player on placement. Aim at an existing machine and press R to rotate it clockwise; in top-down build mode R targets the cursor cell on the selected layer.
 - Block and factory placement ghosts are 80% scale and 50% alpha. Ordinary block ghosts use the same voxel texture/material, while factory ghosts use the actual procedural machine models.
