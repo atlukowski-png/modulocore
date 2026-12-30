@@ -14,8 +14,10 @@ The manager captures the complete 3x3x3 neighborhood centered on each candidate 
 
 The 3x3x3 stencil is evaluated against all eight geometric vertices of the center voxel. For each vertex, inspect the eight voxel cells sharing that exact world-space point (the 2x2x2 cell neighborhood around the vertex). Count cells for which `VoxelConstants.IsSolid` is true; Air and Water do not count.
 
-- Fewer than four shared solid voxels -> set this vertex's bit (deform it).
-- Four or more shared solid voxels -> leave this vertex unchanged.
+- Fewer than five shared solid voxels -> set this vertex's bit (deform it).
+- Five or more shared solid voxels -> leave this vertex unchanged.
+
+This is the diagonal-wall reach setting: a vertex with exactly four solid neighbors now deforms too. It pushes the selected shape farther into a diagonal wall, allowing the baked lookup to promote a full block into a corner and a shallower corner/ramp mask into a pointier outer-corner shape. The threshold is shared by floors and cave ceilings.
 
 The eight bits use the exact `ChunkMesher.CreateShapeCorners` order:
 
@@ -82,7 +84,7 @@ Manual H/middle-mouse hammer cycling stops at manual state 26. Hammering a gener
 
 ## Rule validation cases
 
-The 3x3x3 stencil was tested with representative floor and ceiling neighborhoods. The tested mask-to-shape outcomes are:
+The 3x3x3 stencil was tested with representative floor and ceiling neighborhoods using the five-of-eight support threshold. The tested mask-to-shape outcomes are:
 
 | Neighborhood | 8-bit mask | Floor result | Ceiling result |
 |---|---:|---|---|
@@ -92,7 +94,7 @@ The 3x3x3 stencil was tested with representative floor and ceiling neighborhoods
 | One cardinal support missing | `0x60` (floor) / `0x06` (ceiling) | Cardinal ramp | Mirrored cardinal ramp |
 | Opposite diagonal supports missing | `0x50` (floor) / `0x05` (ceiling) | Packed diagonal corners | Packed diagonal corners |
 
-All eight vertex checks run for every eligible voxel. A floor lookup uses the top-ring deformation pattern and keeps the bottom ring anchored; a ceiling lookup uses the bottom-ring pattern and keeps the top ring anchored. This is why an isolated surface can safely become a half-slab even if the support count is also low around vertices on its anchored ring.
+All eight vertex checks run for every eligible voxel. The threshold is five solid neighbors out of eight, so exactly-four support vertices now set deformation bits. A floor lookup uses the top-ring deformation pattern and keeps the bottom ring anchored; a ceiling lookup uses the bottom-ring pattern and keeps the top ring anchored. This is why an isolated surface can safely become a half-slab even if the support count is also low around vertices on its anchored ring.
 
 The table contains both floor and ceiling results for all 256 possible raw masks. The entries were checked against the 26 existing manual shape layouts: all 26 shapes have matching deformation masks; the two opposite-diagonal patterns use the existing packed-corner encoding. Every output byte is within the existing state range 0-188. These are deterministic source-side neighborhood and lookup checks, not a Unity 6.7 compile, rendered-mesh, collider, or Play Mode test.
 

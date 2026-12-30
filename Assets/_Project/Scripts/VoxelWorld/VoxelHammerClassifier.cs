@@ -53,7 +53,7 @@ namespace Reclaim.VoxelWorld
     /// </summary>
     public static class VoxelHammerClassifier
     {
-        private const int MinimumSharedSolidVoxels = 4;
+        private const int MinimumSharedSolidVoxels = 5;
 
         // Each 16-bit entry stores both orientations for the same raw 8-bit mask:
         // low byte = floor state (top-ring bits), high byte = ceiling state
@@ -122,7 +122,7 @@ namespace Reclaim.VoxelWorld
         /// <summary>
         /// Bit order matches ChunkMesher.CreateShapeCorners exactly:
         /// bottom SW, SE, NE, NW = bits 0..3; top SW, SE, NE, NW = bits 4..7.
-        /// A vertex is marked for deformation when fewer than four of the eight
+        /// A vertex is marked for deformation when fewer than five of the eight
         /// surrounding voxels sharing that world-space vertex are solid.
         /// </summary>
         private static byte BuildVertexDeformationMask(VoxelNeighborhood3x3x3 n)
