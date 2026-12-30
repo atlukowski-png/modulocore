@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using Unity.Burst;
+using Unity.Collections;
+using Unity.Jobs;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -47,6 +50,83 @@ namespace Reclaim.VoxelWorld
         /// lists into native mesh buffers, so these managed lists can be cleared and
         /// reused for the next sequential chunk build instead of allocating per chunk.
         /// </summary>
+        [BurstCompile(FloatPrecision.Standard, FloatMode.Fast)]
+        private struct BuildBinaryFaceRowsJob : IJobFor
+        {
+            [ReadOnly] public NativeArray<byte> BlockKinds;
+            [WriteOnly] public NativeArray<uint> FaceRows;
+            public int Size;
+            public bool OnlyBoundarySlices;
+
+            public void Execute(int rowIndex)
+            {
+                int sliceAndFace = rowIndex / Size;
+                int face = sliceAndFace / Size;
+                int slice = sliceAndFace - face * Size;
+                int v = rowIndex - sliceAndFace * Size;
+                FaceRows[rowIndex] = 0u;
+
+                if (OnlyBoundarySlices)
+                {
+                    int boundarySlice = face == 0 || face == 2 || face == 4
+                        ? Size - 1 : 0;
+                    if (slice != boundarySlice) return;
+                }
+
+                ushort visibleMask = 0;
+                ushort shapeCheckMask = 0;
+                for (int u = 0; u < Size; u++)
+                {
+                    int localX, localY, localZ;
+                    if (face <= 1)
+                    {
+                        localX = slice; localY = v; localZ = u;
+                    }
+                    else if (face <= 3)
+                    {
+                        localX = u; localY = slice; localZ = v;
+                    }
+                    else
+                    {
+                        localX = u; localY = v; localZ = slice;
+                    }
+
+                    int voxelIndex = localX + localZ * Size + localY * Size * Size;
+                    byte currentKind = BlockKinds[voxelIndex];
+                    if (currentKind == 0 || currentKind == ShapedSolidMarker) continue;
+
+                    int nx = localX, ny = localY, nz = localZ;
+                    switch (face)
+                    {
+                        case 0: nx++; break;
+                        case 1: nx--; break;
+                        case 2: ny++; break;
+                        case 3: ny--; break;
+                        case 4: nz++; break;
+                        default: nz--; break;
+                    }
+
+                    bool inside = nx >= 0 && nx < Size &&
+                                  ny >= 0 && ny < Size &&
+                                  nz >= 0 && nz < Size;
+                    bool requiresShapeCheck = !inside;
+                    if (inside)
+                    {
+                        byte neighbor = BlockKinds[nx + nz * Size + ny * Size * Size];
+                        if (neighbor > 0 && neighbor < ShapedSolidMarker)
+                            continue;
+                        requiresShapeCheck = neighbor == ShapedSolidMarker;
+                    }
+
+                    ushort bit = (ushort)(1u << u);
+                    visibleMask |= bit;
+                    if (requiresShapeCheck) shapeCheckMask |= bit;
+                }
+
+                FaceRows[rowIndex] = (uint)visibleMask | ((uint)shapeCheckMask << 16);
+            }
+        }
+
         private sealed class MeshBuildBuffers
         {
             public readonly List<Vector3> Vertices;
@@ -93,18 +173,31 @@ namespace Reclaim.VoxelWorld
         private static readonly MeshBuildBuffers WaterBuffers =
             new MeshBuildBuffers(1, 2048, 1536);
 
-        // Reused classification, mask, and polygon storage keep greedy builds allocation-free.
-        private static readonly byte[] GreedyVoxelKeys =
-            new byte[VoxelConstants.ChunkVolume];
-        private static readonly byte[] GreedyFaceMask =
-            new byte[VoxelConstants.ChunkSize * VoxelConstants.ChunkSize];
+        // Full blocks store material IDs 1..14. Solid shaped voxels use 255.
+        private const byte ShapedSolidMarker = byte.MaxValue;
+        private const int BurstFaceRowCount =
+            6 * VoxelConstants.ChunkSize * VoxelConstants.ChunkSize;
+        private static readonly byte[] GreedyVoxelKeys = new byte[VoxelConstants.ChunkVolume];
+        private static readonly byte[] GreedyBlockKinds = new byte[VoxelConstants.ChunkVolume];
+        private static readonly uint[] GreedyFaceRows = new uint[BurstFaceRowCount];
+        private static readonly ushort[] GreedyMaterialRows =
+            new ushort[VoxelMaterialCatalog.Count * VoxelConstants.ChunkSize];
         private static readonly Vector3[] GreedyQuadScratch = new Vector3[4];
+        private static NativeArray<byte> BurstBlockKinds;
+        private static NativeArray<uint> BurstFaceRows;
+        private static bool _burstPathDisabled;
+        private static bool _burstFailureLogged;
 
         public static int LastGreedySourceFaces { get; private set; }
         public static int LastGreedyQuads { get; private set; }
         public static int LastGreedyVerticesSaved { get; private set; }
         public static int LastGreedyTrianglesSaved { get; private set; }
         public static bool LastUsedSolidChunkFastPath { get; private set; }
+        public static bool LastBurstJobUsed { get; private set; }
+        public static bool LastBurstCompilerEnabled { get; private set; }
+        public static float LastBurstJobMilliseconds { get; private set; }
+        public static int LastBurstTaskCount { get; private set; }
+        public static int LastBinaryVisibleFaces { get; private set; }
 
         private static void ResetGreedyMetrics()
         {
@@ -113,6 +206,11 @@ namespace Reclaim.VoxelWorld
             LastGreedyVerticesSaved = 0;
             LastGreedyTrianglesSaved = 0;
             LastUsedSolidChunkFastPath = false;
+            LastBurstJobUsed = false;
+            LastBurstCompilerEnabled = BurstCompiler.IsEnabled;
+            LastBurstJobMilliseconds = 0f;
+            LastBurstTaskCount = 0;
+            LastBinaryVisibleFaces = 0;
         }
 
         private static readonly Vector3[][] ShapeCornerCache = BuildShapeCornerCache();
@@ -196,39 +294,66 @@ namespace Reclaim.VoxelWorld
             Vector3Int origin = chunk.WorldOrigin;
             bool fullySolidFullBlockChunk = true;
             int fullBlockVoxelCount = 0;
+
+            // Classify into compact byte keys. Only unmanaged data crosses into Burst.
             for (int y = 0; y < VoxelConstants.ChunkSize; y++)
             for (int z = 0; z < VoxelConstants.ChunkSize; z++)
             for (int x = 0; x < VoxelConstants.ChunkSize; x++)
             {
+                int index = x + z * VoxelConstants.ChunkSize +
+                            y * VoxelConstants.ChunkSize * VoxelConstants.ChunkSize;
                 VoxelType voxel = chunk.Get(x, y, z);
-                if (!VoxelConstants.IsSolid(voxel) || IsStandaloneFactoryModel(voxel))
+                if (!VoxelConstants.IsSolid(voxel))
                 {
                     fullySolidFullBlockChunk = false;
                     continue;
                 }
 
-                Vector3Int worldCell = origin + new Vector3Int(x, y, z);
-                Vector3 localOrigin = new Vector3(x, y, z);
                 VoxelHammerState state = chunk.GetHammerState(x, y, z);
-                if (state == VoxelHammerState.FullBlock)
+                if (!IsStandaloneFactoryModel(voxel) &&
+                    state == VoxelHammerState.FullBlock)
                 {
-                    int key = GetMaterialIndex(voxel) + 1;
-                    GreedyVoxelKeys[x + z * VoxelConstants.ChunkSize +
-                        y * VoxelConstants.ChunkSize * VoxelConstants.ChunkSize] = (byte)key;
+                    byte key = (byte)(GetMaterialIndex(voxel) + 1);
+                    GreedyVoxelKeys[index] = key;
+                    GreedyBlockKinds[index] = key;
                     fullBlockVoxelCount++;
                 }
                 else
                 {
+                    GreedyBlockKinds[index] = ShapedSolidMarker;
                     fullySolidFullBlockChunk = false;
-                    List<int> materialTriangles = trianglesByMaterial[GetMaterialIndex(voxel)];
-                    AddHammerShape(vertices, uvs, normals, tangents, materialTriangles,
-                        localOrigin, worldCell, chunk, x, y, z, state,
-                        sampleWorldVoxel, sampleWorldHammerState);
                 }
             }
 
             fullySolidFullBlockChunk &= fullBlockVoxelCount == VoxelConstants.ChunkVolume;
             LastUsedSolidChunkFastPath = fullySolidFullBlockChunk;
+
+            // Run independent visibility rows on workers while emitting shaped surfaces.
+            BuildBinaryFaceVisibilityRows(fullySolidFullBlockChunk);
+
+            for (int y = 0; y < VoxelConstants.ChunkSize; y++)
+            for (int z = 0; z < VoxelConstants.ChunkSize; z++)
+            for (int x = 0; x < VoxelConstants.ChunkSize; x++)
+            {
+                int index = x + z * VoxelConstants.ChunkSize +
+                            y * VoxelConstants.ChunkSize * VoxelConstants.ChunkSize;
+                if (GreedyBlockKinds[index] != ShapedSolidMarker) continue;
+
+                VoxelType voxel = chunk.Get(x, y, z);
+                if (!VoxelConstants.IsSolid(voxel) || IsStandaloneFactoryModel(voxel))
+                    continue;
+
+                VoxelHammerState state = chunk.GetHammerState(x, y, z);
+                if (state == VoxelHammerState.FullBlock) continue;
+
+                Vector3Int worldCell = origin + new Vector3Int(x, y, z);
+                Vector3 localOrigin = new Vector3(x, y, z);
+                List<int> materialTriangles = trianglesByMaterial[GetMaterialIndex(voxel)];
+                AddHammerShape(vertices, uvs, normals, tangents, materialTriangles,
+                    localOrigin, worldCell, chunk, x, y, z, state,
+                    sampleWorldVoxel, sampleWorldHammerState);
+            }
+
             BuildGreedyFullBlockFaces(
                 vertices, uvs, normals, tangents, trianglesByMaterial,
                 chunk, sampleWorldVoxel, sampleWorldHammerState, fullySolidFullBlockChunk);
@@ -307,11 +432,132 @@ namespace Reclaim.VoxelWorld
             }
         }
 
-        /// <summary>
-        /// Greedily combines visible faces of ordinary full voxels. Only rectangles on
-        /// the same chunk-local plane and material are merged; shaped voxels keep their
-        /// original detailed polygons and neighbor-coverage rules.
-        /// </summary>
+        private static void BuildBinaryFaceVisibilityRows(bool fullySolidFullBlockChunk)
+        {
+            Array.Clear(GreedyFaceRows, 0, GreedyFaceRows.Length);
+            LastBurstTaskCount = BurstFaceRowCount;
+            if (_burstPathDisabled)
+            {
+                BuildBinaryFaceVisibilityRowsScalar(fullySolidFullBlockChunk);
+                return;
+            }
+
+            long timer = VoxelWorldDiagnostics.StartTimer();
+            try
+            {
+                EnsureBurstBuffers();
+                for (int i = 0; i < GreedyBlockKinds.Length; i++)
+                    BurstBlockKinds[i] = GreedyBlockKinds[i];
+
+                var job = new BuildBinaryFaceRowsJob
+                {
+                    BlockKinds = BurstBlockKinds,
+                    FaceRows = BurstFaceRows,
+                    Size = VoxelConstants.ChunkSize,
+                    OnlyBoundarySlices = fullySolidFullBlockChunk
+                };
+                job.ScheduleParallel(BurstFaceRowCount, 32, default).Complete();
+                for (int i = 0; i < GreedyFaceRows.Length; i++)
+                    GreedyFaceRows[i] = BurstFaceRows[i];
+
+                LastBurstJobUsed = true;
+                LastBurstCompilerEnabled = BurstCompiler.IsEnabled;
+            }
+            catch (Exception exception)
+            {
+                _burstPathDisabled = true;
+                if (!_burstFailureLogged)
+                {
+                    Debug.LogWarning(
+                        "Project Reclaim: Burst visibility jobs failed; using the binary main-thread fallback. " +
+                        exception.Message);
+                    _burstFailureLogged = true;
+                }
+                BuildBinaryFaceVisibilityRowsScalar(fullySolidFullBlockChunk);
+            }
+
+            LastBurstJobMilliseconds = VoxelWorldDiagnostics.ElapsedMilliseconds(timer);
+        }
+
+        private static void EnsureBurstBuffers()
+        {
+            if (!BurstBlockKinds.IsCreated ||
+                BurstBlockKinds.Length != VoxelConstants.ChunkVolume)
+            {
+                if (BurstBlockKinds.IsCreated) BurstBlockKinds.Dispose();
+                BurstBlockKinds = new NativeArray<byte>(
+                    VoxelConstants.ChunkVolume, Allocator.Persistent,
+                    NativeArrayOptions.UninitializedMemory);
+            }
+
+            if (!BurstFaceRows.IsCreated || BurstFaceRows.Length != BurstFaceRowCount)
+            {
+                if (BurstFaceRows.IsCreated) BurstFaceRows.Dispose();
+                BurstFaceRows = new NativeArray<uint>(
+                    BurstFaceRowCount, Allocator.Persistent,
+                    NativeArrayOptions.UninitializedMemory);
+            }
+        }
+
+        private static void BuildBinaryFaceVisibilityRowsScalar(bool fullySolidFullBlockChunk)
+        {
+            int size = VoxelConstants.ChunkSize;
+            for (int face = 0; face < 6; face++)
+            for (int slice = 0; slice < size; slice++)
+            {
+                if (fullySolidFullBlockChunk)
+                {
+                    int edge = face == 0 || face == 2 || face == 4 ? size - 1 : 0;
+                    if (slice != edge) continue;
+                }
+
+                for (int v = 0; v < size; v++)
+                {
+                    ushort visible = 0;
+                    ushort shapeCheck = 0;
+                    for (int u = 0; u < size; u++)
+                    {
+                        int x, y, z;
+                        if (face <= 1) { x = slice; y = v; z = u; }
+                        else if (face <= 3) { x = u; y = slice; z = v; }
+                        else { x = u; y = v; z = slice; }
+
+                        byte kind = GreedyBlockKinds[x + z * size + y * size * size];
+                        if (kind == 0 || kind == ShapedSolidMarker) continue;
+
+                        int nx = x, ny = y, nz = z;
+                        switch (face)
+                        {
+                            case 0: nx++; break;
+                            case 1: nx--; break;
+                            case 2: ny++; break;
+                            case 3: ny--; break;
+                            case 4: nz++; break;
+                            default: nz--; break;
+                        }
+
+                        bool inside = nx >= 0 && nx < size &&
+                                      ny >= 0 && ny < size &&
+                                      nz >= 0 && nz < size;
+                        bool special = !inside;
+                        if (inside)
+                        {
+                            byte neighbor = GreedyBlockKinds[nx + nz * size + ny * size * size];
+                            if (neighbor > 0 && neighbor < ShapedSolidMarker) continue;
+                            special = neighbor == ShapedSolidMarker;
+                        }
+
+                        ushort bit = (ushort)(1u << u);
+                        visible |= bit;
+                        if (special) shapeCheck |= bit;
+                    }
+
+                    int row = (face * size + slice) * size + v;
+                    GreedyFaceRows[row] = (uint)visible | ((uint)shapeCheck << 16);
+                }
+            }
+        }
+
         private static void BuildGreedyFullBlockFaces(
             List<Vector3> vertices,
             List<Vector2> uvs,
@@ -326,7 +572,6 @@ namespace Reclaim.VoxelWorld
             Vector3Int origin = chunk.WorldOrigin;
             int size = VoxelConstants.ChunkSize;
 
-            // A full chunk can expose only the outermost slice along each face normal.
             for (int face = 0; face < FaceDirections.Length; face++)
             for (int slice = fullySolidFullBlockChunk
                     ? ((face == 0 || face == 2 || face == 4) ? size - 1 : 0)
@@ -336,93 +581,116 @@ namespace Reclaim.VoxelWorld
                     : size);
                  slice++)
             {
-                Array.Clear(GreedyFaceMask, 0, GreedyFaceMask.Length);
+                Array.Clear(GreedyMaterialRows, 0, GreedyMaterialRows.Length);
 
-                // Mask coordinates are the two axes tangent to the face:
-                // X faces: u=Z, v=Y; Y faces: u=X, v=Z; Z faces: u=X, v=Y.
                 for (int v = 0; v < size; v++)
-                for (int u = 0; u < size; u++)
                 {
-                    int localX;
-                    int localY;
-                    int localZ;
-                    if (face <= 1)
+                    int row = (face * size + slice) * size + v;
+                    uint packed = GreedyFaceRows[row];
+                    ushort visible = (ushort)(packed & 0xffffu);
+                    ushort shapeCheck = (ushort)(packed >> 16);
+
+                    while (visible != 0)
                     {
-                        localX = slice;
-                        localY = v;
-                        localZ = u;
-                    }
-                    else if (face <= 3)
-                    {
-                        localX = u;
-                        localY = slice;
-                        localZ = v;
-                    }
-                    else
-                    {
-                        localX = u;
-                        localY = v;
-                        localZ = slice;
-                    }
+                        int u = TrailingZeroCount16(visible);
+                        ushort bit = (ushort)(1u << u);
+                        visible = (ushort)(visible & ~bit);
 
-                    int voxelIndex = localX + localZ * size + localY * size * size;
-                    byte materialKey = GreedyVoxelKeys[voxelIndex];
-                    if (materialKey == 0)
-                        continue;
+                        int x, y, z;
+                        if (face <= 1) { x = slice; y = v; z = u; }
+                        else if (face <= 3) { x = u; y = slice; z = v; }
+                        else { x = u; y = v; z = slice; }
 
-                    Vector3Int worldCell = origin + new Vector3Int(localX, localY, localZ);
-                    if (IsFaceFullyOccludedByNeighbor(
-                            FaceCorners[face], face, worldCell, chunk,
-                            localX, localY, localZ, sampleWorldVoxel, sampleWorldHammerState))
-                        continue;
+                        int index = x + z * size + y * size * size;
+                        byte materialKey = GreedyVoxelKeys[index];
+                        if (materialKey == 0) continue;
 
-                    GreedyFaceMask[u + v * size] = materialKey;
-                    LastGreedySourceFaces++;
-                }
-
-                // Greedy rectangle extraction. A cell is consumed exactly once.
-                for (int v = 0; v < size; v++)
-                for (int u = 0; u < size; u++)
-                {
-                    int materialKey = GreedyFaceMask[u + v * size];
-                    if (materialKey == 0)
-                        continue;
-
-                    int width = 1;
-                    while (u + width < size &&
-                           GreedyFaceMask[u + width + v * size] == materialKey)
-                        width++;
-
-                    int height = 1;
-                    bool canGrow = true;
-                    while (v + height < size && canGrow)
-                    {
-                        int row = (v + height) * size + u;
-                        for (int offset = 0; offset < width; offset++)
+                        if ((shapeCheck & bit) != 0)
                         {
-                            if (GreedyFaceMask[row + offset] == materialKey)
+                            Vector3Int worldCell = origin + new Vector3Int(x, y, z);
+                            if (IsFaceFullyOccludedByNeighbor(
+                                    FaceCorners[face], face, worldCell, chunk,
+                                    x, y, z, sampleWorldVoxel, sampleWorldHammerState))
                                 continue;
-                            canGrow = false;
-                            break;
                         }
 
-                        if (canGrow)
-                            height++;
+                        GreedyMaterialRows[(materialKey - 1) * size + v] |= bit;
+                        LastGreedySourceFaces++;
                     }
+                }
 
-                    for (int row = 0; row < height; row++)
-                    for (int column = 0; column < width; column++)
-                        GreedyFaceMask[u + column + (v + row) * size] = 0;
+                // 16-bit rows make rectangle extraction a sequence of bit runs and
+                // row intersections, rather than a byte-by-byte 2D mask scan.
+                for (int material = 0; material < VoxelMaterialCatalog.Count; material++)
+                {
+                    int rowBase = material * size;
+                    for (int v = 0; v < size; v++)
+                    {
+                        ushort rowBits = GreedyMaterialRows[rowBase + v];
+                        while (rowBits != 0)
+                        {
+                            int u = TrailingZeroCount16(rowBits);
+                            int width = 0;
+                            ushort shifted = (ushort)(rowBits >> u);
+                            while (u + width < size && (shifted & (1u << width)) != 0)
+                                width++;
 
-                    SetGreedyQuad(face, slice, u, v, width, height);
-                    AddPlanarQuad(
-                        vertices, uvs, normals, tangents,
-                        trianglesByMaterial[materialKey - 1],
-                        Vector3.zero, GreedyQuadScratch,
-                        GetQuadTriangulationFlags(VoxelHammerState.FullBlock, face));
-                    LastGreedyQuads++;
+                            ushort widthMask = width == size
+                                ? ushort.MaxValue
+                                : (ushort)(((1u << width) - 1u) << u);
+                            int height = 1;
+                            while (v + height < size &&
+                                   (GreedyMaterialRows[rowBase + v + height] & widthMask) == widthMask)
+                                height++;
+
+                            for (int row = 0; row < height; row++)
+                            {
+                                int index = rowBase + v + row;
+                                GreedyMaterialRows[index] =
+                                    (ushort)(GreedyMaterialRows[index] & ~widthMask);
+                            }
+                            rowBits = (ushort)(rowBits & ~widthMask);
+
+                            SetGreedyQuad(face, slice, u, v, width, height);
+                            AddPlanarQuad(
+                                vertices, uvs, normals, tangents,
+                                trianglesByMaterial[material],
+                                Vector3.zero, GreedyQuadScratch,
+                                GetQuadTriangulationFlags(VoxelHammerState.FullBlock, face));
+                            LastGreedyQuads++;
+                        }
+                    }
                 }
             }
+
+            LastBinaryVisibleFaces = LastGreedySourceFaces;
+        }
+
+        private static int TrailingZeroCount16(ushort value)
+        {
+            int count = 0;
+            while ((value & 1) == 0)
+            {
+                value >>= 1;
+                count++;
+            }
+            return count;
+        }
+
+        public static void ReleaseJobBuffers()
+        {
+            if (BurstBlockKinds.IsCreated) BurstBlockKinds.Dispose();
+            if (BurstFaceRows.IsCreated) BurstFaceRows.Dispose();
+            BurstBlockKinds = default;
+            BurstFaceRows = default;
+            _burstPathDisabled = false;
+            _burstFailureLogged = false;
+        }
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetJobBuffersForPlayMode()
+        {
+            ReleaseJobBuffers();
         }
 
         /// <summary>
