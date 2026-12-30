@@ -40,7 +40,7 @@ Project Reclaim is a Unity 6.7 first-person factory-automation, voxel-world, and
 | Re-lock cursor | Left click while unlocked |
 
 ## Streaming and persistence
-- Default horizontal load radius is 3 chunks (a 7 x 7 column area); a one-chunk unload buffer prevents constant unload/reload at the edge.
+- Default horizontal load radius is 5 chunks (an 11 x 11 column area) with a one-chunk unload buffer. The streaming system retains full voxel and texture detail at every loaded distance.
 - Streamed vertical chunk coordinates currently span -3 through +2; factory build layers remain -2 through +2.
 - Terrain is regenerated deterministically from the world seed. Only edited chunks are written to disk.
 - Chunk snapshots are GZip-compressed, include a format version and checksum, and are validated against the world seed and chunk coordinate when loaded.
@@ -51,6 +51,7 @@ Project Reclaim is a Unity 6.7 first-person factory-automation, voxel-world, and
 - **Flatlands:** plateaus whose tops sit at chunk-bottom factory levels: sea level ±0, 1, or 2 full 16-voxel layers. A 550-block-scale regional Perlin field selects each terrace level.
 - **RollingHills:** smaller domain-warped sine-like hills with natural noise variation. Their biome mask uses a 337.5-block scale, and the internal wave/warp wavelengths are also reduced by four while hill height amplitude stays unchanged. These regions form smooth transition corridors between flat terraces at different layer heights, avoiding 16-block biome walls.
 - Flatland region selection and biome masks use continuous global-coordinate functions, so chunk edges do not alter terrain. The protected spawn area remains exactly at terrain Y=15 with the first factory build plane at Y=16.
+- A small FPS readout in the upper-right reports the average frame rate over the latest 0.5 seconds, useful for comparing view-distance and streaming changes.
 - Ocean and river biome generation has been removed for this terrain pass. The Water voxel ID and renderer remain available for later water features, but the new terrain generator does not place water.
 ## Procedural materials
 Fourteen tileable 128 x 128 textures are generated at runtime from the world seed for terrain, industrial, explosive, and factory machine material families. Water uses its own translucent material.
