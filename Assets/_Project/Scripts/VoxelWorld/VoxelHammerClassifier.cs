@@ -326,6 +326,7 @@ namespace Reclaim.VoxelWorld
         public static bool TryBuildCardinalRampInnerCornerConvergence(
             int centerX, int centerY, int centerZ,
             int firstDirection, int secondDirection,
+            bool rampOnFirstSide,
             Func<int, int, int, bool> isSolid,
             Func<int, int, int, VoxelHammerState> getBaseState,
             out VoxelHammerState centerShape,
@@ -346,9 +347,8 @@ namespace Reclaim.VoxelWorld
             if (directionDifference != 1 && directionDifference != 3)
                 return false;
 
-            // The center is only the solid junction. It does not have to be a
-            // separately exposed floor/ceiling candidate; the two neighbors
-            // determine the orientation of the coordinated replacement.
+            // The center is the solid FullBlock junction, not necessarily an exposed
+            // floor/ceiling candidate. The two neighboring shapes define orientation.
             if (!isSolid(centerX, centerY, centerZ) ||
                 getBaseState(centerX, centerY, centerZ) != VoxelHammerState.FullBlock)
                 return false;
@@ -373,14 +373,11 @@ namespace Reclaim.VoxelWorld
                 firstState, out bool firstRampCeiling, out int firstRampDirection);
             bool secondIsRamp = TryGetCardinalRamp(
                 secondState, out bool secondRampCeiling, out int secondRampDirection);
-
             bool firstIsInner = TryGetInnerCorner(
                 firstState, out bool firstInnerCeiling, out int firstInnerCorner);
             bool secondIsInner = TryGetInnerCorner(
                 secondState, out bool secondInnerCeiling, out int secondInnerCorner);
 
-            // Calculate the one world-space vertex shared by the center and both
-            // side neighbors. Their local corner indexes are translations of it.
             int centerCornerX =
                 firstDirection == 1 || secondDirection == 1 ? 0 : 1;
             int centerCornerZ =
@@ -397,38 +394,34 @@ namespace Reclaim.VoxelWorld
 
             int firstSharedCorner = GetCornerIndex(firstCornerX, firstCornerZ);
             int secondSharedCorner = GetCornerIndex(secondCornerX, secondCornerZ);
+            bool ceiling;
 
-            // Ordering A: first neighbor is the cardinal ramp; second is the L.
-            bool rampThenL =
-                firstIsRamp &&
-                !secondIsRamp &&
-                !firstIsInner &&
-                secondIsInner &&
-                firstRampDirection == firstDirection &&
-                firstRampCeiling == secondInnerCeiling &&
-                secondInnerCorner == secondSharedCorner;
+            if (rampOnFirstSide)
+            {
+                // Binary A: ramp -> FullBlock <- L.
+                if (!firstIsRamp || firstIsInner ||
+                    secondIsRamp || !secondIsInner ||
+                    firstRampDirection != firstDirection ||
+                    firstRampCeiling != secondInnerCeiling ||
+                    secondInnerCorner != secondSharedCorner)
+                    return false;
+                ceiling = firstRampCeiling;
+            }
+            else
+            {
+                // Binary B: L -> FullBlock <- ramp.
+                if (firstIsRamp || !firstIsInner ||
+                    !secondIsRamp || secondIsInner ||
+                    secondRampDirection != secondDirection ||
+                    secondRampCeiling != firstInnerCeiling ||
+                    firstInnerCorner != firstSharedCorner)
+                    return false;
+                ceiling = secondRampCeiling;
+            }
 
-            // Ordering B: first neighbor is the L; second is the cardinal ramp.
-            bool lThenRamp =
-                secondIsRamp &&
-                !firstIsRamp &&
-                firstIsInner &&
-                !secondIsInner &&
-                secondRampDirection == secondDirection &&
-                secondRampCeiling == firstInnerCeiling &&
-                firstInnerCorner == firstSharedCorner;
-
-            if (!rampThenL && !lThenRamp)
-                return false;
-
-            bool ceiling = rampThenL ? firstRampCeiling : secondRampCeiling;
-
-            // Both incoming shapes become point corners at their representation
-            // of the same shared world vertex; the center becomes its inner/L form.
             centerShape = GetInnerCornerState(ceiling, centerCorner);
             firstNeighborShape = GetOuterCornerState(ceiling, firstSharedCorner);
             secondNeighborShape = GetOuterCornerState(ceiling, secondSharedCorner);
-
             return centerShape != VoxelHammerState.FullBlock &&
                    firstNeighborShape != VoxelHammerState.FullBlock &&
                    secondNeighborShape != VoxelHammerState.FullBlock;

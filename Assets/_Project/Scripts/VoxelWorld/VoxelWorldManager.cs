@@ -84,6 +84,9 @@ namespace Reclaim.VoxelWorld
         // 0 = no proposal, 1 = one consistent proposal, 2 = conflicting proposals.
         private readonly byte[] _transitionHammerOverrideFlagsScratch =
             new byte[VoxelConstants.ChunkVolume];
+        // 0 = unset, 1 = generic transition proposal, 2 = specific mixed ramp/L proposal.
+        private readonly byte[] _transitionHammerOverridePriorityScratch =
+            new byte[VoxelConstants.ChunkVolume];
         private Comparison<Vector3Int> _chunkLoadComparison;
 
         private PerlinTerrainGenerator _terrain;
@@ -766,6 +769,64 @@ namespace Reclaim.VoxelWorld
             return true;
         }
 
+        private static bool CanRecordPriorityTransitionOverride(
+            int worldX, int worldY, int worldZ, VoxelHammerState state,
+            Vector3Int chunkOrigin, VoxelHammerState[] overrideStates,
+            byte[] overrideFlags, byte[] priorities, out int index)
+        {
+            int localX = worldX - chunkOrigin.x;
+            int localY = worldY - chunkOrigin.y;
+            int localZ = worldZ - chunkOrigin.z;
+            if ((uint)localX >= VoxelConstants.ChunkSize ||
+                (uint)localY >= VoxelConstants.ChunkSize ||
+                (uint)localZ >= VoxelConstants.ChunkSize)
+            {
+                index = -1;
+                return true;
+            }
+
+            index = VoxelConstants.GetIndex(localX, localY, localZ);
+            if (overrideFlags[index] == 0 || priorities[index] < 2)
+                return true;
+
+            return overrideStates[index] == state;
+        }
+
+        private static void CommitPriorityTransitionOverride(
+            int index, VoxelHammerState state,
+            VoxelHammerState[] overrideStates, byte[] overrideFlags,
+            byte[] priorities)
+        {
+            if (index < 0)
+                return;
+            overrideStates[index] = state;
+            overrideFlags[index] = 1;
+            priorities[index] = 2;
+        }
+
+        // Priority-2 mixed ramp/L transition overrides any generic priority-1
+        // proposals, but rejects a conflicting priority-2 group atomically.
+        private static bool TryRecordPriorityTransitionGroup3(
+            Vector3Int chunkOrigin, VoxelHammerState[] overrideStates,
+            byte[] overrideFlags, byte[] priorities,
+            int x0, int y0, int z0, VoxelHammerState state0,
+            int x1, int y1, int z1, VoxelHammerState state1,
+            int x2, int y2, int z2, VoxelHammerState state2)
+        {
+            if (!CanRecordPriorityTransitionOverride(
+                    x0,y0,z0,state0,chunkOrigin,overrideStates,overrideFlags,priorities,out int i0) ||
+                !CanRecordPriorityTransitionOverride(
+                    x1,y1,z1,state1,chunkOrigin,overrideStates,overrideFlags,priorities,out int i1) ||
+                !CanRecordPriorityTransitionOverride(
+                    x2,y2,z2,state2,chunkOrigin,overrideStates,overrideFlags,priorities,out int i2))
+                return false;
+
+            CommitPriorityTransitionOverride(i0,state0,overrideStates,overrideFlags,priorities);
+            CommitPriorityTransitionOverride(i1,state1,overrideStates,overrideFlags,priorities);
+            CommitPriorityTransitionOverride(i2,state2,overrideStates,overrideFlags,priorities);
+            return true;
+        }
+
         private void LoadChunk(Vector3Int coordinate)
         {
             long chunkGenerationTimer = VoxelWorldDiagnostics.StartTimer();
@@ -893,6 +954,8 @@ namespace Reclaim.VoxelWorld
 
             Array.Clear(_transitionHammerOverrideFlagsScratch, 0,
                 _transitionHammerOverrideFlagsScratch.Length);
+            Array.Clear(_transitionHammerOverridePriorityScratch, 0,
+                _transitionHammerOverridePriorityScratch.Length);
             _transitionHammerStateCacheScratch.Clear();
 
             System.Func<int, int, int, bool> isSolidForTransition =
@@ -974,9 +1037,11 @@ namespace Reclaim.VoxelWorld
                 }
             }
 
-            // Mixed cardinal-ramp / inner-L convergence: one of each points into
-            // the same exposed FullBlock. Both neighbors become point corners and
-            // the center becomes the shared inner/L corner.
+            // Mixed cardinal-ramp / inner-L convergence. Explicitly test both binary
+            // arrangements for every perpendicular direction pair:
+            //   0: ramp -> FullBlock <- L
+            //   1: L -> FullBlock <- ramp
+            // This particular junction has priority over generic edge proposals.
             for (int y = 0; y < VoxelConstants.ChunkSize; y++)
             for (int z = origin.z - 1;
                  z <= origin.z + VoxelConstants.ChunkSize;
@@ -990,29 +1055,40 @@ namespace Reclaim.VoxelWorld
                      secondDirection < 4;
                      secondDirection++)
                 {
-                    if (!VoxelHammerTransitionRules.TryBuildCardinalRampInnerCornerConvergence(
-                            x, origin.y + y, z,
-                            firstDirection, secondDirection,
-                            isSolidForTransition, baseHammerSampler,
-                            out VoxelHammerState centerShape,
-                            out VoxelHammerState firstNeighborShape,
-                            out VoxelHammerState secondNeighborShape))
+                    int difference = Math.Abs(firstDirection - secondDirection);
+                    if (difference != 1 && difference != 3)
                         continue;
 
-                    int firstDx = firstDirection == 1 ? 1 :
-                                  firstDirection == 3 ? -1 : 0;
-                    int firstDz = firstDirection == 0 ? 1 :
-                                  firstDirection == 2 ? -1 : 0;
-                    int secondDx = secondDirection == 1 ? 1 :
-                                   secondDirection == 3 ? -1 : 0;
-                    int secondDz = secondDirection == 0 ? 1 :
-                                   secondDirection == 2 ? -1 : 0;
+                    for (int binaryOrder = 0; binaryOrder < 2; binaryOrder++)
+                    {
+                        bool rampOnFirstSide = binaryOrder == 0;
+                        if (!VoxelHammerTransitionRules.TryBuildCardinalRampInnerCornerConvergence(
+                                x, origin.y + y, z,
+                                firstDirection, secondDirection, rampOnFirstSide,
+                                isSolidForTransition, baseHammerSampler,
+                                out VoxelHammerState centerShape,
+                                out VoxelHammerState firstNeighborShape,
+                                out VoxelHammerState secondNeighborShape))
+                            continue;
 
-                    TryRecordTransitionGroup3(
-                        origin, _transitionHammerOverrideScratch, _transitionHammerOverrideFlagsScratch,
-                        x, origin.y + y, z, centerShape,
-                        x - firstDx, origin.y + y, z - firstDz, firstNeighborShape,
-                        x - secondDx, origin.y + y, z - secondDz, secondNeighborShape);
+                        int firstDx = firstDirection == 1 ? 1 :
+                                      firstDirection == 3 ? -1 : 0;
+                        int firstDz = firstDirection == 0 ? 1 :
+                                      firstDirection == 2 ? -1 : 0;
+                        int secondDx = secondDirection == 1 ? 1 :
+                                       secondDirection == 3 ? -1 : 0;
+                        int secondDz = secondDirection == 0 ? 1 :
+                                       secondDirection == 2 ? -1 : 0;
+
+                        TryRecordPriorityTransitionGroup3(
+                            origin,
+                            _transitionHammerOverrideScratch,
+                            _transitionHammerOverrideFlagsScratch,
+                            _transitionHammerOverridePriorityScratch,
+                            x, origin.y + y, z, centerShape,
+                            x - firstDx, origin.y + y, z - firstDz, firstNeighborShape,
+                            x - secondDx, origin.y + y, z - secondDz, secondNeighborShape);
+                    }
                 }
             }
 

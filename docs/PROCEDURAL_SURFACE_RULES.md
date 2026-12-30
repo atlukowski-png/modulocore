@@ -103,14 +103,14 @@ Parallel or opposite-facing ramps, mismatched ceiling/floor orientations, and no
 
 ## Mixed cardinal-ramp / inner-corner convergence checker
 
-This checker handles one cardinal ramp and one inner/L corner whose high/rising directions converge on the same solid FullBlock junction. It accepts both neighbor orderings:
+This checker handles one cardinal ramp and one inner/L corner whose high/rising directions converge on the same solid FullBlock junction. It explicitly tests both binary neighbor orderings for every perpendicular compass pair:
 
 - **Ramp on the first side, L on the second side:** the ramp direction must point into the center, and the L's special corner must be the exact shared world-space vertex.
 - **L on the first side, ramp on the second side:** the same checks apply with the sides reversed.
 
 The two directions must be perpendicular. The center must be a solid FullBlock, but it does not need to qualify as an exposed floor or ceiling itself. The ramp and L must agree on floor-versus-ceiling orientation.
 
-On a match, the center becomes the inner/L corner at the shared vertex, while both the ramp and the existing L become their matching outer/point-corner forms. The checker is mirrored for cave ceilings and is applied through the manager's three-cell atomic transition group. If any member conflicts with a different accepted transition, none of the three replacements are committed.
+On a match, the center becomes the inner/L corner at the shared vertex, while both the ramp and the existing L become their matching outer/point-corner forms. The checker is mirrored for cave ceilings and is applied through the manager's three-cell atomic transition group. The mixed checker has priority over generic edge-rule proposals but remains atomic. If any member conflicts with a different priority-2 pattern, none of its three replacements are committed.
 
 ## Geometry and persistence
 
