@@ -379,7 +379,11 @@ namespace Reclaim.VoxelWorld
 
             float detailWeight = Mathf.Max(layerTransition, broadHillWeight) *
                                  (1f - spawnBlend);
-            float layerDetail = GetLayerDetailNoise(worldX, worldZ, flatLayer);
+            // Blend between independent adjacent layer fields using the continuous
+            // regional coordinate. This keeps the per-layer detail continuous where
+            // the discrete flatLayer index changes at a terrace boundary.
+            float layerDetail = GetBlendedLayerDetailNoise(
+                worldX, worldZ, continuousLayer);
             float detailOffset = layerDetail * detailWeight;
 
             float flatHeight =
@@ -440,6 +444,24 @@ namespace Reclaim.VoxelWorld
             return (SampleNoise(
                 worldX, worldZ, _layerDetailFrequency, salt) - 0.5f) *
                 2f * _layerDetailAmplitude;
+        }
+
+
+        private float GetBlendedLayerDetailNoise(
+            int worldX, int worldZ, float continuousLayer)
+        {
+            int lowerLayer = Mathf.Clamp(
+                Mathf.FloorToInt(continuousLayer),
+                -MaximumRegionLayerOffset,
+                MaximumRegionLayerOffset - 1);
+            int upperLayer = Mathf.Min(
+                MaximumRegionLayerOffset, lowerLayer + 1);
+            float fraction = Mathf.Clamp01(continuousLayer - lowerLayer);
+            float blend = Mathf.SmoothStep(0f, 1f, fraction);
+
+            float lower = GetLayerDetailNoise(worldX, worldZ, lowerLayer);
+            float upper = GetLayerDetailNoise(worldX, worldZ, upperLayer);
+            return Mathf.Lerp(lower, upper, blend);
         }
 
         private float ThermalTransfer(float centerHeight, float neighborHeight)
