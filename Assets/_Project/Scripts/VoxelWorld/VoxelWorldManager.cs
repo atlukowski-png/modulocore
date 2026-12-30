@@ -940,6 +940,55 @@ namespace Reclaim.VoxelWorld
                 }
             }
 
+            // Mixed cardinal-ramp / inner-L convergence: one of each points into
+            // the same exposed FullBlock. Both neighbors become point corners and
+            // the center becomes the shared inner/L corner.
+            for (int y = 0; y < VoxelConstants.ChunkSize; y++)
+            for (int z = origin.z - 1;
+                 z <= origin.z + VoxelConstants.ChunkSize;
+                 z++)
+            for (int x = origin.x - 1;
+                 x <= origin.x + VoxelConstants.ChunkSize;
+                 x++)
+            {
+                for (int firstDirection = 0; firstDirection < 4; firstDirection++)
+                for (int secondDirection = firstDirection + 1;
+                     secondDirection < 4;
+                     secondDirection++)
+                {
+                    if (!VoxelHammerTransitionRules.TryBuildCardinalRampInnerCornerConvergence(
+                            x, origin.y + y, z,
+                            firstDirection, secondDirection,
+                            isSolidForTransition, baseHammerSampler,
+                            out VoxelHammerState centerShape,
+                            out VoxelHammerState firstNeighborShape,
+                            out VoxelHammerState secondNeighborShape))
+                        continue;
+
+                    int firstDx = firstDirection == 1 ? 1 :
+                                  firstDirection == 3 ? -1 : 0;
+                    int firstDz = firstDirection == 0 ? 1 :
+                                  firstDirection == 2 ? -1 : 0;
+                    int secondDx = secondDirection == 1 ? 1 :
+                                   secondDirection == 3 ? -1 : 0;
+                    int secondDz = secondDirection == 0 ? 1 :
+                                   secondDirection == 2 ? -1 : 0;
+
+                    RecordTransitionOverride(
+                        x, origin.y + y, z, centerShape,
+                        origin, _transitionHammerOverrideScratch,
+                        _transitionHammerOverrideFlagsScratch);
+                    RecordTransitionOverride(
+                        x - firstDx, origin.y + y, z - firstDz, firstNeighborShape,
+                        origin, _transitionHammerOverrideScratch,
+                        _transitionHammerOverrideFlagsScratch);
+                    RecordTransitionOverride(
+                        x - secondDx, origin.y + y, z - secondDz, secondNeighborShape,
+                        origin, _transitionHammerOverrideScratch,
+                        _transitionHammerOverrideFlagsScratch);
+                }
+            }
+
             // Targeted 45-degree diagonal wall checker. The global vertex
             // threshold stays at four; only the exact 2x2 alternating
             // L-corner / FullBlock footprint is pushed one cell into the wall.

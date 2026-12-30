@@ -99,6 +99,18 @@ A further localized transition handles two perpendicular cardinal ramps whose hi
 
 Parallel or opposite-facing ramps, mismatched ceiling/floor orientations, and non-ramp neighbors do not match. The rule is mirrored for cave ceilings and runs after the base mask lookup alongside the other localized transition rules. Chunk-margin scanning and conflict-aware proposals prevent chunk seams and ambiguous overlaps from choosing arbitrary shapes.
 
+## Mixed cardinal-ramp / inner-corner convergence checker
+
+A localized override handles one cardinal ramp and one inner/L corner whose directions converge on the same exposed FullBlock:
+
+- The center must be an exposed FullBlock.
+- The two neighbors must be perpendicular and exposed on the same floor/ceiling orientation as the center.
+- Exactly one neighbor must be a cardinal ramp whose high direction points toward the center.
+- The other must be an inner/L corner whose special corner is exactly the shared world-space vertex with the center.
+- The center becomes the inner/L corner at that shared vertex; both the cardinal ramp and the existing inner/L neighbor become outer/point corners at their corresponding local representations of the same vertex.
+
+The matcher accepts either neighbor ordering, mirrors for cave ceilings, and runs as a separate post-classification pass. Parallel directions, two ramps, two L corners, a misdirected ramp, or an L corner at a different vertex do not match. Cross-chunk cases use the existing one-cell margin and conflicting proposals leave the base shapes unchanged.
+
 ## Geometry and persistence
 
 Generated corner layouts encode four ternary corner heights in one VoxelHammerState byte (0 = base, 1 = half, 2 = top). Existing manual states 0-26 are unchanged. Generated floor and ceiling packed ranges are appended as values 27-188. ChunkData still stores 4096 voxel bytes plus 4096 shape bytes, so chunk save version 2 and its 8192-byte payload are unchanged.
