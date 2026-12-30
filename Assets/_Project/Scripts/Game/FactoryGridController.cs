@@ -13,7 +13,7 @@ namespace Reclaim.Game
     /// </summary>
     public sealed class FactoryGridController : MonoBehaviour
     {
-        private const int SaveVersion = 2;
+        private const int SaveVersion = 3;
 
         [Serializable]
         private sealed class FactorySaveData
@@ -53,13 +53,11 @@ namespace Reclaim.Game
         private Material _ironMaterial;
         private Material _beltMaterial;
         private GUIStyle _statusStyle;
-        private int _layerOriginY;
         private bool _buildModeViewActive;
 
         public CardinalDir SelectedFacing { get; private set; } = CardinalDir.North;
         public int SelectedLayer { get; private set; }
         public int SelectedLayerWorldY => GetLayerWorldY(SelectedLayer);
-        public int LayerOriginY => _layerOriginY;
         public int BuildingCount => _simulation != null ? _simulation.BuildingCount : 0;
         public int StoredIronOre => _simulation != null ? _simulation.GetTotalStoredIronOre() : 0;
         public bool IsInitialized => _simulation != null;
@@ -75,8 +73,8 @@ namespace Reclaim.Game
                 return;
 
             _savePath = Path.Combine(_world.SaveDirectory, "factory_buildings.json");
-            _layerOriginY = Mathf.FloorToInt(_world.GetPlayerSpawnPosition().y);
-            SelectedLayer = 0;
+            SelectedLayer = GetLayerIndexForWorldY(
+                Mathf.FloorToInt(_world.GetPlayerSpawnPosition().y));
             CreateMaterials();
             LoadNow();
 
@@ -90,12 +88,16 @@ namespace Reclaim.Game
             SelectedFacing = CardinalDirections.RotateClockwise(SelectedFacing);
         }
 
+        /// <summary>Each factory floor is at the bottom Y plane of a 16-high voxel chunk.</summary>
         public int GetLayerWorldY(int layer) =>
-            _layerOriginY + layer * FactoryConstants.LayerVerticalSpacing;
+            layer * FactoryConstants.LayerVerticalSpacing;
 
+        /// <summary>
+        /// Legacy machines were placed just above terrain. Assign them to the next chunk
+        /// boundary while retaining their exact saved voxel position.
+        /// </summary>
         public int GetLayerIndexForWorldY(int worldY) =>
-            Mathf.RoundToInt((worldY - _layerOriginY) /
-                             (float)FactoryConstants.LayerVerticalSpacing);
+            Mathf.CeilToInt(worldY / (float)FactoryConstants.LayerVerticalSpacing);
 
         public void SelectLayer(int layer)
         {
@@ -151,13 +153,41 @@ namespace Reclaim.Game
         public bool TryRemoveFactoryBlock(Vector3Int position, out VoxelType removedType)
         {
             removedType = VoxelType.Air;
-            if (_world == null || position.y != SelectedLayerWorldY ||
-                !_world.IsChunkLoadedAt(position))
+            if (_world == null)
                 return false;
 
-            VoxelType current = _world.GetVoxel(position);
+            // New machines sit exactly on the chunk boundary. This also locates migrated
+            // legacy machines that retain their old Y coordinate but belong to this layer.
+            FactoryMachine[] machines = _simulation.GetBuildingsSnapshot();
+            FactoryMachine closest = null;
+            int closestDelta = int.MaxValue;
+            for (int i = 0; i < machines.Length; i++)
+            {
+                FactoryMachine machine = machines[i];
+                if (machine.Layer != SelectedLayer ||
+                    machine.Position.X != position.x ||
+                    machine.Position.Z != position.z)
+                    continue;
+
+                int delta = Mathf.Abs(machine.Position.Y - SelectedLayerWorldY);
+                if (delta < closestDelta)
+                {
+                    closest = machine;
+                    closestDelta = delta;
+                }
+            }
+
+            if (closest == null)
+                return false;
+
+            Vector3Int actualPosition = new Vector3Int(
+                closest.Position.X, closest.Position.Y, closest.Position.Z);
+            if (!_world.IsChunkLoadedAt(actualPosition))
+                return false;
+
+            VoxelType current = _world.GetVoxel(actualPosition);
             if (!TryGetBuildingType(current, out _) ||
-                !_world.TrySetVoxel(position, VoxelType.Air))
+                !_world.TrySetVoxel(actualPosition, VoxelType.Air))
                 return false;
 
             removedType = current;
@@ -755,7 +785,7 @@ namespace Reclaim.Game
                         bufferedItem,
                         bufferCount,
                         Mathf.Max(0, entry.productionCooldownTicks),
-                        data.version >= 2
+                        data.version >= 3
                             ? entry.layer : GetLayerIndexForWorldY(entry.y));
                 }
             }

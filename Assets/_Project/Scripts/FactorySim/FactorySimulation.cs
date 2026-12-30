@@ -94,8 +94,8 @@ namespace Reclaim.FactorySim
     }
 
     /// <summary>
-    /// Deterministic 10 Hz discrete factory network. Miners feed a one-item conveyor
-    /// buffer; aligned belts pass items forward; storage containers accept and retain iron.
+    /// Deterministic 10 Hz discrete factory network. Conveyor outputs feed the next
+    /// connected belt, including perpendicular 90-degree turns, and storage retains iron.
     /// </summary>
     public sealed class FactorySimulation
     {
@@ -186,7 +186,7 @@ namespace Reclaim.FactorySim
 
                 if (next.Layer == belt.Layer &&
                     next.Type == BuildingType.ConveyorBelt &&
-                    next.Facing == belt.Facing &&
+                    next.Facing != CardinalDirections.Opposite(belt.Facing) &&
                     next.BufferCount == 0)
                 {
                     _transfers.Add(new PendingTransfer

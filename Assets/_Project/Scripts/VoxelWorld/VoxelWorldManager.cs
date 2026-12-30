@@ -53,8 +53,6 @@ namespace Reclaim.VoxelWorld
         private Vector3Int _streamCenter;
         private float _autosaveTimer;
         private bool _initialized;
-        private bool _factoryLayerViewActive;
-        private int _factoryLayerViewY;
 
         public bool IsReady { get; private set; }
         public int WorldSeed => worldSeed;
@@ -156,23 +154,6 @@ namespace Reclaim.VoxelWorld
 
             int surface = _terrain.GetSurfaceHeight(initialSpawnX, initialSpawnZ);
             return new Vector3(initialSpawnX + 0.5f, surface + 1.08f, initialSpawnZ + 0.5f);
-        }
-
-        /// <summary>
-        /// Switches chunk rendering between the full 3D world and a top-face-only horizontal
-        /// slice used by the Factorio-style factory layer view.
-        /// </summary>
-        public void SetFactoryLayerView(bool active, int supportWorldY)
-        {
-            if (_factoryLayerViewActive == active &&
-                (!active || _factoryLayerViewY == supportWorldY))
-                return;
-
-            _factoryLayerViewActive = active;
-            _factoryLayerViewY = supportWorldY;
-
-            foreach (Vector3Int coordinate in _renderData.Keys)
-                RebuildChunk(coordinate);
         }
 
         public bool IsChunkLoadedAt(Vector3Int worldPosition) =>
@@ -548,9 +529,7 @@ namespace Reclaim.VoxelWorld
                 !_renderData.TryGetValue(coordinate, out ChunkRenderData render))
                 return;
 
-            Mesh newMesh = _factoryLayerViewActive
-                ? ChunkMesher.BuildLayerSlice(chunk, _factoryLayerViewY)
-                : ChunkMesher.Build(chunk, GetVoxel);
+            Mesh newMesh = ChunkMesher.Build(chunk, GetVoxel);
             Mesh oldMesh = render.MeshFilter.sharedMesh;
             render.MeshFilter.sharedMesh = newMesh;
             render.MeshCollider.sharedMesh = null;

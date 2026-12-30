@@ -5,9 +5,9 @@ namespace Reclaim.FactorySim
     public static class FactoryConstants
     {
         public const float TickIntervalSeconds = 0.1f;
-        public const int LayerVerticalSpacing = 10;
-        public const int MinimumLayerIndex = -3;
-        public const int MaximumLayerIndex = 3;
+        public const int LayerVerticalSpacing = 16;
+        public const int MinimumLayerIndex = -2;
+        public const int MaximumLayerIndex = 2;
         public const int MinerProductionIntervalTicks = 10;
         public const int ConveyorBufferCapacity = 1;
         public const int StorageContainerCapacity = 256;

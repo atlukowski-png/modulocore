@@ -20,16 +20,18 @@ namespace Reclaim.VoxelWorld
         InfiniteIronOreNode = 15,
         Miner = 16,
         ConveyorBelt = 17,
-        StorageContainer = 18
+        StorageContainer = 18,
+        Water = 19
     }
 
     public static class VoxelConstants
     {
         public const int ChunkSize = 16;
         public const int ChunkVolume = ChunkSize * ChunkSize * ChunkSize;
-        public const int LayerHeight = 10;
+        public const int LayerHeight = ChunkSize;
 
-        public static bool IsSolid(VoxelType type) => type != VoxelType.Air;
+        public static bool IsSolid(VoxelType type) =>
+            type != VoxelType.Air && type != VoxelType.Water;
 
         public static bool IsTerrainForming(VoxelType type) =>
             type == VoxelType.NaturalStone ||
