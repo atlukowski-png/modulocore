@@ -77,3 +77,14 @@
 
 ## Verification note
 Streaming, save/load, and procedural texture code have been committed, but this environment cannot run the Unity Editor or Play Mode. The unchecked validation tasks must be confirmed in Unity 6.7.
+
+## Phase 4.2 — First refinement machine
+
+- [x] Standardize every factory model and inventory thumbnail to blue inputs and orange outputs.
+- [x] Add Smelter building and a distinct factory-simulation IronIngot product.
+- [x] Convert one IronOre into one IronIngot over 3 seconds using persistent input/output buffers.
+- [x] Carry IronIngot on conveyors and store it separately from raw ore.
+- [x] Migrate factory save v1-v3 to v4 and inventory save v1-v2 to v3 without resetting existing contents.
+- [ ] Verify node -> miner -> conveyor -> smelter -> conveyor -> storage in Unity 6.7 Play Mode.
+- [ ] Verify blocked smelter output backs up safely and resumes without item loss.
+- [ ] Verify 90-degree belt turns into the smelter and storage accepts both raw ore and ingots.
