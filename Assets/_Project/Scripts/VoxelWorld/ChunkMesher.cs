@@ -189,6 +189,8 @@ namespace Reclaim.VoxelWorld
         private static NativeArray<uint> BurstFaceRows;
         private static bool _burstPathDisabled;
         private static bool _burstFailureLogged;
+        private static bool _burstJobScheduled;
+        private static long _burstJobStartTimestamp;
 
         public static int LastGreedySourceFaces { get; private set; }
         public static int LastGreedyQuads { get; private set; }
@@ -342,23 +344,31 @@ namespace Reclaim.VoxelWorld
             fullySolidFullBlockChunk &= fullBlockVoxelCount == VoxelConstants.ChunkVolume;
             LastUsedSolidChunkFastPath = fullySolidFullBlockChunk;
 
-            // Run independent visibility rows on workers while emitting shaped surfaces.
-            BuildBinaryFaceVisibilityRows(fullySolidFullBlockChunk);
-
-            for (int i = 0; i < shapedVoxelCount; i++)
+            // Start the visibility rows on workers, then use the main thread to emit
+            // detailed ramps/corners while the independent job runs.
+            JobHandle visibilityHandle = ScheduleBinaryFaceVisibilityRows(fullySolidFullBlockChunk);
+            try
             {
-                int index = GreedyShapeIndices[i];
-                int x = index % VoxelConstants.ChunkSize;
-                int z = (index / VoxelConstants.ChunkSize) % VoxelConstants.ChunkSize;
-                int y = index / (VoxelConstants.ChunkSize * VoxelConstants.ChunkSize);
-                VoxelHammerState state = (VoxelHammerState)GreedyShapeStates[index];
+                for (int i = 0; i < shapedVoxelCount; i++)
+                {
+                    int index = GreedyShapeIndices[i];
+                    int x = index % VoxelConstants.ChunkSize;
+                    int z = (index / VoxelConstants.ChunkSize) % VoxelConstants.ChunkSize;
+                    int y = index / (VoxelConstants.ChunkSize * VoxelConstants.ChunkSize);
+                    VoxelHammerState state = (VoxelHammerState)GreedyShapeStates[index];
 
-                Vector3Int worldCell = origin + new Vector3Int(x, y, z);
-                Vector3 localOrigin = new Vector3(x, y, z);
-                List<int> materialTriangles = trianglesByMaterial[GreedyVoxelKeys[index] - 1];
-                AddHammerShape(vertices, uvs, normals, tangents, materialTriangles,
-                    localOrigin, worldCell, chunk, x, y, z, state,
-                    sampleWorldVoxel, sampleWorldHammerState);
+                    Vector3Int worldCell = origin + new Vector3Int(x, y, z);
+                    Vector3 localOrigin = new Vector3(x, y, z);
+                    List<int> materialTriangles = trianglesByMaterial[GreedyVoxelKeys[index] - 1];
+                    AddHammerShape(vertices, uvs, normals, tangents, materialTriangles,
+                        localOrigin, worldCell, chunk, x, y, z, state,
+                        sampleWorldVoxel, sampleWorldHammerState);
+                }
+            }
+            finally
+            {
+                // Don't reuse native scratch until the job has definitely completed.
+                CompleteBinaryFaceVisibilityRows(visibilityHandle);
             }
 
             BuildGreedyFullBlockFaces(
@@ -439,14 +449,16 @@ namespace Reclaim.VoxelWorld
             }
         }
 
-        private static void BuildBinaryFaceVisibilityRows(bool fullySolidFullBlockChunk)
+        private static JobHandle ScheduleBinaryFaceVisibilityRows(bool fullySolidFullBlockChunk)
         {
             Array.Clear(GreedyFaceRows, 0, GreedyFaceRows.Length);
             LastBurstTaskCount = BurstFaceRowCount;
+            _burstJobScheduled = false;
+
             if (_burstPathDisabled)
             {
                 BuildBinaryFaceVisibilityRowsScalar(fullySolidFullBlockChunk);
-                return;
+                return default;
             }
 
             long timer = VoxelWorldDiagnostics.StartTimer();
@@ -463,12 +475,11 @@ namespace Reclaim.VoxelWorld
                     Size = VoxelConstants.ChunkSize,
                     OnlyBoundarySlices = fullySolidFullBlockChunk
                 };
-                job.ScheduleParallel(BurstFaceRowCount, 32, default).Complete();
-                for (int i = 0; i < GreedyFaceRows.Length; i++)
-                    GreedyFaceRows[i] = BurstFaceRows[i];
-
-                LastBurstJobUsed = true;
+                JobHandle handle = job.ScheduleParallel(BurstFaceRowCount, 32, default);
+                _burstJobStartTimestamp = timer;
+                _burstJobScheduled = true;
                 LastBurstCompilerEnabled = BurstCompiler.IsEnabled;
+                return handle;
             }
             catch (Exception exception)
             {
@@ -481,9 +492,42 @@ namespace Reclaim.VoxelWorld
                     _burstFailureLogged = true;
                 }
                 BuildBinaryFaceVisibilityRowsScalar(fullySolidFullBlockChunk);
+                LastBurstJobMilliseconds = VoxelWorldDiagnostics.ElapsedMilliseconds(timer);
+                return default;
             }
+        }
 
-            LastBurstJobMilliseconds = VoxelWorldDiagnostics.ElapsedMilliseconds(timer);
+        private static void CompleteBinaryFaceVisibilityRows(JobHandle handle)
+        {
+            if (!_burstJobScheduled)
+                return;
+
+            try
+            {
+                handle.Complete();
+                for (int i = 0; i < GreedyFaceRows.Length; i++)
+                    GreedyFaceRows[i] = BurstFaceRows[i];
+                LastBurstJobUsed = true;
+            }
+            catch (Exception exception)
+            {
+                _burstPathDisabled = true;
+                if (!_burstFailureLogged)
+                {
+                    Debug.LogWarning(
+                        "Project Reclaim: Burst visibility job failed during completion; using the binary main-thread fallback. " +
+                        exception.Message);
+                    _burstFailureLogged = true;
+                }
+                BuildBinaryFaceVisibilityRowsScalar(false);
+                LastBurstJobUsed = false;
+            }
+            finally
+            {
+                LastBurstJobMilliseconds =
+                    VoxelWorldDiagnostics.ElapsedMilliseconds(_burstJobStartTimestamp);
+                _burstJobScheduled = false;
+            }
         }
 
         private static void EnsureBurstBuffers()
