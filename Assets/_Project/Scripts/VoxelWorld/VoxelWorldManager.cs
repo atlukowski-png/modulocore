@@ -84,7 +84,7 @@ namespace Reclaim.VoxelWorld
         // 0 = no proposal, 1 = one consistent proposal, 2 = conflicting proposals.
         private readonly byte[] _transitionHammerOverrideFlagsScratch =
             new byte[VoxelConstants.ChunkVolume];
-        // 0 = unset, 1 = generic transition proposal, 2 = specific mixed ramp/L proposal.
+        // overrideFlags distinguishes unset cells; priority 0 = generic proposal, 2 = mixed ramp/L.
         private readonly byte[] _transitionHammerOverridePriorityScratch =
             new byte[VoxelConstants.ChunkVolume];
         private Comparison<Vector3Int> _chunkLoadComparison;
