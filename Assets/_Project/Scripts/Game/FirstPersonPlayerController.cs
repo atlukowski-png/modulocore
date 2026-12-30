@@ -155,20 +155,15 @@ namespace Reclaim.Game
 
         private void TryDig()
         {
-            if (!Physics.Raycast(
-                _viewCamera.transform.position,
-                _viewCamera.transform.forward,
-                out RaycastHit hit,
-                interactionReach,
-                Physics.DefaultRaycastLayers,
-                QueryTriggerInteraction.Ignore))
+            Ray ray = new Ray(_viewCamera.transform.position, _viewCamera.transform.forward);
+            if (!_world.RaycastVoxels(
+                ray, interactionReach,
+                out Vector3Int voxelPosition,
+                out _,
+                out Vector3Int hitNormal,
+                out float hitDistance))
                 return;
 
-            if (hit.collider == _characterController)
-                return;
-
-            Vector3 pointInsideBlock = hit.point - hit.normal * 0.025f;
-            Vector3Int voxelPosition = Vector3Int.FloorToInt(pointInsideBlock);
             VoxelType voxel = _world.GetVoxel(voxelPosition);
             if (voxel == VoxelType.Air || !_world.TrySetVoxel(voxelPosition, VoxelType.Air))
                 return;
@@ -177,7 +172,12 @@ namespace Reclaim.Game
             {
                 int remaining = _inventory.AddItem(item, 1);
                 if (remaining > 0)
-                    DroppedItemPickup.Spawn(item, remaining, hit.point + hit.normal * 0.2f, hit.normal);
+                {
+                    Vector3 dropPosition = ray.origin + ray.direction.normalized * hitDistance;
+                    DroppedItemPickup.Spawn(
+                        item, remaining, dropPosition + (Vector3)hitNormal * 0.2f,
+                        hitNormal == Vector3Int.zero ? -ray.direction : hitNormal);
+                }
             }
         }
 
@@ -187,25 +187,25 @@ namespace Reclaim.Game
                 !ItemCatalog.TryGetVoxelType(_inventory.SelectedItem, out VoxelType voxel))
                 return;
 
-            if (!Physics.Raycast(
-                _viewCamera.transform.position,
-                _viewCamera.transform.forward,
-                out RaycastHit hit,
-                interactionReach,
-                Physics.DefaultRaycastLayers,
-                QueryTriggerInteraction.Ignore))
+            Ray ray = new Ray(_viewCamera.transform.position, _viewCamera.transform.forward);
+            if (!_world.RaycastVoxels(
+                ray, interactionReach,
+                out _,
+                out Vector3Int targetPosition,
+                out _,
+                out _))
                 return;
 
-            if (hit.collider == _characterController)
+            // The DDA returns the last traversed empty cell, so the target is always the
+            // directly adjacent grid cell. No floating-point hit.point +/- epsilon rounding.
+            if (_world.GetVoxel(targetPosition) != VoxelType.Air ||
+                !_world.IsChunkLoadedAt(targetPosition))
                 return;
 
-            Vector3 pointOutsideBlock = hit.point + hit.normal * 0.025f;
-            Vector3Int targetPosition = Vector3Int.FloorToInt(pointOutsideBlock);
-            if (_world.GetVoxel(targetPosition) != VoxelType.Air)
-                return;
-
-            var blockBounds = new Bounds(targetPosition + Vector3.one * 0.5f, Vector3.one);
-            if (_characterController != null && _characterController.bounds.Intersects(blockBounds))
+            Bounds blockBounds = new Bounds(
+                targetPosition + Vector3.one * 0.5f, Vector3.one);
+            if (_characterController != null &&
+                _characterController.bounds.Intersects(blockBounds))
                 return;
 
             if (!_world.TrySetVoxel(targetPosition, voxel))

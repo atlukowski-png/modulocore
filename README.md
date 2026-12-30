@@ -8,7 +8,8 @@ Project Reclaim is a Unity 6.7 first-person factory-automation, voxel-world, and
 - Seeded Perlin rolling terrain and a noisy underground cavern.
 - One face-culled mesh and MeshCollider per loaded chunk. No GameObject-per-voxel system.
 - First-person CharacterController with mouse look, walking, sprinting, jumping, digging, and FactoryFloor placement.
-- Runtime-generated tile textures for natural stone, deep rock, alien chitin, and industrial metal.
+- Runtime-generated tile textures for the basic block set, including natural stone, deep rock, dirt, grass, sand, gravel, wood, planks, brick, dynamite, alien chitin, and industrial metal.
+- Inventory item icons are rendered from the actual miniature item models using an orthographic isometric camera and transparent thumbnails.
 
 ## Run it
 1. Open the repository root in Unity 6.7.
@@ -40,7 +41,7 @@ Project Reclaim is a Unity 6.7 first-person factory-automation, voxel-world, and
 - Save directory: Application.persistentDataPath/ProjectReclaim/World_<seed>/.
 
 ## Procedural materials
-Four tileable 128 x 128 textures are generated at runtime from the world seed. Chunk face UVs span one texture tile per voxel face. No external image assets or new packages are required.
+Ten tileable 128 x 128 textures are generated at runtime from the world seed for the core stone, chitin, metal, dirt, grass, sand, wood, brick, and dynamite material families. Chunk face UVs span one texture tile per voxel face. No external image assets or new packages are required.
 
 
 ## Inventory, crafting, and combat prototype
@@ -52,6 +53,7 @@ Four tileable 128 x 128 textures are generated at runtime from the world seed. C
 - Select the 9mm pistol in the hotbar and left-click to fire a hitscan round. Each shot consumes one 9mm round from inventory; hitscan targets can implement IReclaimDamageable. This is a prototype view model and damage bridge, not a complete enemy/combat system.
 - Inventory state is saved to player_inventory.json in the current world's save directory, autosaved every 20 seconds, and flushed on pause, quit, disable, and F5.
 - Basic building blocks include stone, deep rock, dirt, grass, sand, gravel, wood, planks, brick, factory floor/wall, alien chitin, ore vein, and dynamite. Their tile textures are procedurally generated at runtime.
+- Inventory thumbnails are captured once at runtime from 3D block/item models with a transparent background and a fixed isometric orthographic view. The gameplay camera excludes the dedicated preview layer.
 
 ## Project navigation
 - AI_CONTEXT.txt — short context-loading instructions for coding agents; read first.

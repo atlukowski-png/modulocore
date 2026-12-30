@@ -42,7 +42,7 @@ Unity-facing runtime components: player control, input, scene bootstrap, and lat
 - A voxel edit dirties its own chunk and a neighbor only when the edited local coordinate is on that boundary.
 - Dirty chunks rebuild incrementally.
 - Chunk faces receive one 0-1 UV tile each, allowing procedural textures to repeat per voxel face.
-- Four deterministic 128 x 128 tile textures are generated at runtime: natural stone, deep rock, alien chitin, and industrial metal.
+- Ten deterministic 128 x 128 tile textures are generated at runtime for stone, deep rock, alien chitin, industrial metal, dirt, grass, sand/gravel, wood/planks, brick, and dynamite.
 - The current mesher uses crisp cube faces. Visual terrain bevels are a later milestone and must not change logical voxel coordinates.
 - Industrial FactoryFloor and FactoryWall blocks remain flush, crisp cubes.
 
@@ -58,12 +58,13 @@ A seeded 2D Perlin height field creates rolling terrain. It fills solid material
 - PowerGrid will expose active draw for enemy evolution.
 
 ## Player prototype
-The starter player uses CharacterController and the New Input System. The camera is a child transform; yaw belongs to the player root and pitch belongs to the camera. A camera ray hits the chunk MeshCollider. The hit face normal selects the voxel to dig or the adjacent cell in which to place FactoryFloor. F5 manually saves modified chunks.
+The starter player uses CharacterController and the New Input System. The camera is a child transform; yaw belongs to the player root and pitch belongs to the camera. Mining and placement use `VoxelWorldManager.RaycastVoxels`, an Amanatides-Woo grid traversal over logical voxel cells. It returns the exact solid cell and last empty cell, avoiding MeshCollider cooking and floating-point hit-point rounding. Chunk MeshColliders remain for CharacterController physics. F5 manually saves modified chunks.
 
 ## Player inventory, crafting, and equipment
 - Player-facing item data lives in Reclaim.Game, not Reclaim.FactorySim. ItemKind and ItemStack are separate from VoxelType; ItemCatalog maps placeable item stacks to logical voxel IDs.
 - Inventory slots 0-26 are storage; slots 27-35 are the nine hotbar positions. Stacks respect per-item limits, the pistol is non-stackable, and the cursor stack supports left/right click transfer, merging, swapping, and half-stack splitting.
 - The UI uses Unity IMGUI so the prototype needs no additional package or serialized scene asset. It includes hotbar selection, shift-click quick move, dropping/pickups, and a four-cell (2 x 2) crafting grid.
+- `ItemIconAtlas` renders each item model once with a dedicated URP camera on layer 31, an orthographic isometric view, transparent ARGB render target, and 128 x 128 readback texture. Block icons reuse the actual voxel material; non-block icons use generated miniature models. The player camera excludes layer 31. Icon generation waits for normal URP frame rendering instead of calling `Camera.Render()`.
 - CraftingRecipeBook contains shaped 2 x 2 recipes. Craft outputs are moved directly into available inventory slots; shift-click crafts repeatedly while ingredients and output capacity remain.
 - Player inventory and crafting-grid contents are JSON-saved beside the current world's chunk snapshots as player_inventory.json. The save uses a temporary file and replacement; autosave runs every 20 seconds, with pause/quit/disable and F5 flushes.
 - Dynamite is a VoxelType stored in normal chunk snapshots. DynamiteSystem listens for voxel changes and chunk loads, tracks fuses by world voxel coordinate rather than chunk GameObject, and therefore keeps active fuses while chunks stream out. A saved dynamite block starts a new five-second fuse when loaded in a later game session.

@@ -28,6 +28,9 @@
 - [ ] Verify inventory controls, stack movement, crafting recipes, and persistence in Unity 6.7.
 - [ ] Verify dynamite timers, chunk streaming, chain reactions, and blast boundaries in Play Mode.
 - [ ] Verify pistol firing, ammo consumption, hit effects, and damage interface against a test target.
+- [x] Render transparent isometric 2D inventory icons from miniature 3D item models.
+- [x] Replace block mining/placement MeshCollider hit rounding with deterministic voxel-grid DDA ray traversal.
+- [ ] Verify icon framing/transparency in Unity 6.7 and confirm DDA selection at edges, corners, chunk seams, and negative coordinates.
 
 ## Phase 2 — Terrain-forming auto-tiling
 - [ ] Add visual-only 45-degree slopes to exposed NaturalStone and DeepRock.

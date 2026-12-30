@@ -168,6 +168,133 @@ namespace Reclaim.VoxelWorld
             return chunk.Get(local.x, local.y, local.z);
         }
 
+        /// <summary>
+        /// Grid traversal raycast (Amanatides-Woo). It tests logical voxel cells directly,
+        /// so mining and placement do not depend on MeshCollider cooking or face-hit rounding.
+        /// </summary>
+        public bool RaycastVoxels(
+            Ray ray,
+            float maxDistance,
+            out Vector3Int hitVoxel,
+            out Vector3Int previousEmptyVoxel,
+            out Vector3Int hitNormal,
+            out float hitDistance)
+        {
+            hitVoxel = default;
+            previousEmptyVoxel = default;
+            hitNormal = Vector3Int.zero;
+            hitDistance = 0f;
+
+            if (maxDistance <= 0f)
+                return false;
+
+            Vector3 direction = ray.direction.normalized;
+            if (direction.sqrMagnitude < 0.99f)
+                return false;
+
+            Vector3Int cell = Vector3Int.FloorToInt(ray.origin);
+            previousEmptyVoxel = cell;
+
+            if (GetVoxel(cell) != VoxelType.Air)
+            {
+                hitVoxel = cell;
+                return true;
+            }
+
+            int stepX = direction.x > 0f ? 1 : (direction.x < 0f ? -1 : 0);
+            int stepY = direction.y > 0f ? 1 : (direction.y < 0f ? -1 : 0);
+            int stepZ = direction.z > 0f ? 1 : (direction.z < 0f ? -1 : 0);
+
+            float infinity = float.PositiveInfinity;
+            float deltaX = stepX == 0 ? infinity : Mathf.Abs(1f / direction.x);
+            float deltaY = stepY == 0 ? infinity : Mathf.Abs(1f / direction.y);
+            float deltaZ = stepZ == 0 ? infinity : Mathf.Abs(1f / direction.z);
+
+            float maxX = stepX > 0
+                ? (cell.x + 1f - ray.origin.x) / direction.x
+                : (stepX < 0 ? (cell.x - ray.origin.x) / direction.x : infinity);
+            float maxY = stepY > 0
+                ? (cell.y + 1f - ray.origin.y) / direction.y
+                : (stepY < 0 ? (cell.y - ray.origin.y) / direction.y : infinity);
+            float maxZ = stepZ > 0
+                ? (cell.z + 1f - ray.origin.z) / direction.z
+                : (stepZ < 0 ? (cell.z - ray.origin.z) / direction.z : infinity);
+
+            int maxSteps = Mathf.CeilToInt(maxDistance * 3f) + 4;
+            for (int step = 0; step < maxSteps; step++)
+            {
+                previousEmptyVoxel = cell;
+
+                if (maxX <= maxY && maxX <= maxZ)
+                {
+                    hitDistance = maxX;
+                    if (hitDistance > maxDistance)
+                        return false;
+
+                    cell.x += stepX;
+                    maxX += deltaX;
+                    hitNormal = new Vector3Int(-stepX, 0, 0);
+                }
+                else if (maxY <= maxZ)
+                {
+                    hitDistance = maxY;
+                    if (hitDistance > maxDistance)
+                        return false;
+
+                    cell.y += stepY;
+                    maxY += deltaY;
+                    hitNormal = new Vector3Int(0, -stepY, 0);
+                }
+                else
+                {
+                    hitDistance = maxZ;
+                    if (hitDistance > maxDistance)
+                        return false;
+
+                    cell.z += stepZ;
+                    maxZ += deltaZ;
+                    hitNormal = new Vector3Int(0, 0, -stepZ);
+                }
+
+                if (GetVoxel(cell) != VoxelType.Air)
+                {
+                    hitVoxel = cell;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>Returns the shared chunk material used for a logical voxel type.</summary>
+        public Material GetVoxelMaterial(VoxelType type)
+        {
+            if (_materials == null || _materials.Length < 10)
+                return null;
+
+            int materialIndex;
+            switch (type)
+            {
+                case VoxelType.NaturalStone: materialIndex = 0; break;
+                case VoxelType.DeepRock: materialIndex = 1; break;
+                case VoxelType.AlienChitin:
+                case VoxelType.OreVein: materialIndex = 2; break;
+                case VoxelType.FactoryFloor:
+                case VoxelType.FactoryWall: materialIndex = 3; break;
+                case VoxelType.Dirt: materialIndex = 4; break;
+                case VoxelType.Grass: materialIndex = 5; break;
+                case VoxelType.Sand:
+                case VoxelType.Gravel: materialIndex = 6; break;
+                case VoxelType.Wood:
+                case VoxelType.Planks: materialIndex = 7; break;
+                case VoxelType.Brick: materialIndex = 8; break;
+                case VoxelType.Dynamite: materialIndex = 9; break;
+                default: return null;
+            }
+
+            return _materials[materialIndex];
+        }
+
         public bool TrySetVoxel(Vector3Int worldPosition, VoxelType type)
         {
             Vector3Int chunkCoordinate = WorldToChunkCoordinate(worldPosition);

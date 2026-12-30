@@ -10,6 +10,7 @@ namespace Reclaim.Game
         private const float HotbarGap = 5f;
 
         private PlayerInventory _inventory;
+        private ItemIconAtlas _iconAtlas;
         private bool _wasCursorLocked;
         private GUIStyle _titleStyle;
         private GUIStyle _labelStyle;
@@ -18,9 +19,10 @@ namespace Reclaim.Game
 
         public bool IsOpen { get; private set; }
 
-        public void Initialize(PlayerInventory inventory)
+        public void Initialize(PlayerInventory inventory, ItemIconAtlas iconAtlas)
         {
             _inventory = inventory;
+            _iconAtlas = iconAtlas;
         }
 
         private void Update()
@@ -305,13 +307,30 @@ namespace Reclaim.Game
 
             if (!stack.IsEmpty)
             {
-                Rect icon = new Rect(inner.x + 5f, inner.y + 5f, inner.width - 10f, inner.height - 10f);
-                GUI.color = ItemCatalog.GetColor(stack.Item);
-                GUI.DrawTexture(icon, Texture2D.whiteTexture);
-                GUI.color = Color.white;
-                GUI.Label(new Rect(icon.x, icon.y + 3f, icon.width, 18f),
-                    ItemCatalog.GetShortName(stack.Item), _labelStyle);
+                Rect icon = new Rect(inner.x + 4f, inner.y + 3f, inner.width - 8f, inner.height - 6f);
+                Texture2D itemTexture = _iconAtlas != null
+                    ? _iconAtlas.GetIcon(stack.Item)
+                    : null;
 
+                if (itemTexture != null)
+                {
+                    // Icons are transparent renders of the actual miniature item model,
+                    // viewed orthographically from an isometric camera angle.
+                    GUI.color = Color.white;
+                    GUI.DrawTexture(icon, itemTexture, ScaleMode.ScaleToFit, true);
+                }
+                else
+                {
+                    // Small loading placeholder only; the abbreviation overlay is gone.
+                    GUI.color = ItemCatalog.GetColor(stack.Item);
+                    GUI.DrawTexture(new Rect(
+                        icon.center.x - icon.width * 0.22f,
+                        icon.center.y - icon.height * 0.22f,
+                        icon.width * 0.44f,
+                        icon.height * 0.44f), Texture2D.whiteTexture);
+                }
+
+                GUI.color = Color.white;
                 if (stack.Count > 1)
                     GUI.Label(new Rect(rect.x + 2f, rect.yMax - 20f, rect.width - 5f, 17f),
                         stack.Count.ToString(), _countStyle);

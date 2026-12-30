@@ -95,13 +95,19 @@ namespace Reclaim.Game
             playerCamera.fieldOfView = 78f;
             playerCamera.nearClipPlane = 0.05f;
             playerCamera.farClipPlane = 500f;
+            // The isometric inventory preview uses a dedicated layer that must never
+            // be drawn into the first-person world camera.
+            playerCamera.cullingMask &= ~(1 << 31);
             cameraObject.AddComponent<AudioListener>();
 
             PlayerInventory inventory = playerRoot.AddComponent<PlayerInventory>();
             inventory.Initialize(world);
 
+            ItemIconAtlas iconAtlas = playerRoot.AddComponent<ItemIconAtlas>();
+            iconAtlas.Initialize(world);
+
             InventoryUI inventoryUI = playerRoot.AddComponent<InventoryUI>();
-            inventoryUI.Initialize(inventory);
+            inventoryUI.Initialize(inventory, iconAtlas);
 
             GlockWeapon weapon = playerRoot.AddComponent<GlockWeapon>();
             weapon.Initialize(playerCamera, inventory);
