@@ -34,3 +34,7 @@ The first factory network is a cardinal-direction grid assigned to chunk-bottom 
 
 ## Current prototype focus
 The current playable prototype includes a first-person player, streamed voxel terrain with Plains, Mountains, Ocean, and River biomes, translucent non-solid water, inventory/crafting, starter equipment, a turning iron-conveyor chain, chunk-bottom factory layers, and a top-down layer build view. Elevators/chutes for cross-layer logistics, power networks, and combat enemies remain later milestones.
+
+## Factory port language and first smelting chain
+
+Factory piece ports follow a universal palette: blue means input and orange means output. Machine facing indicates the output direction; the primary input faces the opposite way. Conveyors support side-entry turns. The first refining line is Infinite Iron Ore Node -> Miner -> Conveyor -> Smelter -> Conveyor -> Storage. The Smelter consumes one Iron Ore over 3 seconds and produces one Iron Ingot. Storage records raw ore and ingots separately; material withdrawal from storage remains future work.
