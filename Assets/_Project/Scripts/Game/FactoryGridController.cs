@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
+using UnityEngine.Rendering;
 using Reclaim.FactorySim;
 using Reclaim.VoxelWorld;
 
@@ -94,6 +95,116 @@ namespace Reclaim.Game
             SelectedFacing = CardinalDirections.RotateClockwise(SelectedFacing);
         }
 
+        public CardinalDir GetFacingTowardPlayer(Vector3 playerPosition, Vector3Int blockPosition)
+        {
+            Vector3 center = new Vector3(blockPosition.x + 0.5f, playerPosition.y,
+                                         blockPosition.z + 0.5f);
+            Vector3 delta = playerPosition - center;
+            if (Mathf.Abs(delta.x) >= Mathf.Abs(delta.z))
+                return delta.x >= 0f ? CardinalDir.East : CardinalDir.West;
+            return delta.z >= 0f ? CardinalDir.North : CardinalDir.South;
+        }
+
+        /// <summary>Rotate a placed machine clockwise; R targets the block under the cursor/ray.</summary>
+        public bool TryRotateFactoryBlock(Vector3Int position)
+        {
+            if (_simulation == null)
+                return false;
+
+            FactoryMachine target = null;
+            int bestDelta = int.MaxValue;
+            FactoryMachine[] machines = _simulation.GetBuildingsSnapshot();
+            for (int i = 0; i < machines.Length; i++)
+            {
+                FactoryMachine machine = machines[i];
+                if ((_buildModeViewActive && machine.Layer != SelectedLayer) ||
+                    machine.Position.X != position.x ||
+                    machine.Position.Z != position.z)
+                    continue;
+
+                int delta = _buildModeViewActive
+                    ? Mathf.Abs(machine.Position.Y - SelectedLayerWorldY)
+                    : Mathf.Abs(machine.Position.Y - position.y);
+                if (delta < bestDelta)
+                {
+                    bestDelta = delta;
+                    target = machine;
+                }
+            }
+
+            if (target == null)
+                return false;
+
+            CardinalDir next = CardinalDirections.RotateClockwise(target.Facing);
+            if (!_simulation.TrySetFacing(target.Position, next))
+                return false;
+
+            DestroyVisual(target.Position);
+            CreateVisualIfLoaded(target.Position);
+            RefreshConveyorVisualsAround(target.Position);
+            SaveNow();
+            return true;
+        }
+
+        /// <summary>Builds the same machine model as the world, scaled to 80% with 50% opacity.</summary>
+        public GameObject CreatePlacementGhost(VoxelType voxelType, CardinalDir facing)
+        {
+            if (!TryGetBuildingType(voxelType, out BuildingType type))
+                return null;
+
+            if (_machineMaterial == null)
+                CreateMaterials();
+
+            var root = new GameObject("Factory Placement Ghost");
+            root.transform.rotation = Quaternion.Euler(
+                0f, CardinalDirections.ToYawDegrees(facing), 0f);
+            root.transform.localScale = Vector3.one * 0.8f;
+
+            switch (type)
+            {
+                case BuildingType.InfiniteIronOreNode: BuildOreNode(root.transform); break;
+                case BuildingType.Miner: BuildMiner(root.transform); break;
+                case BuildingType.ConveyorBelt: BuildConveyor(root.transform); break;
+                case BuildingType.StorageContainer: BuildStorageContainer(root.transform); break;
+                case BuildingType.Smelter: BuildSmelter(root.transform); break;
+            }
+
+            Renderer[] renderers = root.GetComponentsInChildren<Renderer>(true);
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                Renderer renderer = renderers[i];
+                Material translucent = new Material(renderer.sharedMaterial);
+                Color color = translucent.HasProperty("_BaseColor")
+                    ? translucent.GetColor("_BaseColor") : translucent.color;
+                color.a = 0.5f;
+                translucent.color = color;
+                if (translucent.HasProperty("_BaseColor"))
+                    translucent.SetColor("_BaseColor", color);
+                if (translucent.HasProperty("_Surface"))
+                    translucent.SetFloat("_Surface", 1f);
+                if (translucent.HasProperty("_SrcBlend"))
+                    translucent.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+                if (translucent.HasProperty("_DstBlend"))
+                    translucent.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
+                if (translucent.HasProperty("_ZWrite"))
+                    translucent.SetInt("_ZWrite", 0);
+                translucent.DisableKeyword("_ALPHATEST_ON");
+                translucent.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                translucent.renderQueue = (int)RenderQueue.Transparent;
+                renderer.sharedMaterial = translucent;
+                renderer.shadowCastingMode = ShadowCastingMode.Off;
+                renderer.receiveShadows = false;
+            }
+
+            Collider[] colliders = root.GetComponentsInChildren<Collider>(true);
+            for (int i = 0; i < colliders.Length; i++)
+            {
+                colliders[i].enabled = false;
+                Destroy(colliders[i]);
+            }
+            return root;
+        }
+
         /// <summary>Each factory floor is at the bottom Y plane of a 16-high voxel chunk.</summary>
         public int GetLayerWorldY(int layer) =>
             layer * FactoryConstants.LayerVerticalSpacing;
@@ -151,6 +262,7 @@ namespace Reclaim.Game
             }
 
             CreateVisualIfLoaded(gridPosition);
+            RefreshConveyorVisualsAround(gridPosition);
             _world.SaveNow();
             SaveNow();
             return true;
@@ -372,6 +484,9 @@ namespace Reclaim.Game
                     DestroyVisual(position);
                 }
             }
+
+            foreach (GridPos3D position in _chunkMachines)
+                RefreshConveyorVisualsAround(position);
         }
 
         private void OnChunkUnloading(ChunkData chunk)
@@ -400,6 +515,7 @@ namespace Reclaim.Game
             {
                 _simulation.Remove(key);
                 DestroyVisual(key);
+                RefreshConveyorVisualsAround(key);
                 _world.SaveNow();
                 SaveNow();
             }
@@ -410,6 +526,7 @@ namespace Reclaim.Game
                     key, currentBuilding, CardinalDir.North,
                     layer: GetLayerIndexForWorldY(position.y));
                 CreateVisualIfLoaded(key);
+                RefreshConveyorVisualsAround(key);
                 _world.SaveNow();
                 SaveNow();
             }
@@ -441,7 +558,10 @@ namespace Reclaim.Game
                     BuildMiner(root.transform);
                     break;
                 case BuildingType.ConveyorBelt:
-                    BuildConveyor(root.transform);
+                    if (TryGetConveyorCornerInput(machine, out bool inputFromRight))
+                        BuildConveyorCorner(root.transform, inputFromRight);
+                    else
+                        BuildConveyor(root.transform);
                     break;
                 case BuildingType.StorageContainer:
                     BuildStorageContainer(root.transform);
@@ -478,6 +598,63 @@ namespace Reclaim.Game
             AddSphere(root,"Output indicator",new Vector3(0.075f,0.11f,0.329f),Vector3.one*0.055f,_outputPortMaterial);
         }
 
+        private bool TryGetConveyorCornerInput(FactoryMachine machine, out bool inputFromRight)
+        {
+            inputFromRight = false;
+            if (_simulation == null || machine.Type != BuildingType.ConveyorBelt)
+                return false;
+
+            int incomingCount = 0;
+            CardinalDir sourceSide = machine.Facing;
+            for (int i = 0; i < 4; i++)
+            {
+                CardinalDir directionToSource = (CardinalDir)i;
+                GridPos3D sourcePosition = machine.Position.Step(directionToSource);
+                if (!_simulation.TryGet(sourcePosition, out FactoryMachine source) ||
+                    source.Type != BuildingType.ConveyorBelt ||
+                    source.Layer != machine.Layer ||
+                    source.Facing != CardinalDirections.Opposite(directionToSource))
+                    continue;
+
+                incomingCount++;
+                sourceSide = directionToSource;
+            }
+
+            // Only use the elbow mesh for one unambiguous perpendicular incoming belt.
+            if (incomingCount != 1)
+                return false;
+
+            CardinalDir right = CardinalDirections.RotateClockwise(machine.Facing);
+            CardinalDir left = CardinalDirections.RotateClockwise(
+                CardinalDirections.RotateClockwise(
+                    CardinalDirections.RotateClockwise(machine.Facing)));
+            if (sourceSide == right)
+            {
+                inputFromRight = true;
+                return true;
+            }
+            return sourceSide == left;
+        }
+
+        private void RefreshConveyorVisualsAround(GridPos3D position)
+        {
+            if (_simulation == null)
+                return;
+
+            for (int i = 0; i < 5; i++)
+            {
+                GridPos3D candidate = i == 0
+                    ? position
+                    : position.Step((CardinalDir)(i - 1));
+                if (!_simulation.TryGet(candidate, out FactoryMachine machine) ||
+                    machine.Type != BuildingType.ConveyorBelt)
+                    continue;
+
+                DestroyVisual(candidate);
+                CreateVisualIfLoaded(candidate);
+            }
+        }
+
         private void BuildConveyor(Transform root)
         {
             AddCube(root,"Conveyor underframe",new Vector3(0f,-0.355f,0f),new Vector3(0.78f,0.15f,0.91f),_machineMaterial);
@@ -489,6 +666,36 @@ namespace Reclaim.Game
             AddCube(root,"Right side blue input",new Vector3(0.397f,-0.075f,0f),new Vector3(0.025f,0.075f,0.17f),_inputPortMaterial);
             AddCylinder(root,"Front orange output",new Vector3(0f,-0.075f,0.445f),new Vector3(0.22f,0.055f,0.22f),Quaternion.Euler(90f,0f,0f),_outputPortMaterial);
             AddCube(root,"Output arrow",new Vector3(0f,-0.077f,0.04f),new Vector3(0.12f,0.025f,0.36f),_outputPortMaterial);
+        }
+
+        private void BuildConveyorCorner(Transform root, bool inputFromRight)
+        {
+            // The path enters from one side, sweeps through the corner, then exits forward.
+            float side = inputFromRight ? 1f : -1f;
+            AddCube(root,"Corner conveyor underframe",new Vector3(0f,-0.355f,0f),
+                new Vector3(0.78f,0.15f,0.91f),_machineMaterial);
+            AddCube(root,"Turn belt side leg",new Vector3(side*0.20f,-0.105f,-0.19f),
+                new Vector3(0.44f,0.045f,0.34f),_beltMaterial);
+            AddCube(root,"Turn belt forward leg",new Vector3(0f,-0.105f,0.18f),
+                new Vector3(0.34f,0.045f,0.58f),_beltMaterial);
+
+            AddCube(root,"Turn outer safety rail",new Vector3(side*0.40f,-0.12f,-0.19f),
+                new Vector3(0.07f,0.18f,0.42f),_accentMaterial);
+            AddCube(root,"Turn forward left rail",new Vector3(-0.20f,-0.12f,0.20f),
+                new Vector3(0.07f,0.18f,0.58f),_accentMaterial);
+            AddCube(root,"Turn forward right rail",new Vector3(0.20f,-0.12f,0.20f),
+                new Vector3(0.07f,0.18f,0.58f),_accentMaterial);
+
+            AddCube(root,"Turn blue input marker",
+                new Vector3(side*0.445f,-0.075f,-0.19f),
+                new Vector3(0.025f,0.075f,0.18f),_inputPortMaterial);
+            AddCylinder(root,"Turn orange output ring",new Vector3(0f,-0.075f,0.445f),
+                new Vector3(0.22f,0.055f,0.22f),Quaternion.Euler(90f,0f,0f),_outputPortMaterial);
+
+            AddCube(root,"Turn arrow side",new Vector3(side*0.17f,-0.077f,-0.16f),
+                new Vector3(0.25f,0.025f,0.09f),_outputPortMaterial);
+            AddCube(root,"Turn arrow forward",new Vector3(0f,-0.077f,0.22f),
+                new Vector3(0.09f,0.025f,0.30f),_outputPortMaterial);
         }
 
         private void BuildStorageContainer(Transform root)
