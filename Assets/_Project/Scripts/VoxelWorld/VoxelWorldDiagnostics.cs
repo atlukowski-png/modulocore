@@ -64,6 +64,17 @@ namespace Reclaim.VoxelWorld
         public static int DirtyQueueCount { get; private set; }
         public static int PendingSaveCount { get; private set; }
         public static int SurfaceCacheCount { get; private set; }
+        public static float ChunkLoadIntervalMs { get; private set; }
+        public static float DirtyRebuildIntervalMs { get; private set; }
+        public static float MinimumChunkWorkSpacingMs { get; private set; }
+
+        public static void ConfigureWorkPacing(
+            float loadIntervalSeconds, float rebuildIntervalSeconds, float minimumSpacingSeconds)
+        {
+            ChunkLoadIntervalMs = loadIntervalSeconds * 1000f;
+            DirtyRebuildIntervalMs = rebuildIntervalSeconds * 1000f;
+            MinimumChunkWorkSpacingMs = minimumSpacingSeconds * 1000f;
+        }
 
         private static long _frameStart;
         private static float _frameStreamingMs;

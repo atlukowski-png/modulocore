@@ -25,8 +25,10 @@ namespace Reclaim.VoxelWorld
         [SerializeField, Min(1)] private int unloadRadius = 6;
         [SerializeField, Min(1)] private int initialLoadRadius = 1;
         [SerializeField, Min(1)] private int collisionRadiusChunks = 2;
-        [SerializeField, Min(1)] private int maxChunkLoadsPerFrame = 2;
-        [SerializeField, Min(1)] private int maxChunkRebuildsPerFrame = 2;
+        [Header("Chunk work pacing")]
+        [SerializeField, Min(0.001f)] private float chunkLoadIntervalSeconds = 0.015f;
+        [SerializeField, Min(0.001f)] private float dirtyRebuildIntervalSeconds = 0.010f;
+        [SerializeField, Min(0.001f)] private float minimumChunkWorkSpacingSeconds = 0.006f;
 
         [Header("Terrain regions")]
         [SerializeField, Min(500f)] private float flatRegionScale = 550f;
@@ -69,6 +71,10 @@ namespace Reclaim.VoxelWorld
         private Transform _streamingTarget;
         private Vector3Int _streamCenter;
         private int _activeChunkColliderCount;
+        private float _nextChunkLoadTime;
+        private float _nextDirtyRebuildTime;
+        private float _nextChunkWorkTime;
+        private bool _preferDirtyRebuild;
         private float _autosaveTimer;
         private bool _initialized;
         private bool _factoryLayerViewActive;
@@ -82,6 +88,13 @@ namespace Reclaim.VoxelWorld
         public int LoadedChunkCount => _chunks.Count;
         public int PendingSaveCount => _pendingSaves.Count;
         public string SaveDirectory => _saveStore != null ? _saveStore.WorldDirectory : string.Empty;
+
+        private enum ChunkWorkKind : byte
+        {
+            None,
+            Load,
+            DirtyRebuild
+        }
 
         private sealed class ChunkRenderData
         {
@@ -119,9 +132,18 @@ namespace Reclaim.VoxelWorld
             unloadRadius = Mathf.Max(loadRadius + 1, unloadRadius);
             initialLoadRadius = Mathf.Clamp(initialLoadRadius, 1, loadRadius);
             collisionRadiusChunks = Mathf.Max(1, collisionRadiusChunks);
-            maxChunkLoadsPerFrame = Mathf.Max(1, maxChunkLoadsPerFrame);
-            maxChunkRebuildsPerFrame = Mathf.Max(1, maxChunkRebuildsPerFrame);
+            chunkLoadIntervalSeconds = Mathf.Max(0.001f, chunkLoadIntervalSeconds);
+            dirtyRebuildIntervalSeconds = Mathf.Max(0.001f, dirtyRebuildIntervalSeconds);
+            minimumChunkWorkSpacingSeconds = Mathf.Max(0.001f, minimumChunkWorkSpacingSeconds);
+            _nextChunkLoadTime = Time.unscaledTime;
+            _nextDirtyRebuildTime = Time.unscaledTime;
+            _nextChunkWorkTime = Time.unscaledTime;
+            _preferDirtyRebuild = false;
             maxChunkSavesPerFrame = Mathf.Max(1, maxChunkSavesPerFrame);
+            VoxelWorldDiagnostics.ConfigureWorkPacing(
+                chunkLoadIntervalSeconds,
+                dirtyRebuildIntervalSeconds,
+                minimumChunkWorkSpacingSeconds);
 
             _terrain = new PerlinTerrainGenerator(
                 worldSeed, baseHeight: PerlinTerrainGenerator.SeaLevel,
@@ -160,18 +182,16 @@ namespace Reclaim.VoxelWorld
                 VoxelWorldDiagnostics.ElapsedMilliseconds(phaseTimer));
 
             phaseTimer = VoxelWorldDiagnostics.StartTimer();
-            ProcessChunkLoads(maxChunkLoadsPerFrame);
-            VoxelWorldDiagnostics.RecordChunkProcessingMs(
-                VoxelWorldDiagnostics.ElapsedMilliseconds(phaseTimer));
+            ChunkWorkKind chunkWork = ProcessChunkWork();
+            float chunkWorkMs = VoxelWorldDiagnostics.ElapsedMilliseconds(phaseTimer);
+            if (chunkWork == ChunkWorkKind.Load)
+                VoxelWorldDiagnostics.RecordChunkProcessingMs(chunkWorkMs);
+            else if (chunkWork == ChunkWorkKind.DirtyRebuild)
+                VoxelWorldDiagnostics.RecordDirtyRebuildMs(chunkWorkMs);
 
             if (!IsReady && _chunks.ContainsKey(new Vector3Int(
                     _streamCenter.x, 0, _streamCenter.z)))
                 IsReady = true;
-
-            phaseTimer = VoxelWorldDiagnostics.StartTimer();
-            ProcessDirtyChunks(maxChunkRebuildsPerFrame);
-            VoxelWorldDiagnostics.RecordDirtyRebuildMs(
-                VoxelWorldDiagnostics.ElapsedMilliseconds(phaseTimer));
 
             _autosaveTimer -= Time.deltaTime;
             if (_autosaveTimer <= 0f)
@@ -559,6 +579,43 @@ namespace Reclaim.VoxelWorld
 
             for (int i = 0; i < _staleSurfaceColumns.Count; i++)
                 _surfaceHeightCache.Remove(_staleSurfaceColumns[i]);
+        }
+
+        /// <summary>
+        /// Runs at most one expensive chunk operation at a time. Loads and dirty rebuilds
+        /// share a global spacing gate while keeping their own rate limits. When both queues
+        /// are ready, alternate between them so new chunks do not starve boundary rebuilds.
+        /// </summary>
+        private ChunkWorkKind ProcessChunkWork()
+        {
+            float now = Time.unscaledTime;
+            if (now < _nextChunkWorkTime)
+                return ChunkWorkKind.None;
+
+            bool loadReady = _loadQueue.Count > 0 && now >= _nextChunkLoadTime;
+            bool rebuildReady = _dirtyChunks.Count > 0 && now >= _nextDirtyRebuildTime;
+            if (!loadReady && !rebuildReady)
+                return ChunkWorkKind.None;
+
+            bool processDirty = rebuildReady &&
+                (!loadReady || _preferDirtyRebuild);
+
+            if (processDirty)
+            {
+                ProcessDirtyChunks(1);
+                _nextDirtyRebuildTime = now + dirtyRebuildIntervalSeconds;
+            }
+            else
+            {
+                ProcessChunkLoads(1);
+                _nextChunkLoadTime = now + chunkLoadIntervalSeconds;
+            }
+
+            if (_loadQueue.Count > 0 && _dirtyChunks.Count > 0)
+                _preferDirtyRebuild = !processDirty;
+
+            _nextChunkWorkTime = now + minimumChunkWorkSpacingSeconds;
+            return processDirty ? ChunkWorkKind.DirtyRebuild : ChunkWorkKind.Load;
         }
 
         private void ProcessChunkLoads(int budget)

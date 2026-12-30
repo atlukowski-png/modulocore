@@ -13,7 +13,7 @@ namespace Reclaim.Game
     {
         private const float RefreshInterval = 0.20f;
         private const float PanelWidth = 790f;
-        private const float PanelHeight = 352f;
+        private const float PanelHeight = 376f;
         private const float LineHeight = 21f;
 
         private bool _visible = true;
@@ -24,7 +24,7 @@ namespace Reclaim.Game
         private GUIStyle _headerStyle;
         private GUIStyle _bodyStyle;
         private GUIStyle _footerStyle;
-        private readonly string[] _lines = new string[12];
+        private readonly string[] _lines = new string[13];
 
         private ProfilerRecorder _mainThread;
         private ProfilerRecorder _renderThread;
@@ -103,6 +103,7 @@ namespace Reclaim.Game
             _lines[9] = $"GEN avg/peak     Total {VoxelWorldDiagnostics.AverageChunkGenerationWorkMs:F3}/{VoxelWorldDiagnostics.PeakChunkGenerationWorkMs:F3} | Terrain {VoxelWorldDiagnostics.AverageTerrainFillMs:F3}/{VoxelWorldDiagnostics.PeakTerrainFillMs:F3} | Shape {VoxelWorldDiagnostics.AverageShapeClassificationMs:F3}/{VoxelWorldDiagnostics.PeakShapeClassificationMs:F3}";
             _lines[10] = $"MESH/PHYS avg/peak  Mesh {VoxelWorldDiagnostics.AverageMeshBuildWorkMs:F3}/{VoxelWorldDiagnostics.PeakMeshBuildWorkMs:F3} | Collider ops {VoxelWorldDiagnostics.AverageColliderUpdateMs:F3}/{VoxelWorldDiagnostics.PeakColliderUpdateMs:F3}";
             _lines[11] = $"ONE OP peak  Chunk gen {VoxelWorldDiagnostics.PeakChunkGenerationMs:F3} ms | Mesh build {VoxelWorldDiagnostics.PeakMeshBuildMs:F3} ms | Save snapshot {VoxelWorldDiagnostics.AverageSaveSnapshotQueueMs:F3}/{VoxelWorldDiagnostics.PeakSaveSnapshotQueueMs:F3} | Restore {VoxelWorldDiagnostics.AverageSnapshotRestoreMs:F3}/{VoxelWorldDiagnostics.PeakSnapshotRestoreMs:F3}";
+            _lines[12] = $"QUEUE PACE  Load every {VoxelWorldDiagnostics.ChunkLoadIntervalMs:F0} ms | Dirty rebuild every {VoxelWorldDiagnostics.DirtyRebuildIntervalMs:F0} ms | Minimum gap {VoxelWorldDiagnostics.MinimumChunkWorkSpacingMs:F0} ms";
         }
 
         private static string FormatTime(ProfilerRecorder recorder)

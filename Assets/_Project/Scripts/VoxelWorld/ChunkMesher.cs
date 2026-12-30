@@ -221,7 +221,7 @@ namespace Reclaim.VoxelWorld
                     Vector3 localOrigin = new Vector3(x, localY, z);
                     if (voxel == VoxelType.Water)
                     {
-                        AddPolygon(vertices, uvs, normals, tangents, trianglesByMaterial[14],
+                        AddPlanarQuad(vertices, uvs, normals, tangents, trianglesByMaterial[14],
                             localOrigin, FaceCorners[2],
                             GetQuadTriangulationFlags(VoxelHammerState.FullBlock, 2));
                         continue;
@@ -297,7 +297,7 @@ namespace Reclaim.VoxelWorld
                         sampleWorldVoxel(worldCell + FaceDirections[face]) != VoxelType.Air)
                         continue;
 
-                    AddPolygon(vertices, uvs, normals, tangents, triangles,
+                    AddPlanarQuad(vertices, uvs, normals, tangents, triangles,
                         new Vector3(x, y, z), FaceCorners[face],
                         GetQuadTriangulationFlags(VoxelHammerState.FullBlock, face));
                 }
@@ -598,8 +598,101 @@ namespace Reclaim.VoxelWorld
                     localX, localY, localZ, sampleWorldVoxel, sampleWorldHammerState))
                 return;
 
-            AddPolygon(vertices, uvs, normals, tangents, triangles, origin, polygon,
-                GetQuadTriangulationFlags(state, boundaryDir));
+            byte quadFlags = GetQuadTriangulationFlags(state, boundaryDir);
+            if (state == VoxelHammerState.FullBlock && polygon.Length == 4)
+                AddPlanarQuad(vertices, uvs, normals, tangents, triangles, origin, polygon, quadFlags);
+            else
+                AddPolygon(vertices, uvs, normals, tangents, triangles, origin, polygon, quadFlags);
+        }
+
+        /// <summary>
+        /// Full-block faces are axis-aligned planar quads. Their two triangles have an
+        /// identical shading frame, so share four vertices instead of emitting six.
+        /// Hammer-deformed surfaces continue through AddPolygon/AddTriangle unchanged.
+        /// </summary>
+        private static void AddPlanarQuad(
+            List<Vector3> vertices, List<Vector2> uvs,
+            List<Vector3> normals, List<Vector4> tangents, List<int> triangles,
+            Vector3 origin, Vector3[] polygon, byte quadFlags)
+        {
+            if ((quadFlags & 0x2) != 0)
+                return;
+
+            bool alternateDiagonal = (quadFlags & 0x1) != 0;
+            Vector3 a = polygon[0];
+            Vector3 b = polygon[1];
+            Vector3 c = alternateDiagonal ? polygon[3] : polygon[2];
+            Vector3 areaNormal = Vector3.Cross(b - a, c - a);
+            if (areaNormal.sqrMagnitude <= TriangleAreaEpsilonSqr)
+                return;
+
+            Vector3 normal = areaNormal.normalized;
+            bool useXz = Mathf.Abs(normal.y) >= Mathf.Abs(normal.x) &&
+                         Mathf.Abs(normal.y) >= Mathf.Abs(normal.z);
+            bool useZy = Mathf.Abs(normal.x) > Mathf.Abs(normal.z) &&
+                         Mathf.Abs(normal.x) > Mathf.Abs(normal.y);
+
+            Vector2 uv0 = ProjectUv(polygon[0], useXz, useZy);
+            Vector2 uv1 = ProjectUv(polygon[1], useXz, useZy);
+            Vector2 uv2 = ProjectUv(polygon[2], useXz, useZy);
+            Vector2 uv3 = ProjectUv(polygon[3], useXz, useZy);
+            Vector2 uvC = alternateDiagonal ? uv3 : uv2;
+            Vector3 edge1 = b - a;
+            Vector3 edge2 = c - a;
+            Vector2 uvEdge1 = uv1 - uv0;
+            Vector2 uvEdge2 = uvC - uv0;
+            float determinant = uvEdge1.x * uvEdge2.y - uvEdge1.y * uvEdge2.x;
+
+            Vector3 tangent;
+            Vector3 bitangent;
+            if (Mathf.Abs(determinant) > 0.0000001f)
+            {
+                float inverse = 1f / determinant;
+                tangent = (edge1 * uvEdge2.y - edge2 * uvEdge1.y) * inverse;
+                bitangent = (edge2 * uvEdge1.x - edge1 * uvEdge2.x) * inverse;
+            }
+            else
+            {
+                tangent = edge1;
+                bitangent = Vector3.Cross(normal, tangent);
+            }
+
+            tangent = Vector3.ProjectOnPlane(tangent, normal).normalized;
+            if (tangent.sqrMagnitude < 0.5f)
+                tangent = Vector3.ProjectOnPlane(
+                    Mathf.Abs(normal.y) < 0.9f ? Vector3.up : Vector3.right, normal).normalized;
+            float handedness =
+                Vector3.Dot(Vector3.Cross(normal, tangent), bitangent) < 0f ? -1f : 1f;
+            Vector4 tangent4 = new Vector4(tangent.x, tangent.y, tangent.z, handedness);
+
+            int first = vertices.Count;
+            for (int i = 0; i < 4; i++)
+            {
+                vertices.Add(origin + polygon[i]);
+                normals.Add(normal);
+                tangents.Add(tangent4);
+            }
+            uvs.Add(uv0);
+            uvs.Add(uv1);
+            uvs.Add(uv2);
+            uvs.Add(uv3);
+
+            triangles.Add(first);
+            triangles.Add(first + 1);
+            if (alternateDiagonal)
+            {
+                triangles.Add(first + 3);
+                triangles.Add(first + 1);
+                triangles.Add(first + 2);
+                triangles.Add(first + 3);
+            }
+            else
+            {
+                triangles.Add(first + 2);
+                triangles.Add(first);
+                triangles.Add(first + 2);
+                triangles.Add(first + 3);
+            }
         }
 
         private static readonly int[] OppositeFace = { 1, 0, 3, 2, 5, 4 };

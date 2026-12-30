@@ -11,9 +11,9 @@ Voxel data, deterministic terrain sampling, chunk streaming, save/load, chunk me
 Unity-facing runtime components: player control, input, scene bootstrap, and later presentation bridges for simulation systems.
 
 ## Runtime performance diagnostics
-- The first-person player receives an F3 diagnostics window. It combines Unity ProfilerRecorder counters (main/render thread, GPU, GC/memory, draw/batch/triangle counts where exposed by the active runtime) with lightweight timings measured inside VoxelWorldManager.
-- World timings separate streaming, save processing, chunk processing, dirty rebuilds, terrain voxel sampling, shape classification, mesh construction, and collider updates. The display also reports loaded chunks, active chunk colliders, load/dirty/save queues, surface-height cache size, per-second throughput, and one-second peak operation timings.
-- Profiler counters can show unavailable on runtimes that do not expose a particular counter; the project-specific timings remain available. F3 toggles the overlay.
+- The F3 panel reports rolling one-second averages and peaks for world update, streaming refresh, collider-range scans, save work, chunk processing, dirty rebuilds, terrain fill, shape classification, chunk generation, mesh building, and collider work.
+- Chunk work is paced from a priority-sorted queue. Defaults: 15 ms between generated chunk loads, 10 ms between dirty mesh rebuilds, and at least 6 ms between any two expensive chunk operations. When both work queues are ready, the scheduler alternates so neither new chunk loads nor boundary rebuilds starve.
+- Full-block planar cube faces share four vertices across their two triangles. Non-planar/hammer-deformed faces retain the per-triangle normal/tangent path. This preserves the baked diagonal choices while reducing duplicate vertex data for ordinary block faces.
 
 ## Voxel storage and coordinates
 - Chunk dimensions: 16 x 16 x 16.
