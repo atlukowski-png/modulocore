@@ -106,6 +106,29 @@ namespace Reclaim.VoxelWorld
                 : ShapeCornerCache[0];
         }
 
+        private static readonly Vector3[][][] ShapeFaceCache = BuildShapeFaceCache();
+        private static readonly Vector2[] FaceCoverageScratch = new Vector2[4];
+
+        private static Vector3[][][] BuildShapeFaceCache()
+        {
+            var cache = new Vector3[ShapeCornerCache.Length][][];
+            for (int shape = 0; shape < cache.Length; shape++)
+            {
+                cache[shape] = new Vector3[FaceDirections.Length][];
+                for (int face = 0; face < FaceDirections.Length; face++)
+                    cache[shape][face] = GetFaceFromCorners(ShapeCornerCache[shape], face);
+            }
+            return cache;
+        }
+
+        private static Vector3[] GetShapeFace(VoxelHammerState state, int face)
+        {
+            int shape = (byte)state;
+            if ((uint)shape >= ShapeFaceCache.Length || (uint)face >= FaceDirections.Length)
+                return FaceCorners[face];
+            return ShapeFaceCache[shape][face];
+        }
+
         public static Mesh Build(
             ChunkData chunk,
             Func<Vector3Int, VoxelType> sampleWorldVoxel)
@@ -327,11 +350,11 @@ namespace Reclaim.VoxelWorld
 
                 AddBoundaryFace(vertices, uvs, normals, tangents, triangles,
                     origin, worldCell, chunk, localX, localY, localZ,
-                    GetFaceFromCorners(corners, face), face,
+                    GetShapeFace(state, face), face,
                     sampleWorldVoxel, state, sampleWorldHammerState);
             }
 
-            Vector3[] exposedSurface = GetFaceFromCorners(corners, exposedSurfaceFace);
+            Vector3[] exposedSurface = GetShapeFace(state, exposedSurfaceFace);
             if (!IsFaceFullyOccludedByNeighbor(
                     exposedSurface, exposedSurfaceFace, worldCell, chunk,
                     localX, localY, localZ, sampleWorldVoxel, sampleWorldHammerState))
@@ -549,7 +572,7 @@ namespace Reclaim.VoxelWorld
             Vector3 origin, Vector3[] corners, int face, VoxelHammerState state)
         {
             AddPolygon(vertices, uvs, normals, tangents, triangles, origin,
-                GetFaceFromCorners(corners, face), GetQuadTriangulationFlags(state, face));
+                GetShapeFace(state, face), GetQuadTriangulationFlags(state, face));
         }
 
         private static void AddBoundaryFace(
@@ -643,9 +666,8 @@ namespace Reclaim.VoxelWorld
                 return true;
 
             Vector3Int direction = FaceDirections[face];
-            Vector3[] neighborCorners = GetShapeCorners(neighborState);
-            Vector3[] neighborFace = GetFaceFromCorners(
-                neighborCorners, OppositeFace[face]);
+            Vector3[] neighborFace = GetShapeFace(
+                neighborState, OppositeFace[face]);
 
             for (int i = 0; i < neighborFace.Length; i++)
                 neighborFace[i] += (Vector3)direction;
@@ -653,7 +675,7 @@ namespace Reclaim.VoxelWorld
             if (!AllPointsOnFaceBoundary(neighborFace, face, boundary))
                 return false;
 
-            Vector2[] coverage = new Vector2[neighborFace.Length];
+            Vector2[] coverage = FaceCoverageScratch;
             for (int i = 0; i < neighborFace.Length; i++)
                 coverage[i] = ProjectToFacePlane(neighborFace[i], face);
 
