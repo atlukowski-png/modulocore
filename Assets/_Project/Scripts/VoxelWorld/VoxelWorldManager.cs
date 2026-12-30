@@ -680,9 +680,21 @@ namespace Reclaim.VoxelWorld
                 material.SetFloat("_ZWrite", 0f);
             if (material.HasProperty("_Smoothness"))
                 material.SetFloat("_Smoothness", 0.88f);
-            material.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
-            material.DisableKeyword("_ALPHATEST_ON");
-            material.DisableKeyword("_ALPHAPREMULTIPLY_ON");
+
+            if (shader.name == "Standard")
+            {
+                material.SetFloat("_Mode", 3f);
+                material.EnableKeyword("_ALPHABLEND_ON");
+                material.DisableKeyword("_ALPHATEST_ON");
+                material.DisableKeyword("_ALPHAPREMULTIPLY_ON");
+            }
+            else
+            {
+                material.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                material.DisableKeyword("_ALPHATEST_ON");
+                material.DisableKeyword("_ALPHAPREMULTIPLY_ON");
+            }
+
             return material;
         }
 
