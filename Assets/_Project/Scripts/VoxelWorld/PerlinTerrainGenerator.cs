@@ -136,6 +136,18 @@ namespace Reclaim.VoxelWorld
         public ColumnProfile GetColumnProfile(int worldX, int worldZ)
         {
             BaseSurfaceProfile center = GetBaseSurfaceProfile(worldX, worldZ);
+
+            // Flat terrace interiors need no slope, erosion or cliff neighborhood
+            // queries. Their surface stays exactly at the already-computed layer height.
+            if (center.LayerTransitionWeight <= SurfaceTransitionEpsilon &&
+                center.BroadHillWeight <= SurfaceTransitionEpsilon)
+            {
+                int flatHeight = Mathf.RoundToInt(center.Height);
+                return new ColumnProfile(
+                    center.Biome, flatHeight, flatHeight,
+                    0f, 0f, 0f, 0f, 0f, false, false);
+            }
+
             BaseSurfaceProfile west = GetBaseSurfaceProfile(
                 worldX - TerrainProfileSampleStep, worldZ);
             BaseSurfaceProfile east = GetBaseSurfaceProfile(
@@ -238,7 +250,7 @@ namespace Reclaim.VoxelWorld
                     archHalfWidth = 7f + centerJitter * 4f;
                     archRise = Mathf.Min(
                         8f,
-                        Mathf.Max(0f, cliffTopHeight - surfaceHeight - 1) * 0.92f);
+                        Mathf.Max(0f, cliffTopHeight - surfaceHeight - 3) * 0.82f);
                     hasArch = cliffWeight > 0.58f &&
                               archChance > 0.60f &&
                               archRise >= 3f;
@@ -374,14 +386,15 @@ namespace Reclaim.VoxelWorld
                 _baseHeight + flatLayer * LayersPerTerrace + detailOffset;
             float continuousRegionalHeight =
                 _baseHeight + continuousLayer * LayersPerTerrace + detailOffset;
-            float rollingHeight =
-                continuousRegionalHeight +
-                GetRollingHillShape(worldX, worldZ) * _rollingHillAmplitude;
-
             float rollingWeight = Mathf.Max(layerTransition, broadHillWeight);
-            float height = rollingWeight > 0f
-                ? Mathf.Lerp(flatHeight, rollingHeight, rollingWeight)
-                : flatHeight;
+            float height = flatHeight;
+            if (rollingWeight > 0f)
+            {
+                float rollingHeight =
+                    continuousRegionalHeight +
+                    GetRollingHillShape(worldX, worldZ) * _rollingHillAmplitude;
+                height = Mathf.Lerp(flatHeight, rollingHeight, rollingWeight);
+            }
 
             height = Mathf.Lerp(height, _baseHeight, spawnBlend);
             height = Mathf.Clamp(

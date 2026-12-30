@@ -5,7 +5,7 @@ Project Reclaim is a Unity 6.7 first-person factory-automation, voxel-world, and
 ## Current playable slice
 - Player-centered horizontal chunk streaming with 16 x 16 x 16 voxel chunks.
 - A configurable fixed vertical band, now chunk Y = -3 through +2; the extra lower chunk provides support for the lowest factory floor.
-- Two deterministic world biomes: chunk-bottom-aligned Flatlands terraces and smaller, naturally wavy RollingHills regions that smoothly connect terrace heights across the world. Regional scales are 550 blocks for Flatlands and 337.5 blocks for the RollingHills mask (one quarter of the previous sizes). The protected starting area remains flat at Y=15.
+- Three deterministic terrain types: chunk-bottom-aligned Flatlands terraces, RollingHills transitions, and narrow Cliffs corridors with supported overhang lips and occasional shallow arches. The 550-block regional field and 337.5-block rolling mask retain the broad world layout; a shorter-scale layer warp pulls some flat regions closer together. A separate detail field per terrace layer roughens only transitions, while a restrained thermal pass weathers steep height changes. The protected starting area remains flat at Y=15.
 - One face-culled mesh and MeshCollider per loaded chunk. No GameObject-per-voxel system.
 - First-person CharacterController with mouse look, walking, sprinting, jumping, digging, and FactoryFloor placement.
 - Runtime-generated tile textures for the basic block set, including natural stone, deep rock, dirt, grass, sand, gravel, wood, planks, brick, dynamite, alien chitin, and industrial metal.
@@ -48,11 +48,12 @@ Project Reclaim is a Unity 6.7 first-person factory-automation, voxel-world, and
 - Save directory: Application.persistentDataPath/ProjectReclaim/World_<seed>/.
 
 ## Terrain biomes
-- **Flatlands:** plateaus whose tops sit at chunk-bottom factory levels: sea level ±0, 1, or 2 full 16-voxel layers. A 550-block-scale regional Perlin field selects each terrace level.
-- **RollingHills:** smaller domain-warped sine-like hills with natural noise variation. Their biome mask uses a 337.5-block scale, and the internal wave/warp wavelengths are also reduced by four while hill height amplitude stays unchanged. These regions form smooth transition corridors between flat terraces at different layer heights, avoiding 16-block biome walls.
-- Flatland region selection and biome masks use continuous global-coordinate functions, so chunk edges do not alter terrain. The protected spawn area remains exactly at terrain Y=15 with the first factory build plane at Y=16.
-- A small FPS readout in the upper-right reports the average frame rate over the latest 0.5 seconds, useful for comparing view-distance and streaming changes.
-- Ocean and river biome generation has been removed for this terrain pass. The Water voxel ID and renderer remain available for later water features, but the new terrain generator does not place water.
+- **Flatlands:** broad plateaus whose tops sit at chunk-bottom factory levels: sea level ±0, 1, or 2 full 16-voxel layers. Their interiors remain exactly flat.
+- **RollingHills:** smaller domain-warped transitions using the existing sine-like hills and noise variation.
+- **Cliffs:** narrow corridors where the warped terrace field rises steeply. A separate upper voxel layer creates supported cliff lips; selected segments get shallow arch openings under the lip, without opening a deep cave system.
+- Every terrace layer has a separate detail-noise field, masked out of flat interiors. A deterministic thermal erosion pass redistributes material only where local height differences exceed its talus threshold.
+- Terrain profiles are cached in global X/Z coordinates, so noise, erosion, cliff geometry and arches match across chunk borders. The protected spawn area remains exactly at terrain Y=15 with the first factory build plane at Y=16.
+- Detailed generation behavior and serialized controls are documented in [Docs/TerrainGeneration.md](Docs/TerrainGeneration.md).
 ## Procedural materials
 Fourteen tileable 128 x 128 textures are generated at runtime from the world seed for terrain, industrial, explosive, and factory machine material families. Water uses its own translucent material.
 
