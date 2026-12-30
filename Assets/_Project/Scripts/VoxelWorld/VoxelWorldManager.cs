@@ -46,6 +46,10 @@ namespace Reclaim.VoxelWorld
         private readonly Queue<Vector3Int> _loadQueue = new Queue<Vector3Int>();
         private readonly Dictionary<Vector3Int, byte[]> _pendingSaves =
             new Dictionary<Vector3Int, byte[]>();
+        private readonly Dictionary<Vector2Int, int> _surfaceHeightCache =
+            new Dictionary<Vector2Int, int>(512);
+        private readonly List<Vector2Int> _staleSurfaceColumns =
+            new List<Vector2Int>(128);
 
         private PerlinTerrainGenerator _terrain;
         private ChunkSaveStore _saveStore;
@@ -479,6 +483,33 @@ namespace Reclaim.VoxelWorld
             }
 
             UnloadDistantChunks();
+            PruneSurfaceHeightCache();
+        }
+
+        private int GetCachedSurfaceHeight(int worldX, int worldZ)
+        {
+            Vector2Int key = new Vector2Int(worldX, worldZ);
+            if (_surfaceHeightCache.TryGetValue(key, out int height))
+                return height;
+
+            height = _terrain.GetSurfaceHeight(worldX, worldZ);
+            _surfaceHeightCache.Add(key, height);
+            return height;
+        }
+
+        private void PruneSurfaceHeightCache()
+        {
+            int retentionRadius = unloadRadius + 1;
+            _staleSurfaceColumns.Clear();
+            foreach (Vector2Int column in _surfaceHeightCache.Keys)
+            {
+                if (Mathf.Abs(column.x - _streamCenter.x) > retentionRadius ||
+                    Mathf.Abs(column.y - _streamCenter.z) > retentionRadius)
+                    _staleSurfaceColumns.Add(column);
+            }
+
+            for (int i = 0; i < _staleSurfaceColumns.Count; i++)
+                _surfaceHeightCache.Remove(_staleSurfaceColumns[i]);
         }
 
         private void ProcessChunkLoads(int budget)
@@ -508,7 +539,7 @@ namespace Reclaim.VoxelWorld
                 int worldX = origin.x + x;
                 int worldZ = origin.z + z;
                 columnSurfaceHeights[x + z * VoxelConstants.ChunkSize] =
-                    _terrain.GetSurfaceHeight(worldX, worldZ);
+                    GetCachedSurfaceHeight(worldX, worldZ);
             }
 
             for (int y = 0; y < VoxelConstants.ChunkSize; y++)
@@ -527,8 +558,7 @@ namespace Reclaim.VoxelWorld
 
             // Cache samples shared by adjacent surface-corner queries. The same world
             // voxel is requested by several neighboring blocks during corner generation.
-            var shapeSampleCache = new Dictionary<Vector3Int, VoxelType>(2048);
-            var fallbackColumnHeights = new Dictionary<Vector2Int, int>(64);
+            var shapeSampleCache = new Dictionary<Vector3Int, VoxelType>(256);
             System.Func<int, int, int, VoxelType> chunkSampler = (sampleX, sampleY, sampleZ) =>
             {
                 // Most corner-neighborhood samples are still inside this chunk. Read
@@ -554,13 +584,7 @@ namespace Reclaim.VoxelWorld
                 }
                 else
                 {
-                    var column = new Vector2Int(sampleX, sampleZ);
-                    if (!fallbackColumnHeights.TryGetValue(column, out int surfaceHeight))
-                    {
-                        surfaceHeight = _terrain.GetSurfaceHeight(sampleX, sampleZ);
-                        fallbackColumnHeights.Add(column, surfaceHeight);
-                    }
-
+                    int surfaceHeight = GetCachedSurfaceHeight(sampleX, sampleZ);
                     sampled = _terrain.SampleAtHeight(
                         sampleX, sampleY, sampleZ, surfaceHeight);
                 }

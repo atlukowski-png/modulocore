@@ -34,6 +34,7 @@ namespace Reclaim.VoxelWorld
         private readonly float _flatRegionFrequency;
         private readonly float _rollingBiomeFrequency;
         private readonly float _rollingHillAmplitude;
+        private readonly float[] _seedOffsetCache = new float[32];
 
         private struct SurfaceProfile
         {
@@ -65,6 +66,8 @@ namespace Reclaim.VoxelWorld
             _flatRegionFrequency = 1f / Mathf.Max(500f, flatRegionScale);
             _rollingBiomeFrequency = 1f / Mathf.Max(300f, rollingBiomeScale);
             _rollingHillAmplitude = Mathf.Clamp(rollingHillAmplitude, 0f, 12f);
+            for (int i = 0; i < _seedOffsetCache.Length; i++)
+                _seedOffsetCache[i] = GetSeedOffset(i);
         }
 
         public TerrainBiome GetBiome(int worldX, int worldZ) =>
@@ -83,13 +86,18 @@ namespace Reclaim.VoxelWorld
             if (worldY > surfaceHeight)
                 return VoxelType.Air;
 
-            float dx = (worldX - _spawnX) / 14f;
-            float dz = (worldZ - _spawnZ) / 14f;
-            float dy = (worldY + 24f) / 5.5f;
-            float chamberShape = dx * dx + dz * dz + dy * dy;
-            if (worldY >= -30 && worldY <= -18 && chamberShape < 1f &&
-                SampleNoise(worldX, worldZ, 0.13f, 9) > 0.29f)
-                return VoxelType.Air;
+            // The cave only exists in this vertical band. Avoid its distance and
+            // noise calculations for the other thirteen-plus Y levels in a column.
+            if (worldY >= -30 && worldY <= -18)
+            {
+                float dx = (worldX - _spawnX) / 14f;
+                float dz = (worldZ - _spawnZ) / 14f;
+                float dy = (worldY + 24f) / 5.5f;
+                float chamberShape = dx * dx + dz * dz + dy * dy;
+                if (chamberShape < 1f &&
+                    SampleNoise(worldX, worldZ, 0.13f, 9) > 0.29f)
+                    return VoxelType.Air;
+            }
 
             if (worldY == surfaceHeight)
                 return VoxelType.Grass;
@@ -204,8 +212,8 @@ namespace Reclaim.VoxelWorld
 
         private float SampleNoise(int worldX, int worldZ, float frequency, int salt)
         {
-            float offsetX = GetSeedOffset(salt * 2 + 1);
-            float offsetZ = GetSeedOffset(salt * 2 + 2);
+            float offsetX = _seedOffsetCache[salt * 2 + 1];
+            float offsetZ = _seedOffsetCache[salt * 2 + 2];
             return Mathf.PerlinNoise(
                 (worldX + offsetX) * frequency,
                 (worldZ + offsetZ) * frequency);
@@ -229,7 +237,7 @@ namespace Reclaim.VoxelWorld
             }
         }
 
-        private float GetSeedPhase(int salt) => GetSeedOffset(salt) / 256f;
+        private float GetSeedPhase(int salt) => _seedOffsetCache[salt] / 256f;
 
         public VoxelHammerState GetHammerState(
             int worldX, int worldY, int worldZ,
