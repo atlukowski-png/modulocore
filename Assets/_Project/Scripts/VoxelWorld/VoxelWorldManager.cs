@@ -209,6 +209,16 @@ namespace Reclaim.VoxelWorld
             return chunk.Get(local.x, local.y, local.z);
         }
 
+        public VoxelHammerState GetHammerState(Vector3Int worldPosition)
+        {
+            Vector3Int chunkCoordinate = WorldToChunkCoordinate(worldPosition);
+            if (!_chunks.TryGetValue(chunkCoordinate, out ChunkData chunk))
+                return VoxelHammerState.FullBlock;
+
+            Vector3Int local = WorldToLocalCoordinate(worldPosition, chunkCoordinate);
+            return chunk.GetHammerState(local.x, local.y, local.z);
+        }
+
         /// <summary>
         /// Grid traversal raycast (Amanatides-Woo). It tests logical voxel cells directly,
         /// so mining and placement do not depend on MeshCollider cooking or face-hit rounding.
@@ -364,6 +374,28 @@ namespace Reclaim.VoxelWorld
             return true;
         }
 
+        public bool TrySetHammerState(Vector3Int worldPosition, VoxelHammerState state)
+        {
+            Vector3Int chunkCoordinate = WorldToChunkCoordinate(worldPosition);
+            if (!_chunks.TryGetValue(chunkCoordinate, out ChunkData chunk))
+                return false;
+
+            Vector3Int local = WorldToLocalCoordinate(worldPosition, chunkCoordinate);
+            if (!VoxelConstants.IsSolid(chunk.Get(local.x, local.y, local.z)) ||
+                !chunk.SetHammerState(local.x, local.y, local.z, state))
+                return false;
+
+            _modifiedChunks.Add(chunkCoordinate);
+            MarkChunkDirty(chunkCoordinate);
+            if (local.x == 0) MarkChunkDirty(chunkCoordinate + Vector3Int.left);
+            if (local.x == VoxelConstants.ChunkSize - 1) MarkChunkDirty(chunkCoordinate + Vector3Int.right);
+            if (local.y == 0) MarkChunkDirty(chunkCoordinate + Vector3Int.down);
+            if (local.y == VoxelConstants.ChunkSize - 1) MarkChunkDirty(chunkCoordinate + Vector3Int.up);
+            if (local.z == 0) MarkChunkDirty(chunkCoordinate + new Vector3Int(0, 0, -1));
+            if (local.z == VoxelConstants.ChunkSize - 1) MarkChunkDirty(chunkCoordinate + new Vector3Int(0, 0, 1));
+            return true;
+        }
+
         /// <summary>Immediately snapshots and writes all currently modified chunks.</summary>
         public void SaveNow()
         {
@@ -458,16 +490,24 @@ namespace Reclaim.VoxelWorld
             for (int z = 0; z < VoxelConstants.ChunkSize; z++)
             for (int x = 0; x < VoxelConstants.ChunkSize; x++)
             {
-                VoxelType voxel = _terrain.Sample(origin.x + x, origin.y + y, origin.z + z);
+                int worldX = origin.x + x;
+                int worldY = origin.y + y;
+                int worldZ = origin.z + z;
+                VoxelType voxel = _terrain.Sample(worldX, worldY, worldZ);
                 if (voxel != VoxelType.Air)
+                {
                     chunk.Set(x, y, z, voxel);
+                    VoxelHammerState shape = _terrain.GetHammerState(worldX, worldY, worldZ);
+                    if (shape != VoxelHammerState.FullBlock)
+                        chunk.SetHammerState(x, y, z, shape);
+                }
             }
 
             // A not-yet-written unload snapshot takes precedence over the disk copy.
             if (_pendingSaves.TryGetValue(coordinate, out byte[] pendingSnapshot))
-                chunk.LoadRawData(pendingSnapshot);
+                chunk.LoadSnapshotData(pendingSnapshot);
             else if (_saveStore.TryLoadChunk(coordinate, out byte[] savedSnapshot))
-                chunk.LoadRawData(savedSnapshot);
+                chunk.LoadSnapshotData(savedSnapshot);
 
             _chunks.Add(coordinate, chunk);
             ChunkRenderData render = CreateChunkRenderData(coordinate);
@@ -506,7 +546,7 @@ namespace Reclaim.VoxelWorld
 
             if (_modifiedChunks.Contains(coordinate))
             {
-                _pendingSaves[coordinate] = chunk.CopyRawData();
+                _pendingSaves[coordinate] = chunk.CopySnapshotData();
                 _modifiedChunks.Remove(coordinate);
             }
 
@@ -610,7 +650,7 @@ namespace Reclaim.VoxelWorld
             foreach (Vector3Int coordinate in _modifiedChunks)
             {
                 if (_chunks.TryGetValue(coordinate, out ChunkData chunk))
-                    _pendingSaves[coordinate] = chunk.CopyRawData();
+                    _pendingSaves[coordinate] = chunk.CopySnapshotData();
             }
         }
 
