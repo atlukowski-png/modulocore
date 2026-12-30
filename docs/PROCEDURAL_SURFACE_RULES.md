@@ -89,15 +89,17 @@ The checker runs after the existing cardinal three-cell rule and the base mask l
 
 ## Two-cardinal-ramp convergence checker
 
-A further localized transition handles two perpendicular cardinal ramps whose high edges face the same exposed FullBlock:
+A further localized transition handles two perpendicular cardinal ramps whose high edges face the same solid FullBlock junction:
 
-- The center must be a solid, exposed FullBlock.
+- The center must be a solid FullBlock; it does not itself need to pass the exposed-floor/ceiling candidate test.
 - Two perpendicular neighbors must be cardinal ramps whose high directions point toward the center.
-- The center and both ramps must have the same floor/ceiling orientation.
+- Both ramps must have the same floor/ceiling orientation. Their states establish whether the replacement shapes are floor or cave-ceiling variants.
 - The center FullBlock becomes an inner/L corner at the shared vertex.
 - Both cardinal ramps become outer/point corners at that same shared vertex.
 
 Parallel or opposite-facing ramps, mismatched ceiling/floor orientations, and non-ramp neighbors do not match. The rule is mirrored for cave ceilings and runs after the base mask lookup alongside the other localized transition rules. Chunk-margin scanning and conflict-aware proposals prevent chunk seams and ambiguous overlaps from choosing arbitrary shapes.
+
+**Saved-chunk note:** transition rules currently run during fresh chunk generation, before an existing chunk snapshot is restored. A previously saved chunk therefore restores its older hammer bytes over the new checker result; this fix is visible on newly generated chunks, while an old saved chunk must be regenerated without its previous snapshot to show it.
 
 ## Mixed cardinal-ramp / inner-corner convergence checker
 

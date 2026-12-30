@@ -258,10 +258,12 @@ namespace Reclaim.VoxelWorld
             if (directionDifference != 1 && directionDifference != 3)
                 return false;
 
+            // The center is the junction FullBlock, not necessarily a classified
+            // exposed floor/ceiling itself. Its two neighboring ramp states establish
+            // the surface orientation. Requiring vertical exposure on the center
+            // rejects valid wall-junction cases where it is enclosed above/below.
             if (!isSolid(centerX, centerY, centerZ) ||
-                getBaseState(centerX, centerY, centerZ) != VoxelHammerState.FullBlock ||
-                !TryGetExposedSurfaceOrientation(
-                    centerX, centerY, centerZ, isSolid, out bool ceiling))
+                getBaseState(centerX, centerY, centerZ) != VoxelHammerState.FullBlock)
                 return false;
 
             int firstDx = DirectionX[firstDirection];
@@ -283,8 +285,10 @@ namespace Reclaim.VoxelWorld
                     out bool secondCeiling, out int secondRampDirection) ||
                 firstRampDirection != firstDirection ||
                 secondRampDirection != secondDirection ||
-                firstCeiling != ceiling || secondCeiling != ceiling)
+                firstCeiling != secondCeiling)
                 return false;
+
+            bool ceiling = firstCeiling;
 
             // Incoming East meets the center's west edge; incoming North meets
             // the center's south edge. The perpendicular pair defines one corner.
