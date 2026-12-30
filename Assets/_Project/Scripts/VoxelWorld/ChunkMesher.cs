@@ -8,8 +8,8 @@ namespace Reclaim.VoxelWorld
     /// <summary>
     /// Builds face-culled voxel meshes. Every hammered shape is a deformation of the
     /// original eight cube corners; no subdivided grids or extra geometric control points
-    /// are introduced. Render vertices are duplicated only at face seams for flat normals
-    /// and independent per-face UV projection.
+    /// are introduced. Render vertices are duplicated per triangle so normals and tangents
+    /// stay flat across non-planar diagonals; UV projection follows each triangle face.
     /// </summary>
     public static class ChunkMesher
     {
