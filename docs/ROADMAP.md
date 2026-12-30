@@ -88,3 +88,20 @@ Streaming, save/load, and procedural texture code have been committed, but this 
 - [ ] Verify node -> miner -> conveyor -> smelter -> conveyor -> storage in Unity 6.7 Play Mode.
 - [ ] Verify blocked smelter output backs up safely and resumes without item loss.
 - [ ] Verify 90-degree belt turns into the smelter and storage accepts both raw ore and ingots.
+
+## Phase 3.5 — Hammerable voxel geometry
+
+- [x] Add independent per-voxel hammer states for full blocks, bottom/top half slabs, and four directional ramps.
+- [x] Store hammer state separately from VoxelType and persist it through chunk streaming.
+- [x] Add chunk save v2 with compatibility for legacy v1 full-block snapshots.
+- [x] Let generated surface terrain choose ramps next to one-voxel lower columns.
+- [ ] Verify ramp/slab winding, seams, lighting, player collision, and v1/v2 save reload in Unity 6.7.
+- [ ] Extend procedural terrain to create a wider mix of slab and ramp states after observing first-pass terrain.
+
+## Phase 4.3 — Factory placement clarity and elbows
+
+- [x] Add a dedicated conveyor elbow for exactly one perpendicular incoming belt.
+- [x] Make new factory pieces face their orange output toward the player when placed.
+- [x] Rotate existing targeted factory machines clockwise with R.
+- [x] Add 80%-scale, 50%-opacity ghosts for blocks and factory pieces.
+- [ ] Verify elbow switching, target rotation, and transparent material sorting in Unity 6.7 Play Mode.

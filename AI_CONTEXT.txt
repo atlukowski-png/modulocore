@@ -68,3 +68,12 @@ FACTORY PORT CONVENTIONS AND SMELTING
 - Factory save format v4 stores ingot counts and smelter input/output state; v1-v3 files migrate. Inventory save format v3 adds two smelters to older inventories while preserving existing items.
 - Relevant files: FactoryContracts.cs, FactorySimulation.cs, FactoryGridController.cs, PlayerInventory.cs, ItemIconAtlas.cs, VoxelContracts.cs, ChunkMesher.cs.
 - Unity compile/Play Mode verification remains required; do not claim it was run.
+
+FACTORY ELBOWS, PLACEMENT GHOSTS, AND HAMMER STATES
+- Conveyor elbow model is selected only when exactly one incoming belt feeds a belt from a perpendicular side. The elbow shows a blue side input and orange forward output. Straight/multiple-input paths keep the straight conveyor mesh. Rebuild current and adjacent belt visuals after placement, removal, rotation and chunk load.
+- Newly placed factory machines choose Facing from the dominant horizontal direction between the placed cell and the player; the orange output points toward the player. Aim at a placed machine and press R to rotate it clockwise. In top-down build mode, R targets the machine in the selected layer/cursor cell.
+- Placement ghosts use 80% scale and 50% opacity. Ordinary blocks clone their real voxel material/texture; factory pieces use the same generated machine model as the placed object. Ghost colliders and shadows are disabled.
+- Hammer states are separate per-voxel geometry metadata, not new VoxelType IDs: FullBlock=0, HalfSlabBottom=1, HalfSlabTop=2, RampNorth=3, RampEast=4, RampSouth=5, RampWest=6. H or middle mouse cycles states for solid non-factory blocks.
+- ChunkData stores 4096 voxel bytes plus 4096 hammer-state bytes. Chunk save v2 writes the combined 8192-byte payload. Legacy v1 4096-byte chunks load as FullBlock. Existing voxel IDs are unchanged.
+- Terrain generation assigns directional ramps to exposed land-surface blocks next to a one-voxel lower neighboring column (not ocean/river). Existing edited snapshots override generated shapes.
+- Unity 6.7 Play Mode validation is still needed for ramp/slab collision and seams, conveyor elbow switching, material sorting of placement ghosts, and legacy chunk-save migration.

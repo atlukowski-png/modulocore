@@ -38,3 +38,11 @@ The current playable prototype includes a first-person player, streamed voxel te
 ## Factory port language and first smelting chain
 
 Factory piece ports follow a universal palette: blue means input and orange means output. Machine facing indicates the output direction; the primary input faces the opposite way. Conveyors support side-entry turns. The first refining line is Infinite Iron Ore Node -> Miner -> Conveyor -> Smelter -> Conveyor -> Storage. The Smelter consumes one Iron Ore over 3 seconds and produces one Iron Ingot. Storage records raw ore and ingots separately; material withdrawal from storage remains future work.
+
+## Hammerable block geometry
+
+Blocks keep their original material identity when hammered into a full cube, bottom half slab, top half slab, or one of four directional ramps. These are states of a block, not separate inventory items. Procedural terrain can set shape states at generation time to ease one-voxel height changes; the same geometry is used for collision.
+
+## Factory placement language
+
+New factory machines automatically face their orange output toward the player. R rotates an existing machine, rather than changing the next placement. A lone perpendicular conveyor input is represented by an L-shaped elbow model. Placement ghosts show the target piece at 80% scale and 50% opacity.

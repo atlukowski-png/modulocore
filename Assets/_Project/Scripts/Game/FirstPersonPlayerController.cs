@@ -572,7 +572,7 @@ namespace Reclaim.Game
             {
                 ClearPlacementGhost();
                 _placementGhost = isFactory
-                    ? _factoryController.CreatePlacementGhost(voxel, facing)
+                    ? _factoryController.CreatePlacementGhost(voxel, facing, target)
                     : CreateBlockPlacementGhost(_inventory.SelectedItem);
                 _placementGhostItem = _inventory.SelectedItem;
                 _placementGhostIsFactory = isFactory;
@@ -599,19 +599,23 @@ namespace Reclaim.Game
                 Destroy(collider);
             }
 
-            Shader shader = Shader.Find("Universal Render Pipeline/Lit");
+            ItemCatalog.TryGetVoxelType(item, out VoxelType voxelType);
+            Material sourceMaterial = _world.GetVoxelMaterial(voxelType);
+            Shader shader = sourceMaterial != null ? sourceMaterial.shader :
+                Shader.Find("Universal Render Pipeline/Lit");
             if (shader == null) shader = Shader.Find("Standard");
             if (shader == null) shader = Shader.Find("Hidden/InternalErrorShader");
-            Color color = ItemCatalog.GetColor(item);
+
+            // Copy the same procedural voxel texture/material used by the placed block.
+            var material = sourceMaterial != null
+                ? new Material(sourceMaterial)
+                : new Material(shader);
+            material.name = "Placement Ghost " + item;
+            Color color = sourceMaterial != null
+                ? material.color : ItemCatalog.GetColor(item);
             if (color == Color.clear)
                 color = Color.white;
             color.a = 0.5f;
-
-            var material = new Material(shader)
-            {
-                name = "Placement Ghost " + item,
-                color = color
-            };
             ConfigureTransparentMaterial(material, color);
             Renderer renderer = ghost.GetComponent<Renderer>();
             renderer.sharedMaterial = material;
@@ -629,6 +633,8 @@ namespace Reclaim.Game
                 material.SetColor("_BaseColor", color);
             if (material.HasProperty("_Surface"))
                 material.SetFloat("_Surface", 1f);
+            if (material.HasProperty("_Mode"))
+                material.SetFloat("_Mode", 3f);
             if (material.HasProperty("_SrcBlend"))
                 material.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
             if (material.HasProperty("_DstBlend"))
@@ -637,6 +643,7 @@ namespace Reclaim.Game
                 material.SetInt("_ZWrite", 0);
             material.DisableKeyword("_ALPHATEST_ON");
             material.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            material.EnableKeyword("_ALPHABLEND_ON");
             material.renderQueue = (int)RenderQueue.Transparent;
         }
 

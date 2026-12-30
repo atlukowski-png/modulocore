@@ -147,7 +147,8 @@ namespace Reclaim.Game
         }
 
         /// <summary>Builds the same machine model as the world, scaled to 80% with 50% opacity.</summary>
-        public GameObject CreatePlacementGhost(VoxelType voxelType, CardinalDir facing)
+        public GameObject CreatePlacementGhost(
+            VoxelType voxelType, CardinalDir facing, Vector3Int placementPosition)
         {
             if (!TryGetBuildingType(voxelType, out BuildingType type))
                 return null;
@@ -164,7 +165,16 @@ namespace Reclaim.Game
             {
                 case BuildingType.InfiniteIronOreNode: BuildOreNode(root.transform); break;
                 case BuildingType.Miner: BuildMiner(root.transform); break;
-                case BuildingType.ConveyorBelt: BuildConveyor(root.transform); break;
+                case BuildingType.ConveyorBelt:
+                {
+                    var previewMachine = new FactoryMachine(
+                        ToGridPosition(placementPosition), type, facing, layer: SelectedLayer);
+                    if (TryGetConveyorCornerInput(previewMachine, out bool inputFromRight))
+                        BuildConveyorCorner(root.transform, inputFromRight);
+                    else
+                        BuildConveyor(root.transform);
+                    break;
+                }
                 case BuildingType.StorageContainer: BuildStorageContainer(root.transform); break;
                 case BuildingType.Smelter: BuildSmelter(root.transform); break;
             }
@@ -182,6 +192,8 @@ namespace Reclaim.Game
                     translucent.SetColor("_BaseColor", color);
                 if (translucent.HasProperty("_Surface"))
                     translucent.SetFloat("_Surface", 1f);
+                if (translucent.HasProperty("_Mode"))
+                    translucent.SetFloat("_Mode", 3f);
                 if (translucent.HasProperty("_SrcBlend"))
                     translucent.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
                 if (translucent.HasProperty("_DstBlend"))
@@ -190,6 +202,7 @@ namespace Reclaim.Game
                     translucent.SetInt("_ZWrite", 0);
                 translucent.DisableKeyword("_ALPHATEST_ON");
                 translucent.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                translucent.EnableKeyword("_ALPHABLEND_ON");
                 translucent.renderQueue = (int)RenderQueue.Transparent;
                 renderer.sharedMaterial = translucent;
                 renderer.shadowCastingMode = ShadowCastingMode.Off;

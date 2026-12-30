@@ -109,3 +109,11 @@ Factory models and inventory thumbnails use one rule: **blue = input, orange = o
 The Smelter has a blue rear input and orange forward output. It accepts one Iron Ore, processes it for 3 seconds, then sends one Iron Ingot down its output conveyor. Iron Ingot reuses the existing Metal Ingot inventory/crafting item ID, now displayed as "Iron Ingot". Storage tracks raw Iron Ore and Iron Ingots separately, 256 of each per container. The top-left factory HUD shows both totals.
 
 Factory save format v4 persists smelter input/output buffers, processing time remaining, and stored ingot counts. It reads old v1-v3 factory saves. Inventory save format v3 adds two smelters to older inventories without replacing existing inventory contents.
+
+## Hammerable voxel geometry, factory elbows, and placement ghosts
+
+- Hammer states are geometry settings of the existing block, not additional block types: Full Block, Bottom Half Slab, Top Half Slab, and four directional ramps. Press H in first-person mode or middle mouse in first-person/top-down factory mode to cycle a solid non-factory block. Material and VoxelType remain unchanged.
+- Procedural terrain assigns ramps to exposed land-surface blocks adjacent to a one-voxel lower column. Shape state is persisted alongside voxel type in chunk save v2; v1 chunk saves still load as full blocks.
+- Conveyor belts use an L-shaped elbow model when exactly one incoming belt feeds the cell from a perpendicular side; its blue port is the side input and orange path points to the forward output.
+- New factory machinery faces its orange output toward the player on placement. Aim at an existing machine and press R to rotate it clockwise; in top-down build mode R targets the cursor cell on the selected layer.
+- Block and factory placement ghosts are 80% scale and 50% alpha. Ordinary block ghosts use the same voxel texture/material, while factory ghosts use the actual procedural machine models.

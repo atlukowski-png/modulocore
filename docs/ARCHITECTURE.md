@@ -90,3 +90,17 @@ Do not allocate a GameObject per voxel. Keep one object per loaded chunk and sta
 - StorageContainer accepts both IronOre and IronIngot, keeping separate counts with a 256-item capacity per material. Its orange forward output remains capped/disabled until extraction is implemented.
 - BuildingType.Smelter=9, ItemType.IronIngot=6, VoxelType.Smelter=20, and ItemKind.SmelterBlock=24 are appended IDs. The existing ItemKind.MetalIngot ID is retained and displayed as "Iron Ingot" so existing recipes remain compatible.
 - Factory save v4 adds storedIronIngot, inputBufferedItem, and inputBufferCount; old v1-v3 factory saves load with the new fields defaulted. Inventory save v3 adds two smelters to existing v1/v2 inventories without resetting contents.
+
+## Hammer-state voxel geometry
+
+- VoxelType remains the material/block identity. VoxelHammerState is independent per-voxel geometry metadata: FullBlock, HalfSlabBottom, HalfSlabTop, RampNorth, RampEast, RampSouth and RampWest.
+- ChunkData keeps 4096 voxel bytes and 4096 hammer-state bytes. Chunk save v2 writes both arrays; old v1 4096-byte files remain readable with FullBlock defaults.
+- The mesher creates partial slab/ramp surfaces and the same mesh feeds the terrain MeshCollider. Shape changes mark chunks and edge-neighbors dirty and survive save/streaming.
+- Procedural generation selects surface ramps beside one-voxel lower neighbor columns, excluding ocean/river; saved chunk edits override generated shape states.
+- First-person H or middle mouse cycles shape states on solid non-factory blocks.
+
+## Factory elbows and placement controls
+
+- Machine Facing is the orange output direction. On placement, choose the cardinal Facing toward the player. R rotates an already placed machine clockwise; top-down build mode limits rotation to the selected layer.
+- A conveyor's L-shaped corner mesh is shown only when exactly one incoming belt approaches from a perpendicular side. Visuals are refreshed around a changed machine and after chunk loads.
+- Placement ghosts use 80% scale and 50% opacity. Standard blocks clone their real voxel material/texture; factory ghosts reuse the model builders. Ghosts have no colliders or shadows.
