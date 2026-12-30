@@ -20,11 +20,11 @@ Unity-facing runtime components: player control, input, scene bootstrap, and lat
 - Air is empty; all other current voxel types are solid.
 
 ## Streaming lifecycle
-- The world streams horizontal chunk columns around the player. Default load radius is 5 chunks; unload radius is 6 chunks to provide a retention buffer. This is an 11 x 11 desired horizontal column area, retaining full-resolution voxel geometry and procedural materials at every distance.
+- The world streams horizontal chunk columns around the player. Default load radius is 5 chunks; unload radius is 6 chunks to provide a retention buffer. This is an 11 x 11 desired horizontal column area, retaining full-resolution voxel geometry and procedural materials at every distance. MeshColliders are attached only within a configurable 2-chunk horizontal radius; distant chunks remain fully rendered but do not participate in player physics.
 - The vertical range is fixed to chunk Y = -3 through +2. The extra lower chunk provides the foundation row for the lowest chunk-bottom factory floor.
 - The initial 3 x 3 horizontal area is prioritized; the player spawns once the center surface chunk exists. The wider neighborhood then streams in.
 - Missing chunks are generated from the world seed and global voxel coordinates, so terrain remains continuous at chunk boundaries and consistent when revisited.
-- Chunk generation and mesh rebuilds are budgeted per frame. Terrain surface height is evaluated once per X/Z column and reused for its 16 voxels; cave-surface neighbor checks reuse the same five vertical samples per neighbor column. Same-chunk mesher adjacency reads directly from ChunkData rather than performing world-coordinate dictionary lookups. Dry chunks skip the separate water-mesh scan entirely.
+- Chunk generation and mesh rebuilds are budgeted per frame. Terrain surface height is cached per world X/Z column and reused across all six vertical chunks; the bounded cache retains a one-column sampling margin around the streaming range. Seed-derived Perlin offsets are precomputed once per generator, and cave-shape math is skipped outside its vertical band. Cave-surface neighbor checks reuse five vertical samples per neighbor column. Same-chunk mesher adjacency reads directly from ChunkData. Dry chunks skip water meshing and do not allocate water GameObjects. Mesh builds reuse main-thread scratch lists, cached 189-state shape faces, and analytically supplied per-triangle normals/tangents instead of recalculating them. Sixteen-bit mesh indices are used whenever the vertex count permits.
 - When a chunk loads or unloads, already-loaded neighbors are marked dirty so shared boundary faces are reculled.
 - A chunk outside the unload radius is removed from memory and its mesh/collider objects are destroyed.
 
@@ -39,7 +39,7 @@ Unity-facing runtime components: player control, input, scene bootstrap, and lat
 - Because the snapshot stores the final chunk byte array, a saved chunk retains player edits even if terrain is regenerated differently in a later code version. Changing the world seed selects a separate save directory.
 
 ## Rendering and editing
-- Each loaded chunk has one generated Mesh, MeshRenderer, and MeshCollider.
+- Each loaded chunk has one generated Mesh and MeshRenderer. A MeshCollider is created only for nearby chunks, and is removed again outside the active collision radius.
 - Mesh generation culls a face only when the opposing neighbor shape fully covers it on the shared voxel boundary; ramp tops and partially covered slab/ramp faces remain visible where exposed.
 - A voxel edit dirties its own chunk and a neighbor only when the edited local coordinate is on that boundary.
 - Dirty chunks rebuild incrementally.

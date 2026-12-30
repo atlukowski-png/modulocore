@@ -40,7 +40,7 @@ Project Reclaim is a Unity 6.7 first-person factory-automation, voxel-world, and
 | Re-lock cursor | Left click while unlocked |
 
 ## Streaming and persistence
-- Default horizontal load radius is 5 chunks (an 11 x 11 column area) with a one-chunk unload buffer. The streaming system retains full voxel and texture detail at every loaded distance.
+- Default horizontal load radius is 5 chunks (an 11 x 11 column area) with a one-chunk unload buffer. The streaming system retains full voxel and texture detail at every loaded distance; physics MeshColliders are created only within 2 horizontal chunks of the player.
 - Streamed vertical chunk coordinates currently span -3 through +2; factory build layers remain -2 through +2.
 - Terrain is regenerated deterministically from the world seed. Only edited chunks are written to disk.
 - Chunk snapshots are GZip-compressed, include a format version and checksum, and are validated against the world seed and chunk coordinate when loaded.
