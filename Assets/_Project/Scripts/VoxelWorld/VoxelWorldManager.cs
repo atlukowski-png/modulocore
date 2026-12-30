@@ -530,18 +530,23 @@ namespace Reclaim.VoxelWorld
             var fallbackColumnHeights = new Dictionary<Vector2Int, int>(64);
             System.Func<int, int, int, VoxelType> chunkSampler = (sampleX, sampleY, sampleZ) =>
             {
+                // Most corner-neighborhood samples are still inside this chunk. Read
+                // them directly before constructing world keys or doing chunk division.
+                int localX = sampleX - origin.x;
+                int localY = sampleY - origin.y;
+                int localZ = sampleZ - origin.z;
+                if ((uint)localX < VoxelConstants.ChunkSize &&
+                    (uint)localY < VoxelConstants.ChunkSize &&
+                    (uint)localZ < VoxelConstants.ChunkSize)
+                    return chunk.Get(localX, localY, localZ);
+
                 Vector3Int samplePosition = new Vector3Int(sampleX, sampleY, sampleZ);
                 if (shapeSampleCache.TryGetValue(samplePosition, out VoxelType cached))
                     return cached;
 
                 Vector3Int sampleChunk = WorldToChunkCoordinate(samplePosition);
                 VoxelType sampled;
-                if (sampleChunk == coordinate)
-                {
-                    Vector3Int local = WorldToLocalCoordinate(samplePosition, coordinate);
-                    sampled = chunk.Get(local.x, local.y, local.z);
-                }
-                else if (_chunks.TryGetValue(sampleChunk, out ChunkData loadedNeighbor))
+                if (_chunks.TryGetValue(sampleChunk, out ChunkData loadedNeighbor))
                 {
                     Vector3Int local = WorldToLocalCoordinate(samplePosition, sampleChunk);
                     sampled = loadedNeighbor.Get(local.x, local.y, local.z);
