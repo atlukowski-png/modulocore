@@ -176,7 +176,10 @@ namespace Reclaim.VoxelWorld
             _autosaveTimer -= Time.deltaTime;
             if (_autosaveTimer <= 0f)
             {
+                phaseTimer = VoxelWorldDiagnostics.StartTimer();
                 QueueModifiedChunksForSave();
+                VoxelWorldDiagnostics.RecordSaveSnapshotQueueMs(
+                    VoxelWorldDiagnostics.ElapsedMilliseconds(phaseTimer));
                 _autosaveTimer = Mathf.Max(1f, autosaveIntervalSeconds);
             }
 
@@ -487,6 +490,7 @@ namespace Reclaim.VoxelWorld
 
         private void RefreshStreaming(Vector3Int center, int radius)
         {
+            long refreshTimer = VoxelWorldDiagnostics.StartTimer();
             _streamCenter = new Vector3Int(center.x, 0, center.z);
             _desiredChunks.Clear();
             _loadQueue.Clear();
@@ -515,6 +519,8 @@ namespace Reclaim.VoxelWorld
             UnloadDistantChunks();
             PruneSurfaceHeightCache();
             UpdateChunkCollisionRange();
+            VoxelWorldDiagnostics.RecordRefreshStreamingMs(
+                VoxelWorldDiagnostics.ElapsedMilliseconds(refreshTimer));
         }
 
         private int CompareChunkLoadPriority(Vector3Int a, Vector3Int b)
@@ -876,12 +882,15 @@ namespace Reclaim.VoxelWorld
 
         private void UpdateChunkCollisionRange()
         {
+            long rangeTimer = VoxelWorldDiagnostics.StartTimer();
             foreach (KeyValuePair<Vector3Int, ChunkRenderData> pair in _renderData)
             {
                 Mesh mesh = pair.Value.MeshFilter != null
                     ? pair.Value.MeshFilter.sharedMesh : null;
                 ApplyChunkCollider(pair.Key, pair.Value, mesh);
             }
+            VoxelWorldDiagnostics.RecordCollisionRangeMs(
+                VoxelWorldDiagnostics.ElapsedMilliseconds(rangeTimer));
         }
 
         private void MarkChunkDirty(Vector3Int coordinate)

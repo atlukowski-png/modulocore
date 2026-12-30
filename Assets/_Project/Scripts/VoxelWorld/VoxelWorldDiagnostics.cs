@@ -10,7 +10,10 @@ namespace Reclaim.VoxelWorld
     {
         public static float LastWorldUpdateMs { get; private set; }
         public static float LastStreamingMs { get; private set; }
+        public static float LastRefreshStreamingMs { get; private set; }
+        public static float LastCollisionRangeMs { get; private set; }
         public static float LastSaveProcessingMs { get; private set; }
+        public static float LastSaveSnapshotQueueMs { get; private set; }
         public static float LastChunkProcessingMs { get; private set; }
         public static float LastDirtyRebuildMs { get; private set; }
         public static float LastTerrainFillMs { get; private set; }
@@ -22,6 +25,34 @@ namespace Reclaim.VoxelWorld
 
         public static float AverageWorldUpdateMs { get; private set; }
         public static float PeakWorldUpdateMs { get; private set; }
+        public static float AverageStreamingMs { get; private set; }
+        public static float PeakStreamingMs { get; private set; }
+        public static float AverageRefreshStreamingMs { get; private set; }
+        public static float PeakRefreshStreamingMs { get; private set; }
+        public static float AverageCollisionRangeMs { get; private set; }
+        public static float PeakCollisionRangeMs { get; private set; }
+        public static float AverageSaveProcessingMs { get; private set; }
+        public static float PeakSaveProcessingMs { get; private set; }
+        public static float AverageSaveSnapshotQueueMs { get; private set; }
+        public static float PeakSaveSnapshotQueueMs { get; private set; }
+        public static float AverageChunkProcessingMs { get; private set; }
+        public static float PeakChunkProcessingMs { get; private set; }
+        public static float AverageDirtyRebuildMs { get; private set; }
+        public static float PeakDirtyRebuildMs { get; private set; }
+        public static float AverageTerrainFillMs { get; private set; }
+        public static float PeakTerrainFillMs { get; private set; }
+        public static float AverageShapeClassificationMs { get; private set; }
+        public static float PeakShapeClassificationMs { get; private set; }
+        public static float AverageChunkGenerationWorkMs { get; private set; }
+        public static float PeakChunkGenerationWorkMs { get; private set; }
+        public static float AverageSnapshotRestoreMs { get; private set; }
+        public static float PeakSnapshotRestoreMs { get; private set; }
+        public static float AverageMeshBuildWorkMs { get; private set; }
+        public static float PeakMeshBuildWorkMs { get; private set; }
+        public static float AverageColliderUpdateMs { get; private set; }
+        public static float PeakColliderUpdateMs { get; private set; }
+
+        // Largest single chunk/mesh operation observed during the last one-second window.
         public static float PeakChunkGenerationMs { get; private set; }
         public static float PeakMeshBuildMs { get; private set; }
         public static float ChunkLoadsPerSecond { get; private set; }
@@ -36,7 +67,10 @@ namespace Reclaim.VoxelWorld
 
         private static long _frameStart;
         private static float _frameStreamingMs;
+        private static float _frameRefreshStreamingMs;
+        private static float _frameCollisionRangeMs;
         private static float _frameSaveProcessingMs;
+        private static float _frameSaveSnapshotQueueMs;
         private static float _frameChunkProcessingMs;
         private static float _frameDirtyRebuildMs;
         private static float _frameTerrainFillMs;
@@ -51,11 +85,24 @@ namespace Reclaim.VoxelWorld
         private static int _frameChunkRebuilds;
 
         private static float _windowElapsed;
-        private static float _windowWorldSum;
+        private static int _windowFrames;
+        private static float _sumWorld;
+        private static float _sumStreaming, _peakStreaming;
+        private static float _sumRefreshStreaming, _peakRefreshStreaming;
+        private static float _sumCollisionRange, _peakCollisionRange;
+        private static float _sumSave, _peakSave;
+        private static float _sumSaveSnapshotQueue, _peakSaveSnapshotQueue;
+        private static float _sumChunkProcessing, _peakChunkProcessing;
+        private static float _sumDirty, _peakDirty;
+        private static float _sumTerrain, _peakTerrain;
+        private static float _sumShape, _peakShape;
+        private static float _sumChunkGenerationWork, _peakChunkGenerationWork;
+        private static float _sumSnapshotRestore, _peakSnapshotRestore;
+        private static float _sumMeshWork, _peakMeshWork;
+        private static float _sumColliderUpdate, _peakColliderUpdate;
         private static float _windowWorldPeak;
         private static float _windowChunkGenerationPeak;
         private static float _windowMeshBuildPeak;
-        private static int _windowFrames;
         private static int _windowChunkLoads;
         private static int _windowChunkRebuilds;
 
@@ -71,7 +118,10 @@ namespace Reclaim.VoxelWorld
         {
             _frameStart = Stopwatch.GetTimestamp();
             _frameStreamingMs = 0f;
+            _frameRefreshStreamingMs = 0f;
+            _frameCollisionRangeMs = 0f;
             _frameSaveProcessingMs = 0f;
+            _frameSaveSnapshotQueueMs = 0f;
             _frameChunkProcessingMs = 0f;
             _frameDirtyRebuildMs = 0f;
             _frameTerrainFillMs = 0f;
@@ -87,14 +137,15 @@ namespace Reclaim.VoxelWorld
         }
 
         public static void RecordStreamingMs(float value) => _frameStreamingMs += value;
+        public static void RecordRefreshStreamingMs(float value) => _frameRefreshStreamingMs += value;
+        public static void RecordCollisionRangeMs(float value) => _frameCollisionRangeMs += value;
         public static void RecordSaveProcessingMs(float value) => _frameSaveProcessingMs += value;
+        public static void RecordSaveSnapshotQueueMs(float value) => _frameSaveSnapshotQueueMs += value;
         public static void RecordChunkProcessingMs(float value) => _frameChunkProcessingMs += value;
         public static void RecordDirtyRebuildMs(float value) => _frameDirtyRebuildMs += value;
         public static void RecordTerrainFillMs(float value) => _frameTerrainFillMs += value;
         public static void RecordShapeClassificationMs(float value) => _frameShapeClassificationMs += value;
-
-        public static void RecordSnapshotRestoreMs(float value) =>
-            _frameSnapshotRestoreMs += value;
+        public static void RecordSnapshotRestoreMs(float value) => _frameSnapshotRestoreMs += value;
 
         public static void RecordChunkGenerated(float milliseconds)
         {
@@ -115,6 +166,13 @@ namespace Reclaim.VoxelWorld
         public static void RecordColliderUpdateMs(float milliseconds) =>
             _frameColliderUpdateMs += milliseconds;
 
+        private static void Accumulate(float value, ref float sum, ref float peak)
+        {
+            sum += value;
+            if (value > peak)
+                peak = value;
+        }
+
         public static void EndFrame(
             float unscaledDeltaTime,
             int loadedChunks,
@@ -126,7 +184,10 @@ namespace Reclaim.VoxelWorld
         {
             LastWorldUpdateMs = ElapsedMilliseconds(_frameStart);
             LastStreamingMs = _frameStreamingMs;
+            LastRefreshStreamingMs = _frameRefreshStreamingMs;
+            LastCollisionRangeMs = _frameCollisionRangeMs;
             LastSaveProcessingMs = _frameSaveProcessingMs;
+            LastSaveSnapshotQueueMs = _frameSaveSnapshotQueueMs;
             LastChunkProcessingMs = _frameChunkProcessingMs;
             LastDirtyRebuildMs = _frameDirtyRebuildMs;
             LastTerrainFillMs = _frameTerrainFillMs;
@@ -143,10 +204,22 @@ namespace Reclaim.VoxelWorld
             PendingSaveCount = pendingSaveCount;
             SurfaceCacheCount = surfaceCacheCount;
 
-            float delta = unscaledDeltaTime > 0f ? unscaledDeltaTime : 0f;
-            _windowElapsed += delta;
+            Accumulate(LastStreamingMs, ref _sumStreaming, ref _peakStreaming);
+            Accumulate(LastRefreshStreamingMs, ref _sumRefreshStreaming, ref _peakRefreshStreaming);
+            Accumulate(LastCollisionRangeMs, ref _sumCollisionRange, ref _peakCollisionRange);
+            Accumulate(LastSaveProcessingMs, ref _sumSave, ref _peakSave);
+            Accumulate(LastSaveSnapshotQueueMs, ref _sumSaveSnapshotQueue, ref _peakSaveSnapshotQueue);
+            Accumulate(LastChunkProcessingMs, ref _sumChunkProcessing, ref _peakChunkProcessing);
+            Accumulate(LastDirtyRebuildMs, ref _sumDirty, ref _peakDirty);
+            Accumulate(LastTerrainFillMs, ref _sumTerrain, ref _peakTerrain);
+            Accumulate(LastShapeClassificationMs, ref _sumShape, ref _peakShape);
+            Accumulate(LastChunkGenerationMs, ref _sumChunkGenerationWork, ref _peakChunkGenerationWork);
+            Accumulate(LastSnapshotRestoreMs, ref _sumSnapshotRestore, ref _peakSnapshotRestore);
+            Accumulate(LastMeshBuildMs, ref _sumMeshWork, ref _peakMeshWork);
+            Accumulate(LastColliderUpdateMs, ref _sumColliderUpdate, ref _peakColliderUpdate);
+
+            _windowElapsed += unscaledDeltaTime > 0f ? unscaledDeltaTime : 0f;
             _windowFrames++;
-            _windowWorldSum += LastWorldUpdateMs;
             if (LastWorldUpdateMs > _windowWorldPeak)
                 _windowWorldPeak = LastWorldUpdateMs;
             if (_frameMaxChunkGenerationMs > _windowChunkGenerationPeak)
@@ -159,20 +232,61 @@ namespace Reclaim.VoxelWorld
             if (_windowElapsed < 1f)
                 return;
 
-            AverageWorldUpdateMs = _windowFrames > 0
-                ? _windowWorldSum / _windowFrames : 0f;
+            AverageWorldUpdateMs = _windowFrames > 0 ? _sumWorld / _windowFrames : 0f;
             PeakWorldUpdateMs = _windowWorldPeak;
+
+            AverageStreamingMs = _sumStreaming / _windowFrames;
+            PeakStreamingMs = _peakStreaming;
+            AverageRefreshStreamingMs = _sumRefreshStreaming / _windowFrames;
+            PeakRefreshStreamingMs = _peakRefreshStreaming;
+            AverageCollisionRangeMs = _sumCollisionRange / _windowFrames;
+            PeakCollisionRangeMs = _peakCollisionRange;
+
+            AverageSaveProcessingMs = _sumSave / _windowFrames;
+            PeakSaveProcessingMs = _peakSave;
+            AverageSaveSnapshotQueueMs = _sumSaveSnapshotQueue / _windowFrames;
+            PeakSaveSnapshotQueueMs = _peakSaveSnapshotQueue;
+            AverageChunkProcessingMs = _sumChunkProcessing / _windowFrames;
+            PeakChunkProcessingMs = _peakChunkProcessing;
+            AverageDirtyRebuildMs = _sumDirty / _windowFrames;
+            PeakDirtyRebuildMs = _peakDirty;
+            AverageTerrainFillMs = _sumTerrain / _windowFrames;
+            PeakTerrainFillMs = _peakTerrain;
+            AverageShapeClassificationMs = _sumShape / _windowFrames;
+            PeakShapeClassificationMs = _peakShape;
+            AverageChunkGenerationWorkMs = _sumChunkGenerationWork / _windowFrames;
+            PeakChunkGenerationWorkMs = _peakChunkGenerationWork;
+            AverageSnapshotRestoreMs = _sumSnapshotRestore / _windowFrames;
+            PeakSnapshotRestoreMs = _peakSnapshotRestore;
+            AverageMeshBuildWorkMs = _sumMeshWork / _windowFrames;
+            PeakMeshBuildWorkMs = _peakMeshWork;
+            AverageColliderUpdateMs = _sumColliderUpdate / _windowFrames;
+            PeakColliderUpdateMs = _peakColliderUpdate;
+
             PeakChunkGenerationMs = _windowChunkGenerationPeak;
             PeakMeshBuildMs = _windowMeshBuildPeak;
             ChunkLoadsPerSecond = _windowChunkLoads / _windowElapsed;
             ChunkRebuildsPerSecond = _windowChunkRebuilds / _windowElapsed;
 
             _windowElapsed = 0f;
-            _windowWorldSum = 0f;
+            _windowFrames = 0;
+            _sumWorld = 0f;
+            _sumStreaming = _peakStreaming = 0f;
+            _sumRefreshStreaming = _peakRefreshStreaming = 0f;
+            _sumCollisionRange = _peakCollisionRange = 0f;
+            _sumSave = _peakSave = 0f;
+            _sumSaveSnapshotQueue = _peakSaveSnapshotQueue = 0f;
+            _sumChunkProcessing = _peakChunkProcessing = 0f;
+            _sumDirty = _peakDirty = 0f;
+            _sumTerrain = _peakTerrain = 0f;
+            _sumShape = _peakShape = 0f;
+            _sumChunkGenerationWork = _peakChunkGenerationWork = 0f;
+            _sumSnapshotRestore = _peakSnapshotRestore = 0f;
+            _sumMeshWork = _peakMeshWork = 0f;
+            _sumColliderUpdate = _peakColliderUpdate = 0f;
             _windowWorldPeak = 0f;
             _windowChunkGenerationPeak = 0f;
             _windowMeshBuildPeak = 0f;
-            _windowFrames = 0;
             _windowChunkLoads = 0;
             _windowChunkRebuilds = 0;
         }
