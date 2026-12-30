@@ -222,6 +222,7 @@ namespace Reclaim.VoxelWorld
                 case VoxelType.Miner:
                 case VoxelType.ConveyorBelt:
                 case VoxelType.StorageContainer:
+                case VoxelType.Smelter:
                     return true;
                 default:
                     return false;
