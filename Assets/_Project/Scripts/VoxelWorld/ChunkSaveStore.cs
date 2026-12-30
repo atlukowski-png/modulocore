@@ -113,7 +113,7 @@ namespace Reclaim.VoxelWorld
             byte[] compressed;
             using (var output = new MemoryStream())
             {
-                using (var gzip = new GZipStream(output, CompressionLevel.Optimal, true))
+                using (var gzip = new GZipStream(output, System.IO.Compression.CompressionLevel.Optimal, true))
                     gzip.Write(voxelData, 0, voxelData.Length);
                 compressed = output.ToArray();
             }
