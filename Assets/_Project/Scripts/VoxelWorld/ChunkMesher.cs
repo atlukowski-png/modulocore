@@ -284,6 +284,7 @@ namespace Reclaim.VoxelWorld
 
             ResetGreedyMetrics();
             Array.Clear(GreedyVoxelKeys, 0, GreedyVoxelKeys.Length);
+            Array.Clear(GreedyBlockKinds, 0, GreedyBlockKinds.Length);
             TerrainBuffers.Clear();
             List<Vector3> vertices = TerrainBuffers.Vertices;
             List<Vector2> uvs = TerrainBuffers.Uvs;
