@@ -497,6 +497,19 @@ namespace Reclaim.VoxelWorld
         {
             var chunk = new ChunkData(coordinate);
             Vector3Int origin = chunk.WorldOrigin;
+
+            // The terrain surface is a function of X/Z, not Y. Compute it once per
+            // column and reuse the exact rounded result for all sixteen voxels.
+            var columnSurfaceHeights = new int[VoxelConstants.ChunkSize * VoxelConstants.ChunkSize];
+            for (int z = 0; z < VoxelConstants.ChunkSize; z++)
+            for (int x = 0; x < VoxelConstants.ChunkSize; x++)
+            {
+                int worldX = origin.x + x;
+                int worldZ = origin.z + z;
+                columnSurfaceHeights[x + z * VoxelConstants.ChunkSize] =
+                    _terrain.GetSurfaceHeight(worldX, worldZ);
+            }
+
             for (int y = 0; y < VoxelConstants.ChunkSize; y++)
             for (int z = 0; z < VoxelConstants.ChunkSize; z++)
             for (int x = 0; x < VoxelConstants.ChunkSize; x++)
@@ -513,16 +526,6 @@ namespace Reclaim.VoxelWorld
 
             // Cache samples shared by adjacent surface-corner queries. The same world
             // voxel is requested by several neighboring blocks during corner generation.
-            var columnSurfaceHeights = new int[VoxelConstants.ChunkSize * VoxelConstants.ChunkSize];
-            for (int z = 0; z < VoxelConstants.ChunkSize; z++)
-            for (int x = 0; x < VoxelConstants.ChunkSize; x++)
-            {
-                int worldX = origin.x + x;
-                int worldZ = origin.z + z;
-                columnSurfaceHeights[x + z * VoxelConstants.ChunkSize] =
-                    _terrain.GetSurfaceHeight(worldX, worldZ);
-            }
-
             var shapeSampleCache = new Dictionary<Vector3Int, VoxelType>(2048);
             var fallbackColumnHeights = new Dictionary<Vector2Int, int>(64);
             System.Func<int, int, int, VoxelType> chunkSampler = (sampleX, sampleY, sampleZ) =>
