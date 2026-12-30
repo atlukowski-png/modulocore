@@ -60,3 +60,11 @@ IMPLEMENTATION RULES
 - Do not claim a Unity compile, Play Mode test, or performance result unless it was actually run and observed.
 
 For design intent, see docs/GDD.md. For technical contracts, see docs/ARCHITECTURE.md. For current scope, see docs/ROADMAP.md.
+
+FACTORY PORT CONVENTIONS AND SMELTING
+- All factory world models and inventory thumbnails follow blue=input, orange=output. Machine Facing points toward output; primary input is opposite. Conveyor side-entry markers are blue.
+- Smelter appended IDs: BuildingType.Smelter=9, VoxelType.Smelter=20, ItemKind.SmelterBlock=24, ItemType.IronIngot=6. Existing item IDs are preserved. Existing ItemKind.MetalIngot (ID 18) is displayed as "Iron Ingot" for inventory/crafting compatibility.
+- Smelter accepts one IronOre, converts it to one IronIngot after 30 ticks (3 seconds), and holds output until a conveyor can receive it. Storage tracks IronOre and IronIngot separately.
+- Factory save format v4 stores ingot counts and smelter input/output state; v1-v3 files migrate. Inventory save format v3 adds two smelters to older inventories while preserving existing items.
+- Relevant files: FactoryContracts.cs, FactorySimulation.cs, FactoryGridController.cs, PlayerInventory.cs, ItemIconAtlas.cs, VoxelContracts.cs, ChunkMesher.cs.
+- Unity compile/Play Mode verification remains required; do not claim it was run.
