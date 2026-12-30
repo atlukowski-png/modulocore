@@ -666,18 +666,20 @@ namespace Reclaim.VoxelWorld
                 return true;
 
             Vector3Int direction = FaceDirections[face];
+            Vector3 translation = (Vector3)direction;
+            // ShapeFaceCache arrays are shared by every voxel of a given hammer
+            // state. Never translate a cached polygon in place: doing so permanently
+            // corrupts the ramp/corner geometry used by later occlusion and render calls.
             Vector3[] neighborFace = GetShapeFace(
                 neighborState, OppositeFace[face]);
 
-            for (int i = 0; i < neighborFace.Length; i++)
-                neighborFace[i] += (Vector3)direction;
-
-            if (!AllPointsOnFaceBoundary(neighborFace, face, boundary))
+            if (!AllTranslatedPointsOnFaceBoundary(
+                    neighborFace, translation, face, boundary))
                 return false;
 
             Vector2[] coverage = FaceCoverageScratch;
             for (int i = 0; i < neighborFace.Length; i++)
-                coverage[i] = ProjectToFacePlane(neighborFace[i], face);
+                coverage[i] = ProjectToFacePlane(neighborFace[i] + translation, face);
 
             if (!HasUsablePolygonArea(coverage))
                 return false;
@@ -703,6 +705,24 @@ namespace Reclaim.VoxelWorld
             {
                 float coordinate = face == 0 || face == 1 ? points[i].x :
                     (face == 2 || face == 3 ? points[i].y : points[i].z);
+                if (Mathf.Abs(coordinate - boundary) > epsilon)
+                    return false;
+            }
+
+            return true;
+        }
+
+        private static bool AllTranslatedPointsOnFaceBoundary(
+            Vector3[] points, Vector3 translation, int face, float boundary)
+        {
+            const float epsilon = 0.0001f;
+            for (int i = 0; i < points.Length; i++)
+            {
+                float coordinate = face == 0 || face == 1
+                    ? points[i].x + translation.x
+                    : (face == 2 || face == 3
+                        ? points[i].y + translation.y
+                        : points[i].z + translation.z);
                 if (Mathf.Abs(coordinate - boundary) > epsilon)
                     return false;
             }
