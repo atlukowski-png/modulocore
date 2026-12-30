@@ -115,6 +115,31 @@ namespace Reclaim.VoxelWorld
             }
         }
 
+        /// <summary>
+        /// Selects a hammer state for generated surface blocks. A one-voxel drop at a
+        /// neighboring column becomes a ramp rising away from that lower neighbor.
+        /// </summary>
+        public VoxelHammerState GetHammerState(int worldX, int worldY, int worldZ)
+        {
+            if (worldY != GetSurfaceHeight(worldX, worldZ))
+                return VoxelHammerState.FullBlock;
+
+            TerrainBiome biome = GetBiome(worldX, worldZ);
+            if (biome == TerrainBiome.Ocean || biome == TerrainBiome.River)
+                return VoxelHammerState.FullBlock;
+
+            if (GetSurfaceHeight(worldX, worldZ + 1) == worldY - 1)
+                return VoxelHammerState.RampSouth;
+            if (GetSurfaceHeight(worldX + 1, worldZ) == worldY - 1)
+                return VoxelHammerState.RampWest;
+            if (GetSurfaceHeight(worldX, worldZ - 1) == worldY - 1)
+                return VoxelHammerState.RampNorth;
+            if (GetSurfaceHeight(worldX - 1, worldZ) == worldY - 1)
+                return VoxelHammerState.RampEast;
+
+            return VoxelHammerState.FullBlock;
+        }
+
         public VoxelType Sample(int worldX, int worldY, int worldZ)
         {
             TerrainBiome biome = GetBiome(worldX, worldZ);
