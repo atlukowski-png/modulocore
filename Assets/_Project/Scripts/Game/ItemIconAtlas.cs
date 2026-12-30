@@ -85,7 +85,7 @@ namespace Reclaim.Game
             camera.targetTexture = _renderTexture;
 
             for (int value = (int)ItemKind.StoneBlock;
-                 value <= (int)ItemKind.StorageContainerBlock; value++)
+                 value <= (int)ItemKind.SmelterBlock; value++)
             {
                 ItemKind item = (ItemKind)value;
                 List<Material> temporaryMaterials;
@@ -140,7 +140,8 @@ namespace Reclaim.Game
             if (item == ItemKind.InfiniteIronOreNodeBlock ||
                 item == ItemKind.MinerBlock ||
                 item == ItemKind.ConveyorBeltBlock ||
-                item == ItemKind.StorageContainerBlock)
+                item == ItemKind.StorageContainerBlock ||
+                item == ItemKind.SmelterBlock)
             {
                 BuildFactoryItemModel(item, root.transform, temporaryMaterials);
                 return root;
@@ -193,98 +194,63 @@ namespace Reclaim.Game
             return root;
         }
 
-        private void BuildFactoryItemModel(
-            ItemKind item, Transform root, List<Material> materials)
+        private void BuildFactoryItemModel(ItemKind item, Transform root, List<Material> materials)
         {
             Material steel = CreateMaterial(new Color(0.30f, 0.36f, 0.40f), materials);
             Material dark = CreateMaterial(new Color(0.07f, 0.09f, 0.11f), materials);
-            Material yellow = CreateMaterial(new Color(0.91f, 0.59f, 0.12f), materials);
+            Material safety = CreateMaterial(new Color(0.91f, 0.59f, 0.12f), materials);
+            Material blue = CreateMaterial(new Color(0.04f, 0.48f, 0.96f), materials);
+            Material orange = CreateMaterial(new Color(1.0f, 0.32f, 0.045f), materials);
             Material iron = CreateMaterial(new Color(0.69f, 0.72f, 0.73f), materials);
             Material rubber = CreateMaterial(new Color(0.035f, 0.045f, 0.052f), materials);
 
             if (item == ItemKind.InfiniteIronOreNodeBlock)
             {
-                AddSphere(root, "Ore boulder", new Vector3(0f, -0.04f, 0f),
-                    new Vector3(0.84f, 0.72f, 0.86f), steel);
-                AddSphere(root, "Rock shoulder", new Vector3(-0.22f, -0.18f, -0.12f),
-                    new Vector3(0.48f, 0.46f, 0.48f), dark);
-                AddSphere(root, "Iron seam A", new Vector3(-0.16f, 0.12f, -0.29f),
-                    new Vector3(0.30f, 0.12f, 0.14f), iron);
-                AddSphere(root, "Iron seam B", new Vector3(0.20f, -0.01f, 0.28f),
-                    new Vector3(0.27f, 0.13f, 0.14f), iron);
-                AddCylinder(root, "Exposed ore crystal", new Vector3(0.08f, 0.24f, -0.03f),
-                    new Vector3(0.13f, 0.24f, 0.13f), Quaternion.Euler(8f, 0f, -18f), iron);
+                AddSphere(root,"Ore boulder",new Vector3(0f,-0.04f,0f),new Vector3(0.84f,0.72f,0.86f),steel);
+                AddSphere(root,"Ore seam",new Vector3(0f,0.12f,0f),new Vector3(0.36f,0.15f,0.38f),iron);
+                AddCylinder(root,"Output north",new Vector3(0f,-0.08f,0.47f),new Vector3(0.29f,0.08f,0.29f),Quaternion.Euler(90f,0f,0f),orange);
+                AddCylinder(root,"Output south",new Vector3(0f,-0.08f,-0.47f),new Vector3(0.29f,0.08f,0.29f),Quaternion.Euler(90f,0f,0f),orange);
+                AddCylinder(root,"Output east",new Vector3(0.47f,-0.08f,0f),new Vector3(0.29f,0.08f,0.29f),Quaternion.Euler(0f,0f,90f),orange);
+                AddCylinder(root,"Output west",new Vector3(-0.47f,-0.08f,0f),new Vector3(0.29f,0.08f,0.29f),Quaternion.Euler(0f,0f,90f),orange);
             }
             else if (item == ItemKind.MinerBlock)
             {
-                AddCube(root, "Chassis", new Vector3(0f, -0.25f, 0f),
-                    new Vector3(0.76f, 0.17f, 0.76f), dark);
-                AddCube(root, "Left track", new Vector3(-0.37f, -0.28f, 0f),
-                    new Vector3(0.16f, 0.22f, 0.82f), rubber);
-                AddCube(root, "Right track", new Vector3(0.37f, -0.28f, 0f),
-                    new Vector3(0.16f, 0.22f, 0.82f), rubber);
-                AddCube(root, "Motor housing", new Vector3(0f, 0.02f, 0f),
-                    new Vector3(0.64f, 0.55f, 0.58f), steel);
-                AddCube(root, "Service cover", new Vector3(0f, 0.33f, 0f),
-                    new Vector3(0.48f, 0.10f, 0.44f), dark);
-
-                AddCylinder(root, "Rear intake collar", new Vector3(0f, 0.02f, -0.37f),
-                    new Vector3(0.44f, 0.14f, 0.44f), Quaternion.Euler(90f, 0f, 0f), yellow);
-                AddCylinder(root, "Rear intake opening", new Vector3(0f, 0.02f, -0.45f),
-                    new Vector3(0.30f, 0.05f, 0.30f), Quaternion.Euler(90f, 0f, 0f), dark);
-                AddCylinder(root, "Intake auger hub", new Vector3(0f, 0.02f, -0.49f),
-                    new Vector3(0.10f, 0.08f, 0.10f), Quaternion.Euler(90f, 0f, 0f), iron);
-
-                AddCube(root, "Ore discharge chute", new Vector3(0f, -0.20f, 0.37f),
-                    new Vector3(0.40f, 0.17f, 0.25f), iron);
-                AddCylinder(root, "Output collar", new Vector3(0f, -0.15f, 0.49f),
-                    new Vector3(0.24f, 0.08f, 0.24f), Quaternion.Euler(90f, 0f, 0f), yellow);
+                AddCube(root,"Chassis",new Vector3(0f,-0.25f,0f),new Vector3(0.76f,0.17f,0.76f),dark);
+                AddCube(root,"Motor",new Vector3(0f,0.02f,0f),new Vector3(0.64f,0.55f,0.58f),steel);
+                AddCylinder(root,"Blue input",new Vector3(0f,0.02f,-0.37f),new Vector3(0.44f,0.14f,0.44f),Quaternion.Euler(90f,0f,0f),blue);
+                AddCube(root,"Output chute",new Vector3(0f,-0.20f,0.37f),new Vector3(0.40f,0.17f,0.25f),iron);
+                AddCylinder(root,"Orange output",new Vector3(0f,-0.15f,0.49f),new Vector3(0.24f,0.08f,0.24f),Quaternion.Euler(90f,0f,0f),orange);
             }
             else if (item == ItemKind.ConveyorBeltBlock)
             {
-                AddCube(root, "Conveyor frame", new Vector3(0f, -0.34f, 0f),
-                    new Vector3(0.78f, 0.15f, 0.91f), steel);
-                AddCube(root, "Belt surface", new Vector3(0f, -0.10f, 0f),
-                    new Vector3(0.68f, 0.045f, 0.84f), rubber);
-                AddCube(root, "Left guide", new Vector3(-0.39f, -0.11f, 0f),
-                    new Vector3(0.075f, 0.18f, 0.94f), yellow);
-                AddCube(root, "Right guide", new Vector3(0.39f, -0.11f, 0f),
-                    new Vector3(0.075f, 0.18f, 0.94f), yellow);
-                for (int i = -1; i <= 1; i++)
-                    AddCylinder(root, "Roller", new Vector3(0f, -0.13f, i * 0.31f),
-                        new Vector3(0.065f, 0.38f, 0.065f),
-                        Quaternion.Euler(0f, 0f, 90f), iron);
-                AddCube(root, "Arrow shaft", new Vector3(0f, -0.075f, -0.13f),
-                    new Vector3(0.095f, 0.025f, 0.25f), yellow);
-                AddCube(root, "Arrow head left", new Vector3(-0.075f, -0.075f, 0.075f),
-                    new Vector3(0.075f, 0.025f, 0.22f), yellow);
-                AddCube(root, "Arrow head right", new Vector3(0.075f, -0.075f, 0.075f),
-                    new Vector3(0.075f, 0.025f, 0.22f), yellow);
+                AddCube(root,"Frame",new Vector3(0f,-0.34f,0f),new Vector3(0.78f,0.15f,0.91f),steel);
+                AddCube(root,"Belt",new Vector3(0f,-0.10f,0f),new Vector3(0.68f,0.045f,0.84f),rubber);
+                AddCube(root,"Left guard",new Vector3(-0.39f,-0.11f,0f),new Vector3(0.075f,0.18f,0.94f),safety);
+                AddCube(root,"Right guard",new Vector3(0.39f,-0.11f,0f),new Vector3(0.075f,0.18f,0.94f),safety);
+                AddCylinder(root,"Rear input",new Vector3(0f,-0.075f,-0.445f),new Vector3(0.22f,0.055f,0.22f),Quaternion.Euler(90f,0f,0f),blue);
+                AddCube(root,"Left side input",new Vector3(-0.397f,-0.075f,0f),new Vector3(0.025f,0.075f,0.17f),blue);
+                AddCube(root,"Right side input",new Vector3(0.397f,-0.075f,0f),new Vector3(0.025f,0.075f,0.17f),blue);
+                AddCylinder(root,"Front output",new Vector3(0f,-0.075f,0.445f),new Vector3(0.22f,0.055f,0.22f),Quaternion.Euler(90f,0f,0f),orange);
+                AddCube(root,"Output arrow",new Vector3(0f,-0.075f,0.04f),new Vector3(0.12f,0.025f,0.36f),orange);
             }
-            else
+            else if (item == ItemKind.StorageContainerBlock)
             {
-                AddCube(root, "Storage bin", new Vector3(0f, -0.01f, 0f),
-                    new Vector3(0.76f, 0.70f, 0.74f), steel);
-                AddCube(root, "Heavy lid", new Vector3(0f, 0.36f, 0f),
-                    new Vector3(0.86f, 0.10f, 0.83f), dark);
-
-                for (int side = -1; side <= 1; side += 2)
-                for (int frontBack = -1; frontBack <= 1; frontBack += 2)
-                    AddCylinder(root, "Corner reinforcement",
-                        new Vector3(side * 0.35f, 0f, frontBack * 0.34f),
-                        new Vector3(0.07f, 0.36f, 0.07f), Quaternion.identity, iron);
-
-                AddCube(root, "Front status plate", new Vector3(0f, 0.16f, 0.39f),
-                    new Vector3(0.38f, 0.21f, 0.035f), dark);
-                AddSphere(root, "Status lamp", new Vector3(0.14f, 0.16f, 0.42f),
-                    Vector3.one * 0.06f, yellow);
-
-                AddCylinder(root, "Rear input collar", new Vector3(0f, -0.07f, -0.39f),
-                    new Vector3(0.38f, 0.11f, 0.38f), Quaternion.Euler(90f, 0f, 0f), yellow);
-                AddCylinder(root, "Rear input opening", new Vector3(0f, -0.07f, -0.45f),
-                    new Vector3(0.24f, 0.045f, 0.24f), Quaternion.Euler(90f, 0f, 0f), dark);
-                AddCylinder(root, "Capped front output", new Vector3(0f, -0.07f, 0.40f),
-                    new Vector3(0.33f, 0.10f, 0.33f), Quaternion.Euler(90f, 0f, 0f), dark);
+                AddCube(root,"Storage bin",new Vector3(0f,-0.01f,0f),new Vector3(0.76f,0.70f,0.74f),steel);
+                AddCube(root,"Lid",new Vector3(0f,0.36f,0f),new Vector3(0.86f,0.10f,0.83f),dark);
+                AddCylinder(root,"Blue input",new Vector3(0f,-0.07f,-0.39f),new Vector3(0.38f,0.11f,0.38f),Quaternion.Euler(90f,0f,0f),blue);
+                AddCylinder(root,"Orange output collar",new Vector3(0f,-0.07f,0.40f),new Vector3(0.33f,0.10f,0.33f),Quaternion.Euler(90f,0f,0f),orange);
+                AddCylinder(root,"Output cap",new Vector3(0f,-0.07f,0.45f),new Vector3(0.22f,0.045f,0.22f),Quaternion.Euler(90f,0f,0f),dark);
+            }
+            else if (item == ItemKind.SmelterBlock)
+            {
+                AddCube(root,"Furnace base",new Vector3(0f,-0.31f,0f),new Vector3(0.86f,0.16f,0.90f),dark);
+                AddCube(root,"Furnace body",new Vector3(0f,0.02f,0f),new Vector3(0.78f,0.62f,0.78f),steel);
+                AddCube(root,"Furnace front",new Vector3(0f,0.02f,0.405f),new Vector3(0.52f,0.42f,0.055f),dark);
+                AddCube(root,"Hot chamber",new Vector3(0f,0.02f,0.44f),new Vector3(0.28f,0.20f,0.018f),safety);
+                AddCylinder(root,"Exhaust",new Vector3(0f,0.43f,-0.08f),new Vector3(0.20f,0.22f,0.20f),Quaternion.identity,dark);
+                AddCylinder(root,"Blue input",new Vector3(0f,-0.10f,-0.46f),new Vector3(0.34f,0.10f,0.34f),Quaternion.Euler(90f,0f,0f),blue);
+                AddCube(root,"Ingot chute",new Vector3(0f,-0.19f,0.39f),new Vector3(0.43f,0.16f,0.22f),iron);
+                AddCylinder(root,"Orange output",new Vector3(0f,-0.12f,0.49f),new Vector3(0.30f,0.09f,0.30f),Quaternion.Euler(90f,0f,0f),orange);
             }
         }
 
