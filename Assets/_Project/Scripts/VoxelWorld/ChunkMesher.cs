@@ -45,7 +45,7 @@ namespace Reclaim.VoxelWorld
 
             var vertices = new List<Vector3>(4096);
             var uvs = new List<Vector2>(4096);
-            var trianglesByMaterial = new List<int>[10];
+            var trianglesByMaterial = new List<int>[14];
             for (int i = 0; i < trianglesByMaterial.Length; i++)
                 trianglesByMaterial[i] = new List<int>(4096);
 
@@ -128,6 +128,10 @@ namespace Reclaim.VoxelWorld
                 case VoxelType.Planks: return 7;
                 case VoxelType.Brick: return 8;
                 case VoxelType.Dynamite: return 9;
+                case VoxelType.InfiniteIronOreNode: return 10;
+                case VoxelType.Miner: return 11;
+                case VoxelType.ConveyorBelt: return 12;
+                case VoxelType.StorageContainer: return 13;
                 default: return 0;
             }
         }

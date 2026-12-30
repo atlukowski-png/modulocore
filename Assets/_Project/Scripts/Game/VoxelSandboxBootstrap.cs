@@ -46,8 +46,13 @@ namespace Reclaim.Game
 
             var worldRoot = new GameObject("Voxel World");
             VoxelWorldManager world = worldRoot.AddComponent<VoxelWorldManager>();
+            world.InitializeWorld();
+
             DynamiteSystem dynamite = worldRoot.AddComponent<DynamiteSystem>();
             dynamite.Initialize(world);
+
+            FactoryGridController factory = worldRoot.AddComponent<FactoryGridController>();
+            factory.Initialize(world);
 
             while (world != null && !world.IsReady)
                 yield return null;
@@ -55,7 +60,7 @@ namespace Reclaim.Game
             if (world == null)
                 yield break;
 
-            CreatePlayer(world);
+            CreatePlayer(world, factory);
         }
 
         private static void DisableTemplateCameras()
@@ -73,7 +78,7 @@ namespace Reclaim.Game
             }
         }
 
-        private static void CreatePlayer(VoxelWorldManager world)
+        private static void CreatePlayer(VoxelWorldManager world, FactoryGridController factory)
         {
             var playerRoot = new GameObject("Player");
             playerRoot.transform.position = world.GetPlayerSpawnPosition();
@@ -114,7 +119,7 @@ namespace Reclaim.Game
 
             FirstPersonPlayerController controller =
                 playerRoot.AddComponent<FirstPersonPlayerController>();
-            controller.Initialize(world, playerCamera, inventory, inventoryUI, weapon);
+            controller.Initialize(world, playerCamera, inventory, inventoryUI, weapon, factory);
             world.SetStreamingTarget(playerRoot.transform);
 
             Cursor.lockState = CursorLockMode.Locked;

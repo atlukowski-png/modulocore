@@ -26,7 +26,11 @@ namespace Reclaim.Game
         Ammo9mm = 16,
         Gunpowder = 17,
         MetalIngot = 18,
-        Stick = 19
+        Stick = 19,
+        InfiniteIronOreNodeBlock = 20,
+        MinerBlock = 21,
+        ConveyorBeltBlock = 22,
+        StorageContainerBlock = 23
     }
 
     [Serializable]
@@ -74,6 +78,10 @@ namespace Reclaim.Game
                 case ItemKind.Gunpowder: return "Gunpowder";
                 case ItemKind.MetalIngot: return "Metal Ingot";
                 case ItemKind.Stick: return "Stick";
+                case ItemKind.InfiniteIronOreNodeBlock: return "Infinite Iron Ore Node";
+                case ItemKind.MinerBlock: return "Miner";
+                case ItemKind.ConveyorBeltBlock: return "Conveyor Belt";
+                case ItemKind.StorageContainerBlock: return "Storage Container";
                 default: return "Empty";
             }
         }
@@ -101,6 +109,10 @@ namespace Reclaim.Game
                 case ItemKind.Gunpowder: return "GP";
                 case ItemKind.MetalIngot: return "FE";
                 case ItemKind.Stick: return "SK";
+                case ItemKind.InfiniteIronOreNodeBlock: return "IRON";
+                case ItemKind.MinerBlock: return "MIN";
+                case ItemKind.ConveyorBeltBlock: return "BELT";
+                case ItemKind.StorageContainerBlock: return "BOX";
                 default: return string.Empty;
             }
         }
@@ -128,6 +140,10 @@ namespace Reclaim.Game
                 case ItemKind.Gunpowder: return new Color(0.25f, 0.24f, 0.26f);
                 case ItemKind.MetalIngot: return new Color(0.60f, 0.65f, 0.69f);
                 case ItemKind.Stick: return new Color(0.61f, 0.41f, 0.23f);
+                case ItemKind.InfiniteIronOreNodeBlock: return new Color(0.30f, 0.33f, 0.34f);
+                case ItemKind.MinerBlock: return new Color(0.35f, 0.40f, 0.44f);
+                case ItemKind.ConveyorBeltBlock: return new Color(0.10f, 0.12f, 0.13f);
+                case ItemKind.StorageContainerBlock: return new Color(0.32f, 0.39f, 0.42f);
                 default: return Color.clear;
             }
         }
@@ -150,6 +166,10 @@ namespace Reclaim.Game
                 case ItemKind.AlienChitinBlock: voxel = VoxelType.AlienChitin; return true;
                 case ItemKind.OreVeinBlock: voxel = VoxelType.OreVein; return true;
                 case ItemKind.DynamiteBlock: voxel = VoxelType.Dynamite; return true;
+                case ItemKind.InfiniteIronOreNodeBlock: voxel = VoxelType.InfiniteIronOreNode; return true;
+                case ItemKind.MinerBlock: voxel = VoxelType.Miner; return true;
+                case ItemKind.ConveyorBeltBlock: voxel = VoxelType.ConveyorBelt; return true;
+                case ItemKind.StorageContainerBlock: voxel = VoxelType.StorageContainer; return true;
                 default: voxel = VoxelType.Air; return false;
             }
         }
@@ -172,6 +192,10 @@ namespace Reclaim.Game
                 case VoxelType.AlienChitin: item = ItemKind.AlienChitinBlock; return true;
                 case VoxelType.OreVein: item = ItemKind.OreVeinBlock; return true;
                 case VoxelType.Dynamite: item = ItemKind.DynamiteBlock; return true;
+                case VoxelType.InfiniteIronOreNode: item = ItemKind.InfiniteIronOreNodeBlock; return true;
+                case VoxelType.Miner: item = ItemKind.MinerBlock; return true;
+                case VoxelType.ConveyorBelt: item = ItemKind.ConveyorBeltBlock; return true;
+                case VoxelType.StorageContainer: item = ItemKind.StorageContainerBlock; return true;
                 default: item = ItemKind.None; return false;
             }
         }
@@ -188,7 +212,7 @@ namespace Reclaim.Game
         public const int TotalSlotCount = StorageSlotCount + HotbarSlotCount;
         public const int HotbarStartIndex = StorageSlotCount;
 
-        private const int SaveVersion = 1;
+        private const int SaveVersion = 2;
         private readonly ItemStack[] _slots = new ItemStack[TotalSlotCount];
         private readonly ItemStack[] _crafting = new ItemStack[4];
 
@@ -556,7 +580,7 @@ namespace Reclaim.Game
             try
             {
                 SaveData data = JsonUtility.FromJson<SaveData>(File.ReadAllText(_savePath));
-                if (data == null || data.version != SaveVersion ||
+                if (data == null || data.version < 1 || data.version > SaveVersion ||
                     data.slots == null || data.slots.Length != TotalSlotCount)
                     return false;
 
@@ -571,6 +595,15 @@ namespace Reclaim.Game
 
                 _cursorStack = Normalize(data.cursor);
                 SelectedHotbarIndex = Mathf.Clamp(data.selectedHotbar, 0, HotbarSlotCount - 1);
+
+                // Version 1 saves predate the factory block set. Preserve the player's
+                // current inventory and grant a one-time starter factory kit.
+                if (data.version < 2)
+                {
+                    GiveFactoryStarterInventory();
+                    SaveNow();
+                }
+
                 return true;
             }
             catch (Exception exception)
@@ -602,6 +635,18 @@ namespace Reclaim.Game
             AddItem(ItemKind.Ammo9mm, 90);
             AddItem(ItemKind.Gunpowder, 24);
             AddItem(ItemKind.MetalIngot, 24);
+            AddItem(ItemKind.InfiniteIronOreNodeBlock, 4);
+            AddItem(ItemKind.MinerBlock, 4);
+            AddItem(ItemKind.ConveyorBeltBlock, 24);
+            AddItem(ItemKind.StorageContainerBlock, 4);
+        }
+
+        private void GiveFactoryStarterInventory()
+        {
+            AddItem(ItemKind.InfiniteIronOreNodeBlock, 2);
+            AddItem(ItemKind.MinerBlock, 2);
+            AddItem(ItemKind.ConveyorBeltBlock, 16);
+            AddItem(ItemKind.StorageContainerBlock, 2);
         }
 
         private static ItemStack Normalize(ItemStack stack)

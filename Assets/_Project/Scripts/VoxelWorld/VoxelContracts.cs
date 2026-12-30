@@ -16,7 +16,11 @@ namespace Reclaim.VoxelWorld
         Wood = 11,
         Planks = 12,
         Brick = 13,
-        Dynamite = 14
+        Dynamite = 14,
+        InfiniteIronOreNode = 15,
+        Miner = 16,
+        ConveyorBelt = 17,
+        StorageContainer = 18
     }
 
     public static class VoxelConstants

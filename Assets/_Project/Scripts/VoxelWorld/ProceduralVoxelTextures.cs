@@ -22,7 +22,11 @@ namespace Reclaim.VoxelWorld
                 CreateTexture(resolution, seed, 6, "Proc_Sand"),
                 CreateTexture(resolution, seed, 7, "Proc_Wood"),
                 CreateTexture(resolution, seed, 8, "Proc_Brick"),
-                CreateTexture(resolution, seed, 9, "Proc_Dynamite")
+                CreateTexture(resolution, seed, 9, "Proc_Dynamite"),
+                CreateTexture(resolution, seed, 10, "Proc_InfiniteIronOreNode"),
+                CreateTexture(resolution, seed, 11, "Proc_MinerHousing"),
+                CreateTexture(resolution, seed, 12, "Proc_ConveyorBelt"),
+                CreateTexture(resolution, seed, 13, "Proc_StorageContainer")
             };
         }
 
@@ -61,7 +65,12 @@ namespace Reclaim.VoxelWorld
                     case 6: color = Sand(broad, medium, fine, grain); break;
                     case 7: color = Wood(broad, medium, fine, grain, u, v, seedOffset); break;
                     case 8: color = Brick(broad, medium, fine, grain, u, v); break;
-                    default: color = Dynamite(broad, medium, fine, grain, u, v); break;
+                    case 9: color = Dynamite(broad, medium, fine, grain, u, v); break;
+                    case 10: color = IronOreNode(broad, medium, fine, grain, u, v); break;
+                    case 11: color = MinerHousing(broad, medium, fine, grain, u, v); break;
+                    case 12: color = ConveyorBelt(broad, medium, fine, grain, u, v); break;
+                    case 13: color = StorageContainer(broad, medium, fine, grain, u, v); break;
+                    default: color = NaturalStone(broad, medium, fine, grain); break;
                 }
 
                 color.a = 1f;
@@ -183,6 +192,55 @@ namespace Reclaim.VoxelWorld
                           (medium - 0.5f) * 0.10f + (fine - 0.5f) * 0.07f;
             if (grain > 0.95f) value *= 0.75f;
             return baseColor * Mathf.Clamp01(value);
+        }
+
+        private static Color IronOreNode(float broad, float medium, float fine, float grain, float u, float v)
+        {
+            float vein = Mathf.SmoothStep(0.66f, 0.88f, TileNoise(u, v, 9f, 9f, 171f));
+            float value = 0.62f + (broad - 0.5f) * 0.26f +
+                          (medium - 0.5f) * 0.18f + (fine - 0.5f) * 0.10f;
+            Color rock = new Color(0.22f, 0.25f, 0.27f) * Mathf.Clamp01(value);
+            Color iron = new Color(0.66f, 0.68f, 0.67f) * (0.72f + grain * 0.24f);
+            return Color.Lerp(rock, iron, vein * 0.75f);
+        }
+
+        private static Color MinerHousing(float broad, float medium, float fine, float grain, float u, float v)
+        {
+            float panel = Mathf.Repeat(u * 6f, 1f);
+            float seam = panel < 0.045f || v < 0.035f || v > 0.965f ? 0.55f : 1f;
+            float value = 0.66f + (broad - 0.5f) * 0.16f +
+                          (medium - 0.5f) * 0.13f + (fine - 0.5f) * 0.08f;
+            Color steel = new Color(0.30f, 0.35f, 0.39f) * Mathf.Clamp01(value * seam);
+            if (Mathf.Repeat((u + v) * 12f, 1f) < 0.16f)
+                steel = Color.Lerp(steel, new Color(0.83f, 0.52f, 0.10f), 0.38f);
+            if (grain > 0.97f)
+                steel *= 1.12f;
+            return steel;
+        }
+
+        private static Color ConveyorBelt(float broad, float medium, float fine, float grain, float u, float v)
+        {
+            float roller = Mathf.Repeat(v * 9f, 1f);
+            float value = 0.62f + (broad - 0.5f) * 0.12f +
+                          (medium - 0.5f) * 0.18f + (fine - 0.5f) * 0.08f;
+            Color rubber = new Color(0.07f, 0.085f, 0.09f) * Mathf.Clamp01(value);
+            if (roller < 0.035f || roller > 0.965f)
+                rubber = new Color(0.42f, 0.46f, 0.49f) * (0.62f + grain * 0.25f);
+            if (Mathf.Repeat(u * 18f, 1f) < 0.03f)
+                rubber *= 0.75f;
+            return rubber;
+        }
+
+        private static Color StorageContainer(float broad, float medium, float fine, float grain, float u, float v)
+        {
+            float seam = (Mathf.Repeat(u * 5f, 1f) < 0.035f ||
+                          Mathf.Repeat(v * 5f, 1f) < 0.035f) ? 0.72f : 1f;
+            float value = 0.65f + (broad - 0.5f) * 0.20f +
+                          (medium - 0.5f) * 0.13f + (fine - 0.5f) * 0.08f;
+            Color metal = new Color(0.28f, 0.34f, 0.38f) * Mathf.Clamp01(value * seam);
+            if (Mathf.Repeat((u + v) * 8f, 1f) < 0.14f)
+                metal = Color.Lerp(metal, new Color(0.80f, 0.54f, 0.15f), 0.22f);
+            return metal;
         }
 
         // Blend translated Perlin samples so opposite texture edges meet at the same value.

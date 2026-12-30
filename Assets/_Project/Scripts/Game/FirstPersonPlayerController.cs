@@ -1,5 +1,6 @@
 using UnityEngine;
 using UnityEngine.InputSystem;
+using Reclaim.FactorySim;
 using Reclaim.VoxelWorld;
 
 namespace Reclaim.Game
@@ -27,6 +28,7 @@ namespace Reclaim.Game
         private PlayerInventory _inventory;
         private InventoryUI _inventoryUI;
         private GlockWeapon _weapon;
+        private FactoryGridController _factoryController;
         private float _verticalVelocity;
         private float _pitch;
 
@@ -35,13 +37,15 @@ namespace Reclaim.Game
             Camera viewCamera,
             PlayerInventory inventory,
             InventoryUI inventoryUI,
-            GlockWeapon weapon)
+            GlockWeapon weapon,
+            FactoryGridController factoryController)
         {
             _world = world;
             _viewCamera = viewCamera;
             _inventory = inventory;
             _inventoryUI = inventoryUI;
             _weapon = weapon;
+            _factoryController = factoryController;
             _characterController = GetComponent<CharacterController>();
         }
 
@@ -72,7 +76,9 @@ namespace Reclaim.Game
                 _world.SaveNow();
                 if (_inventory != null)
                     _inventory.SaveNow();
-                Debug.Log("Project Reclaim: world and player inventory saved to " +
+                if (_factoryController != null)
+                    _factoryController.SaveNow();
+                Debug.Log("Project Reclaim: world, inventory, and factory saved to " +
                           _world.SaveDirectory, this);
             }
 
@@ -82,6 +88,13 @@ namespace Reclaim.Game
                 Cursor.lockState = CursorLockMode.Locked;
                 Cursor.visible = false;
                 return;
+            }
+
+            if (keyboard != null && keyboard.rKey.wasPressedThisFrame &&
+                _factoryController != null && _inventory != null &&
+                _factoryController.IsFactoryItem(_inventory.SelectedItem))
+            {
+                _factoryController.RotateSelectedFacing();
             }
 
             bool pistolEquipped = _inventory != null &&
@@ -208,11 +221,32 @@ namespace Reclaim.Game
                 _characterController.bounds.Intersects(blockBounds))
                 return;
 
-            if (!_world.TrySetVoxel(targetPosition, voxel))
+            bool factoryItem = _factoryController != null &&
+                               _factoryController.IsFactoryItem(_inventory.SelectedItem);
+
+            bool placed = factoryItem
+                ? _factoryController.TryPlaceFactoryBlock(
+                    targetPosition, voxel, _factoryController.SelectedFacing)
+                : _world.TrySetVoxel(targetPosition, voxel);
+
+            if (!placed)
                 return;
 
             if (!_inventory.TryConsumeSelected(1))
                 _world.TrySetVoxel(targetPosition, VoxelType.Air);
+        }
+
+        private void OnGUI()
+        {
+            if (_inventory == null || _factoryController == null ||
+                !_factoryController.IsFactoryItem(_inventory.SelectedItem))
+                return;
+
+            GUI.color = new Color(0.95f, 0.80f, 0.42f);
+            GUI.Label(new Rect(16f, 42f, 360f, 22f),
+                "Machine output facing: " + _factoryController.SelectedFacing +
+                "  (R to rotate)", GUI.skin.label);
+            GUI.color = Color.white;
         }
 
         private void OnDisable()

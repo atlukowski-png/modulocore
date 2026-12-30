@@ -57,6 +57,7 @@ namespace Reclaim.VoxelWorld
         public bool IsReady { get; private set; }
         public int WorldSeed => worldSeed;
         public event Action<ChunkData> ChunkLoaded;
+        public event Action<ChunkData> ChunkUnloading;
         public event Action<Vector3Int, VoxelType, VoxelType> VoxelChanged;
         public int LoadedChunkCount => _chunks.Count;
         public int PendingSaveCount => _pendingSaves.Count;
@@ -269,7 +270,7 @@ namespace Reclaim.VoxelWorld
         /// <summary>Returns the shared chunk material used for a logical voxel type.</summary>
         public Material GetVoxelMaterial(VoxelType type)
         {
-            if (_materials == null || _materials.Length < 10)
+            if (_materials == null || _materials.Length < 14)
                 return null;
 
             int materialIndex;
@@ -289,6 +290,10 @@ namespace Reclaim.VoxelWorld
                 case VoxelType.Planks: materialIndex = 7; break;
                 case VoxelType.Brick: materialIndex = 8; break;
                 case VoxelType.Dynamite: materialIndex = 9; break;
+                case VoxelType.InfiniteIronOreNode: materialIndex = 10; break;
+                case VoxelType.Miner: materialIndex = 11; break;
+                case VoxelType.ConveyorBelt: materialIndex = 12; break;
+                case VoxelType.StorageContainer: materialIndex = 13; break;
                 default: return null;
             }
 
@@ -456,6 +461,8 @@ namespace Reclaim.VoxelWorld
             if (!_chunks.TryGetValue(coordinate, out ChunkData chunk))
                 return;
 
+            ChunkUnloading?.Invoke(chunk);
+
             if (_modifiedChunks.Contains(coordinate))
             {
                 _pendingSaves[coordinate] = chunk.CopyRawData();
@@ -584,7 +591,7 @@ namespace Reclaim.VoxelWorld
             if (shader == null)
             {
                 Debug.LogError("Project Reclaim: no supported shader found for voxel materials.", this);
-                _materials = new Material[10];
+                _materials = new Material[14];
                 return;
             }
 
@@ -600,7 +607,11 @@ namespace Reclaim.VoxelWorld
                 CreateMaterial(shader, "Sand and Gravel", _textures[6]),
                 CreateMaterial(shader, "Wood and Planks", _textures[7]),
                 CreateMaterial(shader, "Brick", _textures[8]),
-                CreateMaterial(shader, "Dynamite", _textures[9])
+                CreateMaterial(shader, "Dynamite", _textures[9]),
+                CreateMaterial(shader, "Iron Ore Node", _textures[10]),
+                CreateMaterial(shader, "Miner Housing", _textures[11]),
+                CreateMaterial(shader, "Conveyor Belt", _textures[12]),
+                CreateMaterial(shader, "Storage Container", _textures[13])
             };
         }
 

@@ -10,6 +10,7 @@ Project Reclaim is a Unity 6.7 first-person factory-automation, voxel-world, and
 - First-person CharacterController with mouse look, walking, sprinting, jumping, digging, and FactoryFloor placement.
 - Runtime-generated tile textures for the basic block set, including natural stone, deep rock, dirt, grass, sand, gravel, wood, planks, brick, dynamite, alien chitin, and industrial metal.
 - Inventory item icons are rendered from the actual miniature item models using an orthographic isometric camera and transparent thumbnails.
+- First factory extraction loop: Infinite Iron Ore Node -> Miner -> cardinal Conveyor Belts -> Storage Container.
 
 ## Run it
 1. Open the repository root in Unity 6.7.
@@ -28,6 +29,7 @@ Project Reclaim is a Unity 6.7 first-person factory-automation, voxel-world, and
 | Open / close inventory | E |
 | Select hotbar slot | 1-9 or mouse wheel |
 | Drop selected item | Q (Shift + Q drops the stack) |
+| Rotate factory machine output/facing direction | R |
 | Save world and inventory now | F5 |
 | Unlock cursor | Escape |
 | Re-lock cursor | Left click while unlocked |
@@ -41,19 +43,28 @@ Project Reclaim is a Unity 6.7 first-person factory-automation, voxel-world, and
 - Save directory: Application.persistentDataPath/ProjectReclaim/World_<seed>/.
 
 ## Procedural materials
-Ten tileable 128 x 128 textures are generated at runtime from the world seed for the core stone, chitin, metal, dirt, grass, sand, wood, brick, and dynamite material families. Chunk face UVs span one texture tile per voxel face. No external image assets or new packages are required.
+Fourteen tileable 128 x 128 textures are generated at runtime from the world seed for terrain, industrial, explosive, and factory machine material families. Chunk face UVs span one texture tile per voxel face. No external image assets or new packages are required.
 
 
 ## Inventory, crafting, and combat prototype
 - Minecraft-style 36-slot inventory: 27 storage slots plus a 9-slot hotbar, stack limits, left-click pickup/place/swap, right-click half-stack and single-item placement, shift-click quick move, item drops, and world pickups.
 - Press E to open the inventory. The screen includes a 2 x 2 crafting grid and output slot. The cursor stack is returned to inventory on close, or dropped if the inventory is full.
 - Starter recipes: one wood block -> four planks; two planks in a line -> four sticks; four stone blocks -> four bricks; two gunpowder over two sand -> two dynamite blocks; two metal ingots plus gunpowder -> twelve 9mm rounds.
-- The starter kit includes common block types, dynamite, a 9mm pistol, and ammunition so the systems can be tested immediately.
+- The starter kit includes common block types, dynamite, a 9mm pistol, ammunition, an infinite iron node, miners, conveyor belts, and storage containers so the systems can be tested immediately. Existing version 1 inventory saves receive a one-time factory starter kit without losing existing items.
 - Place Dynamite with right click. Its five-second fuse destroys nearby voxels in a spherical radius and can trigger nearby dynamite. Explosions create a short particle and light effect.
 - Select the 9mm pistol in the hotbar and left-click to fire a hitscan round. Each shot consumes one 9mm round from inventory; hitscan targets can implement IReclaimDamageable. This is a prototype view model and damage bridge, not a complete enemy/combat system.
 - Inventory state is saved to player_inventory.json in the current world's save directory, autosaved every 20 seconds, and flushed on pause, quit, disable, and F5.
 - Basic building blocks include stone, deep rock, dirt, grass, sand, gravel, wood, planks, brick, factory floor/wall, alien chitin, ore vein, and dynamite. Their tile textures are procedurally generated at runtime.
 - Inventory thumbnails are captured once at runtime from 3D block/item models with a transparent background and a fixed isometric orthographic view. The gameplay camera excludes the dedicated preview layer.
+
+## Starter factory network
+- Factory blocks: Infinite Iron Ore Node, Miner, Conveyor Belt, and Storage Container. They are placeable inventory items and use a separate machine-state save file, while their block occupancy is still part of the saved voxel chunks.
+- Press R while holding a factory block to cycle its facing North -> East -> South -> West. For the Miner, facing is the output direction; its input is directly behind it. Place an Infinite Iron Ore Node behind the Miner and a Conveyor Belt directly in front, with the belt facing the same way.
+- A Miner produces one Iron Ore item per second when the input node and aligned output belt are present. It does not consume the infinite node.
+- Each Conveyor Belt has a one-item buffer and moves iron forward one adjacent belt per 0.1-second factory tick. A visible iron nugget appears on a belt while its buffer is occupied. Belts must face the same direction to connect.
+- A Storage Container faces the same direction as the incoming belt. Its input port is on the back side; it accepts Iron Ore from the belt in front of that input, and stores up to 256 ore. The forward output port is present but disabled for now.
+- The top-left factory HUD reports the total Iron Ore currently stored across containers.
+- Machine direction, miner cooldown, conveyor contents, and storage counts are saved in factory_buildings.json beside world chunk saves. Machines remain in the simulation while their terrain chunks stream out. Existing version 1 inventory saves are upgraded without replacing the existing player items.
 
 ## Project navigation
 - AI_CONTEXT.txt — short context-loading instructions for coding agents; read first.
@@ -71,4 +82,4 @@ Ten tileable 128 x 128 textures are generated at runtime from the world seed for
 Do not inspect Unity-generated output or unrelated project files by default. Follow AI_CONTEXT.txt and AGENTS.md. In particular, do not read Library, Temp, Obj, Logs, generated solution/project files, or every asset just to understand a focused code task.
 
 ## Implementation boundary
-The current mesher uses face-culled cubes with procedural materials. Terrain-forming bevels, industrial machinery, combat, enemy AI, and the full 2.5D factory simulation are later milestones, not claimed as implemented. The serialized SampleScene and Packages/manifest.json remain untouched by the runtime bootstrap.
+The current mesher uses face-culled cubes with procedural materials. The starter iron extraction network is implemented; expanded 2.5D logistics, additional industrial machinery, combat enemies, and terrain-forming bevels remain later milestones. The serialized SampleScene and Packages/manifest.json remain untouched by the runtime bootstrap.

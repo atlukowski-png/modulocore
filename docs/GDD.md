@@ -29,5 +29,8 @@ Enemy evolution should be driven primarily by active power draw and industrial o
 ## Starter inventory and crafting slice
 The first sandbox inventory uses 27 storage slots, a nine-slot hotbar, stack management, item drops/pickups, and a 2 x 2 player crafting grid. The initial item set includes basic terrain and industrial blocks, wood/planks/bricks, dynamite, gunpowder, metal ingots, 9mm rounds, and a compact 9mm sidearm. Dynamite is a placeable timed voxel explosive with a five-second fuse. The sidearm is a basic hitscan prototype; full enemy combat and weapon progression remain future work.
 
+## First factory extraction prototype
+The first factory network is a simple cardinal-direction surface grid. An Infinite Iron Ore Node acts as an inexhaustible deposit. A Miner placed next to it takes its input from the cell behind its facing and sends Iron Ore to a matching Conveyor Belt in front. Belts move items along their facing direction. Storage Containers accept items through their rear input port and retain stock; their forward output is present but inactive in this first milestone.
+
 ## Current prototype focus
-The first playable milestone is smaller than the full game: a first-person player, a chunked voxel world, rolling Perlin terrain, a cavern, and basic dig/place interaction. Combat, enemies, and factory logistics follow later.
+The current playable prototype includes a first-person player, streamed voxel terrain, inventory/crafting, starter equipment, and the first cardinal-direction iron extraction chain. Full factory logistics, power networks, combat enemies, and multi-layer extraction remain later milestones.

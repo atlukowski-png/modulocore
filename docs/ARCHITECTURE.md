@@ -42,7 +42,7 @@ Unity-facing runtime components: player control, input, scene bootstrap, and lat
 - A voxel edit dirties its own chunk and a neighbor only when the edited local coordinate is on that boundary.
 - Dirty chunks rebuild incrementally.
 - Chunk faces receive one 0-1 UV tile each, allowing procedural textures to repeat per voxel face.
-- Ten deterministic 128 x 128 tile textures are generated at runtime for stone, deep rock, alien chitin, industrial metal, dirt, grass, sand/gravel, wood/planks, brick, and dynamite.
+- Fourteen deterministic 128 x 128 tile textures are generated at runtime for stone, deep rock, alien chitin, industrial metal, dirt, grass, sand/gravel, wood/planks, brick, dynamite, iron ore nodes, miners, conveyor belts, and storage containers.
 - The current mesher uses crisp cube faces. Visual terrain bevels are a later milestone and must not change logical voxel coordinates.
 - Industrial FactoryFloor and FactoryWall blocks remain flush, crisp cubes.
 
@@ -50,11 +50,13 @@ Unity-facing runtime components: player control, input, scene bootstrap, and lat
 A seeded 2D Perlin height field creates rolling terrain. It fills solid material below the surface, uses DeepRock at depth, and carves a noisy cavern chamber in the lower chunk layer. Sampling uses global world coordinates, so neighboring chunks share exactly the same terrain function.
 
 ## Factory grid
-- Fixed tick rate: 10 Hz (0.1 seconds).
-- Layer-to-world mapping: WorldY = LayerIndex * 4.
-- Surface is layer 0, upper cavern is layer -1, and deep extraction is layer -2.
-- Each active layer will store factory nodes by a 2D GridPos2D key.
-- Conveyors use discrete simulation buffers; layer transitions use explicit LayerElevator or OreChute nodes.
+- The first surface factory loop uses integer world-voxel positions (GridPos3D) so machines can sit beside one another on the actual terrain grid. The pure Reclaim.FactorySim assembly owns machine types, item buffers, cardinal directions, and the deterministic tick simulation; it has no UnityEngine references.
+- CardinalDir is North (+Z), East (+X), South (-Z), West (-X). R cycles the selected factory item's facing clockwise. A machine's Facing is its forward/output direction; the input is the opposite cell.
+- InfiniteIronOreNode is a non-consuming, infinite IronOre source. A Miner produces one IronOre each second only when an InfiniteIronOreNode is immediately behind it and a ConveyorBelt is immediately in front of it with the same facing.
+- Conveyor belts have a one-item buffer. Every 0.1-second simulation tick moves a buffered item at most one belt cell forward to an aligned conveyor, or transfers IronOre into a StorageContainer at the next cell.
+- StorageContainer accepts IronOre from the cell behind it when its Facing aligns with the incoming belt. Capacity is 256 IronOre. Its forward output port is modeled but disabled (N/A) in this starter milestone.
+- Machine orientation, miner cooldowns, conveyor buffer contents, and stored IronOre persist to factory_buildings.json beside the voxel chunk saves. Chunk load/unload events create and destroy only the local machine visuals; simulation state survives streaming.
+- The legacy GridPos2D layer-grid contract remains for later 2.5D factory logistics. The initial surface prototype intentionally uses exact voxel Y rather than snapping machines to a four-voxel layer.
 - PowerGrid will expose active draw for enemy evolution.
 
 ## Player prototype
@@ -70,7 +72,7 @@ The starter player uses CharacterController and the New Input System. The camera
 - Dynamite is a VoxelType stored in normal chunk snapshots. DynamiteSystem listens for voxel changes and chunk loads, tracks fuses by world voxel coordinate rather than chunk GameObject, and therefore keeps active fuses while chunks stream out. A saved dynamite block starts a new five-second fuse when loaded in a later game session.
 - The dynamite blast removes solid voxels in a spherical radius and arms nearby dynamite for a short chain reaction. It does not yet damage the player or enemies.
 - The 9mm pistol is a generated first-person view model. It fires hitscan rays, consumes one Ammo9mm item per shot, and calls IReclaimDamageable on hit components. Magazine/reload behavior, weapon spread, enemy targets, and player damage are future combat work.
-- VoxelType IDs 0-6 are unchanged; basic construction materials and Dynamite are appended as IDs 7-14. Existing chunk snapshots therefore retain their previous voxel meanings.
+- VoxelType IDs 0-6 are unchanged; basic construction materials and Dynamite remain IDs 7-14, while InfiniteIronOreNode, Miner, ConveyorBelt, and StorageContainer are appended as IDs 15-18. Existing chunk snapshots therefore retain their previous voxel meanings.
 
 ## Performance boundaries
 Do not allocate a GameObject per voxel. Keep one object per loaded chunk and start with straightforward face-culled meshes. Consider Jobs/Burst or instancing only after profiling demonstrates a need. Procedural textures are generated once per world instance and shared by all chunk renderers.

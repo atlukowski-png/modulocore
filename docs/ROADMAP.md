@@ -44,10 +44,22 @@
 - [ ] Infantry ranged unit with cover behavior.
 
 ## Phase 4 — 2.5D stacked factory grid
-- [ ] 10 Hz pure C# FactorySimulation.
-- [ ] InfiniteDrill, ConveyorBelt, PowerGenerator, LayerElevator, and ExportTerminal.
+- [x] 10 Hz pure C# FactorySimulation foundation for the starter iron network.
+- [ ] InfiniteDrill, PowerGenerator, LayerElevator, ExportTerminal, and advanced conveyor systems.
 - [ ] Build-mode preview snapped to WorldY = LayerIndex * 4.
 - [ ] Visualize ore movement and elevator transfer.
+
+## Phase 4.1 — Starter iron extraction network
+
+- [x] Infinite Iron Ore Node placeable source block with no resource depletion.
+- [x] Cardinally oriented Miner with input opposite facing and output along facing.
+- [x] Miner produces one Iron Ore per second when connected to an infinite node and aligned conveyor.
+- [x] One-item-buffer Conveyor Belt moves ore one cell per 0.1-second factory tick.
+- [x] Storage Container accepts incoming ore up to 256 items; output port is disabled by default.
+- [x] Factory machine state, cardinal facing, miner cooldown, belt buffer, and container stock persist independently of streamed chunk visuals.
+- [ ] Verify a full node -> miner -> conveyor line -> storage network in Unity 6.7 Play Mode.
+- [ ] Verify machine orientation and contents survive chunk unload/reload and application restart.
+- [ ] Verify no ore moves into sideways or reversed belts and full storage backs up the belt.
 
 ## Phase 5 — First full reclamation site
 - [ ] Pre-built ruined drill site covered in breakable AlienChitin.
