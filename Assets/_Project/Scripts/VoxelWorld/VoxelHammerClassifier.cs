@@ -346,9 +346,9 @@ namespace Reclaim.VoxelWorld
             if (directionDifference != 1 && directionDifference != 3)
                 return false;
 
-            // The center is a junction FullBlock, not necessarily an exposed
-            // floor/ceiling candidate. The ramp and L neighbor states establish
-            // the orientation for the coordinated replacement.
+            // The center is only the solid junction. It does not have to be a
+            // separately exposed floor/ceiling candidate; the two neighbors
+            // determine the orientation of the coordinated replacement.
             if (!isSolid(centerX, centerY, centerZ) ||
                 getBaseState(centerX, centerY, centerZ) != VoxelHammerState.FullBlock)
                 return false;
@@ -379,18 +379,8 @@ namespace Reclaim.VoxelWorld
             bool secondIsInner = TryGetInnerCorner(
                 secondState, out bool secondInnerCeiling, out int secondInnerCorner);
 
-            // Exactly one neighbor must be a cardinal ramp; the other must be an
-            // inner/L corner. This prevents this checker from shadowing the
-            // two-cardinal-ramp or two-L diagonal rules.
-            if (firstIsRamp == secondIsRamp ||
-                firstIsInner == secondIsInner)
-                return false;
-
-            if (firstIsRamp && !secondIsInner)
-                return false;
-            if (secondIsRamp && !firstIsInner)
-                return false;
-
+            // Calculate the one world-space vertex shared by the center and both
+            // side neighbors. Their local corner indexes are translations of it.
             int centerCornerX =
                 firstDirection == 1 || secondDirection == 1 ? 0 : 1;
             int centerCornerZ =
@@ -407,25 +397,34 @@ namespace Reclaim.VoxelWorld
 
             int firstSharedCorner = GetCornerIndex(firstCornerX, firstCornerZ);
             int secondSharedCorner = GetCornerIndex(secondCornerX, secondCornerZ);
-            bool ceiling = firstIsRamp ? firstRampCeiling : secondRampCeiling;
 
-            if (firstIsRamp)
-            {
-                if (firstRampDirection != firstDirection ||
-                    firstRampCeiling != ceiling ||
-                    secondInnerCeiling != ceiling ||
-                    secondInnerCorner != secondSharedCorner)
-                    return false;
-            }
-            else
-            {
-                if (secondRampDirection != secondDirection ||
-                    secondRampCeiling != ceiling ||
-                    firstInnerCeiling != ceiling ||
-                    firstInnerCorner != firstSharedCorner)
-                    return false;
-            }
+            // Ordering A: first neighbor is the cardinal ramp; second is the L.
+            bool rampThenL =
+                firstIsRamp &&
+                !secondIsRamp &&
+                !firstIsInner &&
+                secondIsInner &&
+                firstRampDirection == firstDirection &&
+                firstRampCeiling == secondInnerCeiling &&
+                secondInnerCorner == secondSharedCorner;
 
+            // Ordering B: first neighbor is the L; second is the cardinal ramp.
+            bool lThenRamp =
+                secondIsRamp &&
+                !firstIsRamp &&
+                firstIsInner &&
+                !secondIsInner &&
+                secondRampDirection == secondDirection &&
+                secondRampCeiling == firstInnerCeiling &&
+                firstInnerCorner == firstSharedCorner;
+
+            if (!rampThenL && !lThenRamp)
+                return false;
+
+            bool ceiling = rampThenL ? firstRampCeiling : secondRampCeiling;
+
+            // Both incoming shapes become point corners at their representation
+            // of the same shared world vertex; the center becomes its inner/L form.
             centerShape = GetInnerCornerState(ceiling, centerCorner);
             firstNeighborShape = GetOuterCornerState(ceiling, firstSharedCorner);
             secondNeighborShape = GetOuterCornerState(ceiling, secondSharedCorner);
@@ -435,15 +434,6 @@ namespace Reclaim.VoxelWorld
                    secondNeighborShape != VoxelHammerState.FullBlock;
         }
 
-        /// <summary>
-        /// Detects a 45-degree diagonal over-extension pattern inside a 2x2 X/Z
-        /// footprint. Two opposite cells are inner/L corners whose low corner points
-        /// to the footprint's shared center vertex; the other two cells are exposed
-        /// FullBlocks on the opposite diagonal.
-        ///
-        /// The two L corners become point/outer corners, while the two FullBlocks
-        /// become inner/L corners. The rule is mirrored for cave ceilings.
-        /// </summary>
         public static bool TryBuildDiagonal45Transition(
             int southWestX, int y, int southWestZ,
             bool lDiagonalSouthWestToNorthEast,

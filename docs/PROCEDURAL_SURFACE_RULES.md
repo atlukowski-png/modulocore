@@ -103,15 +103,14 @@ Parallel or opposite-facing ramps, mismatched ceiling/floor orientations, and no
 
 ## Mixed cardinal-ramp / inner-corner convergence checker
 
-A localized override handles one cardinal ramp and one inner/L corner whose directions converge on the same exposed FullBlock:
+This checker handles one cardinal ramp and one inner/L corner whose high/rising directions converge on the same solid FullBlock junction. It accepts both neighbor orderings:
 
-- The center must be a solid FullBlock junction; it does not itself need to be a separately classified exposed floor/ceiling.
-- The two neighbors must be perpendicular and have matching floor/ceiling orientation; their hammer states establish the orientation.
-- Exactly one neighbor must be a cardinal ramp whose high direction points toward the center.
-- The other must be an inner/L corner whose special corner is exactly the shared world-space vertex with the center.
-- The center becomes the inner/L corner at that shared vertex; both the cardinal ramp and the existing inner/L neighbor become outer/point corners at their corresponding local representations of the same vertex.
+- **Ramp on the first side, L on the second side:** the ramp direction must point into the center, and the L's special corner must be the exact shared world-space vertex.
+- **L on the first side, ramp on the second side:** the same checks apply with the sides reversed.
 
-The matcher accepts either neighbor ordering, mirrors for cave ceilings, and runs as a separate post-classification pass. Its three replacements are committed atomically: if any participating voxel conflicts with another matched pattern, none of the three changes are applied. Parallel directions, two ramps, two L corners, a misdirected ramp, or an L corner at a different vertex do not match. Cross-chunk cases use the existing one-cell margin and conflicting proposals leave the base shapes unchanged.
+The two directions must be perpendicular. The center must be a solid FullBlock, but it does not need to qualify as an exposed floor or ceiling itself. The ramp and L must agree on floor-versus-ceiling orientation.
+
+On a match, the center becomes the inner/L corner at the shared vertex, while both the ramp and the existing L become their matching outer/point-corner forms. The checker is mirrored for cave ceilings and is applied through the manager's three-cell atomic transition group. If any member conflicts with a different accepted transition, none of the three replacements are committed.
 
 ## Geometry and persistence
 
