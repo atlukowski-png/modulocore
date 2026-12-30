@@ -4,7 +4,7 @@ Project Reclaim is a Unity 6.7 first-person factory-automation, voxel-world, and
 
 ## Current playable slice
 - Player-centered horizontal chunk streaming with 16 x 16 x 16 voxel chunks.
-- A configurable fixed vertical band, currently chunk Y = -2 through 0.
+- A configurable fixed vertical band, now chunk Y = -2 through +2 to support stacked factory layers.
 - Seeded Perlin rolling terrain and a noisy underground cavern.
 - One face-culled mesh and MeshCollider per loaded chunk. No GameObject-per-voxel system.
 - First-person CharacterController with mouse look, walking, sprinting, jumping, digging, and FactoryFloor placement.
@@ -30,13 +30,17 @@ Project Reclaim is a Unity 6.7 first-person factory-automation, voxel-world, and
 | Select hotbar slot | 1-9 or mouse wheel |
 | Drop selected item | Q (Shift + Q drops the stack) |
 | Rotate factory machine output/facing direction | R |
+| Toggle top-down factory build mode | B |
+| Pan / zoom factory build view | WASD / mouse wheel |
+| Select factory layer | Page Up / Page Down |
+| Place / remove factory machine in build mode | Left / right mouse button |
 | Save world and inventory now | F5 |
 | Unlock cursor | Escape |
 | Re-lock cursor | Left click while unlocked |
 
 ## Streaming and persistence
 - Default horizontal load radius is 3 chunks (a 7 x 7 column area); a one-chunk unload buffer prevents constant unload/reload at the edge.
-- Vertical chunk coordinates currently remain -2 through 0.
+- Vertical chunk coordinates currently span -2 through +2.
 - Terrain is regenerated deterministically from the world seed. Only edited chunks are written to disk.
 - Chunk snapshots are GZip-compressed, include a format version and checksum, and are validated against the world seed and chunk coordinate when loaded.
 - Modified chunks autosave every 25 seconds, when unloaded, on application pause/quit, or manually with F5.
@@ -56,6 +60,12 @@ Fourteen tileable 128 x 128 textures are generated at runtime from the world see
 - Inventory state is saved to player_inventory.json in the current world's save directory, autosaved every 20 seconds, and flushed on pause, quit, disable, and F5.
 - Basic building blocks include stone, deep rock, dirt, grass, sand, gravel, wood, planks, brick, factory floor/wall, alien chitin, ore vein, and dynamite. Their tile textures are procedurally generated at runtime.
 - Inventory thumbnails are captured once at runtime from 3D block/item models with a transparent background and a fixed isometric orthographic view. The gameplay camera excludes the dedicated preview layer.
+
+## Stacked factory layers and build mode
+- Factory layers are separated by 10 voxel levels. Layer 0 is anchored to the first spawn surface; layers -3 through +3 are available in the current streamed vertical band.
+- Newly placed factory machines must occupy the active layer height and have a solid voxel directly underneath. Build a solid platform before placing machines on an elevated layer.
+- Press B for a Factorio-style orthographic top-down view. WASD pans, the mouse wheel zooms, Page Up/Down changes the active layer, R changes machine facing, left click places the selected factory machine, and right click removes a machine.
+- The top-down view shows machine models for the selected layer only. Factory transfers are layer-local; machines cannot pass items between floors without a future elevator/chute system.
 
 ## Starter factory network
 - Factory blocks: Infinite Iron Ore Node, Miner, Conveyor Belt, and Storage Container. They are placeable inventory items and use a separate machine-state save file, while their block occupancy is still part of the saved voxel chunks.

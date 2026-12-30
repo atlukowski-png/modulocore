@@ -17,13 +17,13 @@ CODE MAP — OPEN ONLY WHAT MATCHES THE TASK
 - Runtime scene startup/player creation: Assets/_Project/Scripts/Game/VoxelSandboxBootstrap.cs
 - Player inventory data, item catalog, stacks, and inventory persistence: Assets/_Project/Scripts/Game/PlayerInventory.cs
 - Runtime isometric item thumbnails rendered from miniature 3D models: Assets/_Project/Scripts/Game/ItemIconAtlas.cs
-- Inventory hotbar, 2x2 crafting UI, and controls: Assets/_Project/Scripts/Game/InventoryUI.cs
+- Inventory hotbar, item-name hover tooltips, 2x2 crafting UI, and controls: Assets/_Project/Scripts/Game/InventoryUI.cs
 - Shaped 2x2 crafting recipes: Assets/_Project/Scripts/Game/CraftingRecipeBook.cs
 - Dropped item world pickups: Assets/_Project/Scripts/Game/DroppedItemPickup.cs
 - 9mm pistol view model, hitscan, and damage interface: Assets/_Project/Scripts/Game/GlockWeapon.cs
 - Dynamite voxel fuses and area explosions: Assets/_Project/Scripts/Game/DynamiteSystem.cs
 - Pure deterministic factory machine/inventory simulation: Assets/_Project/Scripts/FactorySim/FactoryContracts.cs and FactorySimulation.cs
-- Factory machine placement, port orientation, procedural 3D machine models/colliders, and factory state persistence: Assets/_Project/Scripts/Game/FactoryGridController.cs (factory voxels stay logically solid but are omitted from the terrain chunk mesh)
+- Factory machine placement, 10-voxel layer assignment/foundation checks, active-layer visuals, top-down build mode bridge, and state persistence: Assets/_Project/Scripts/Game/FactoryGridController.cs
 
 DO NOT SPEND CONTEXT ON GENERATED OR INCIDENTAL FILES
 Treat these as generated/local output; do not inspect them unless the task is specifically about build/import/cache/editor state:
@@ -40,6 +40,12 @@ UNITY FILE READING RULES
 - Do not read binary textures, meshes, audio, or generated Library content as text.
 - Prefer targeted search and short line ranges over dumping large files.
 - Never treat a package cache as proof that a package is declared by the project.
+
+FACTORY LAYERS AND BUILD MODE
+- Factory layer spacing is 10 world voxels, anchored to the voxel row immediately above the deterministic player spawn surface. Layer indices -3..+3 map to build-cell Y = layerOriginY + layerIndex * 10.
+- Newly placed factory machines must occupy that selected layer plane and have a non-Air voxel directly beneath the machine cell. Higher/lower layers require a constructed supporting floor.
+- B toggles an orthographic top-down factory build view. WASD pans, mouse wheel zooms, Page Up/Down changes layer, R rotates facing, left click places the selected factory machine, right click removes a factory machine, and B/Escape exits.
+- The top-down view hides machine models assigned to other layers; simulation transfers remain within the same explicit layer. Existing v1 factory save files are migrated by deriving their nearest layer while preserving their stored machine positions and contents.
 
 IMPLEMENTATION RULES
 - Keep the 16x16x16 chunk and flat byte-array architecture.

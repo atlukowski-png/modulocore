@@ -25,7 +25,7 @@
 - [x] Placeable dynamite block with five-second fuse, voxel blast, particle flash, and chain reaction.
 - [x] First-person 9mm pistol view model, hitscan firing, ammunition consumption, and damage interface.
 - [x] JSON inventory persistence with 20-second autosave and pause/quit/F5 flush.
-- [ ] Verify inventory controls, stack movement, crafting recipes, and persistence in Unity 6.7.
+- [ ] Verify inventory controls, stack movement, crafting recipes, item-name hover tooltips, and persistence in Unity 6.7.
 - [ ] Verify dynamite timers, chunk streaming, chain reactions, and blast boundaries in Play Mode.
 - [ ] Verify pistol firing, ammo consumption, hit effects, and damage interface against a test target.
 - [x] Render transparent isometric 2D inventory icons from miniature 3D item models.
@@ -46,7 +46,11 @@
 ## Phase 4 — 2.5D stacked factory grid
 - [x] 10 Hz pure C# FactorySimulation foundation for the starter iron network.
 - [ ] InfiniteDrill, PowerGenerator, LayerElevator, ExportTerminal, and advanced conveyor systems.
-- [ ] Build-mode preview snapped to WorldY = LayerIndex * 4.
+- [x] Assign factory machines to fixed 10-voxel vertical layers anchored at the spawn floor.
+- [x] Restrict factory placement to the active layer plane with a solid support voxel directly beneath.
+- [x] Add orthographic top-down factory build mode with layer selection, pan, zoom, placement, and removal.
+- [x] Keep machine simulation transfers within their assigned layer.
+- [ ] Add explicit elevators/chutes for cross-layer item transfer.
 - [ ] Visualize ore movement and elevator transfer.
 
 ## Phase 4.1 — Starter iron extraction network
@@ -58,6 +62,7 @@
 - [x] Storage Container accepts incoming ore up to 256 items; output port is disabled by default.
 - [x] Factory machine state, cardinal facing, miner cooldown, belt buffer, and container stock persist independently of streamed chunk visuals.
 - [ ] Verify a full node -> miner -> conveyor line -> storage network in Unity 6.7 Play Mode.
+- [ ] Verify factory layer snapping, support checks, top-down pan/zoom, layer switching, placement/removal, and factory save migration in Unity 6.7.
 - [ ] Verify machine orientation and contents survive chunk unload/reload and application restart.
 - [ ] Verify no ore moves into sideways or reversed belts and full storage backs up the belt.
 

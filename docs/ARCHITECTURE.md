@@ -21,7 +21,7 @@ Unity-facing runtime components: player control, input, scene bootstrap, and lat
 
 ## Streaming lifecycle
 - The world streams horizontal chunk columns around the player. Default load radius is 3 chunks; unload radius is 4 chunks to provide a retention buffer.
-- The vertical range is currently fixed to chunk Y = -2 through 0.
+- The vertical range is currently fixed to chunk Y = -2 through +2 so the 10-voxel factory stack has room above and below the spawn layer.
 - The initial 3 x 3 horizontal area is prioritized; the player spawns once the center surface chunk exists. The wider neighborhood then streams in.
 - Missing chunks are generated from the world seed and global voxel coordinates, so terrain remains continuous at chunk boundaries and consistent when revisited.
 - Chunk generation and mesh rebuilds are budgeted per frame.
@@ -56,7 +56,11 @@ A seeded 2D Perlin height field creates rolling terrain. It fills solid material
 - Conveyor belts have a one-item buffer. Every 0.1-second simulation tick moves a buffered item at most one belt cell forward to an aligned conveyor, or transfers IronOre into a StorageContainer at the next cell.
 - StorageContainer accepts IronOre from the cell behind it when its Facing aligns with the incoming belt. Capacity is 256 IronOre. Its forward output port is modeled but disabled (N/A) in this starter milestone.
 - Machine orientation, miner cooldowns, conveyor buffer contents, and stored IronOre persist to factory_buildings.json beside the voxel chunk saves. Chunk load/unload events create and destroy only the local machine visuals; simulation state survives streaming.
-- The legacy GridPos2D layer-grid contract remains for later 2.5D factory logistics. The initial surface prototype intentionally uses exact voxel Y rather than snapping machines to a four-voxel layer.
+- Factory logistics are discrete 2D grids stacked at fixed world Y. Layer spacing is 10 voxels. Layer 0 is anchored to the voxel row immediately above the deterministic spawn surface; layers -3..+3 map to Y = originY + layerIndex * 10.
+- Every newly placed factory machine must be placed on the selected layer's exact Y plane and must have a non-Air support voxel immediately below its cell. Elevated layers therefore require a constructed floor/platform. Legacy factory-save v1 machines are retained at their original world coordinates and assigned to their nearest layer during migration.
+- FactoryMachine stores an explicit layer index, and miner/belt/storage transfer checks are layer-local. Cross-layer movement still requires an explicit elevator/chute node.
+- Press B to enter the orthographic top-down factory build view. WASD pans, mouse wheel zooms, Page Up/Down switches layers, R rotates facing, left click places the selected factory machine, right click removes it, and B/Escape exits. Machine models assigned to other floors are hidden in this view. Horizontal chunk streaming follows the build camera while this mode is active.
+- The legacy GridPos2D contract remains for pure 2D factory coordinates and future logistics; Unity presentation retains GridPos3D so every machine maps to its exact voxel cell.
 - PowerGrid will expose active draw for enemy evolution.
 
 ## Player prototype
@@ -65,7 +69,7 @@ The starter player uses CharacterController and the New Input System. The camera
 ## Player inventory, crafting, and equipment
 - Player-facing item data lives in Reclaim.Game, not Reclaim.FactorySim. ItemKind and ItemStack are separate from VoxelType; ItemCatalog maps placeable item stacks to logical voxel IDs.
 - Inventory slots 0-26 are storage; slots 27-35 are the nine hotbar positions. Stacks respect per-item limits, the pistol is non-stackable, and the cursor stack supports left/right click transfer, merging, swapping, and half-stack splitting.
-- The UI uses Unity IMGUI so the prototype needs no additional package or serialized scene asset. It includes hotbar selection, shift-click quick move, dropping/pickups, and a four-cell (2 x 2) crafting grid.
+- The UI uses Unity IMGUI so the prototype needs no additional package or serialized scene asset. It includes hotbar selection, shift-click quick move, dropping/pickups, item-name hover tooltips, and a four-cell (2 x 2) crafting grid.
 - `ItemIconAtlas` renders each item model once with a dedicated URP camera on layer 31, an orthographic isometric view, transparent ARGB render target, and 128 x 128 readback texture. Block icons reuse the actual voxel material; non-block icons use generated miniature models. The player camera excludes layer 31. Icon generation waits for normal URP frame rendering instead of calling `Camera.Render()`.
 - CraftingRecipeBook contains shaped 2 x 2 recipes. Craft outputs are moved directly into available inventory slots; shift-click crafts repeatedly while ingredients and output capacity remain.
 - Player inventory and crafting-grid contents are JSON-saved beside the current world's chunk snapshots as player_inventory.json. The save uses a temporary file and replacement; autosave runs every 20 seconds, with pause/quit/disable and F5 flushes.
