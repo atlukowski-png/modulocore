@@ -117,7 +117,7 @@ namespace Reclaim.VoxelWorld
             float rollingBiomeScale = 337.5f,
             float rollingHillAmplitude = 5.5f,
             float layerWarpAmplitude = 1.15f,
-            float layerDetailAmplitude = 2.8f,
+            float layerDetailAmplitude = 3.4f,
             float cliffOverhangDepth = 13f,
             float thermalErosionStrength = 0.18f,
             float thermalErosionTalus = 1.35f)
@@ -131,7 +131,7 @@ namespace Reclaim.VoxelWorld
             _rollingHillAmplitude = Mathf.Clamp(rollingHillAmplitude, 0f, 12f);
             _layerWarpFrequency = 1f / 165f;
             _layerWarpAmplitude = Mathf.Clamp(layerWarpAmplitude, 0f, 2f);
-            _layerDetailFrequency = 1f / 62f;
+            _layerDetailFrequency = 1f / 56f;
             _layerDetailAmplitude = Mathf.Clamp(layerDetailAmplitude, 0f, 5f);
             _cliffOverhangDepth = Mathf.Clamp(cliffOverhangDepth, 0f, 24f);
             _thermalErosionStrength = Mathf.Clamp(thermalErosionStrength, 0f, 0.5f);
@@ -173,7 +173,17 @@ namespace Reclaim.VoxelWorld
             float gradientZ = (north.ContinuousLayer - south.ContinuousLayer) / sampleSpan;
             float gradientMagnitude = Mathf.Sqrt(
                 gradientX * gradientX + gradientZ * gradientZ);
-            float verticalSlope = gradientMagnitude * LayersPerTerrace;
+            float regionalVerticalSlope = gradientMagnitude * LayersPerTerrace;
+            // The actual sampled surface includes independently blended per-layer
+            // noise. Let that detail contribute to cliff strength as well, while the
+            // regional gradient still determines the cliff edge and tangent direction.
+            float heightGradientX = (east.Height - west.Height) / sampleSpan;
+            float heightGradientZ = (north.Height - south.Height) / sampleSpan;
+            float detailedSurfaceSlope = Mathf.Sqrt(
+                heightGradientX * heightGradientX +
+                heightGradientZ * heightGradientZ);
+            float verticalSlope = Mathf.Max(
+                regionalVerticalSlope, detailedSurfaceSlope);
 
             // Symmetric thermal transfers move material away from above-talus edges.
             // Flat terrace interiors are exactly unchanged because all four fluxes are zero.
