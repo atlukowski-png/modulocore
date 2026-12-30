@@ -10,6 +10,7 @@ namespace Reclaim.VoxelWorld
     /// </summary>
     public sealed class VoxelWorldManager : MonoBehaviour
     {
+        public const string ActiveWorldSeedPreferenceKey = "ProjectReclaim.ActiveWorldSeed";
         [Header("World identity")]
         [SerializeField] private int worldSeed = 1798;
         [SerializeField] private int initialSpawnX = 32;
@@ -90,6 +91,9 @@ namespace Reclaim.VoxelWorld
             if (_initialized)
                 return;
 
+            // The editor New World tool writes the active seed before re-entering Play Mode.
+            // Keep the serialized seed as the default for projects without an override.
+            worldSeed = PlayerPrefs.GetInt(ActiveWorldSeedPreferenceKey, worldSeed);
             _initialized = true;
             if (highestChunkY < lowestChunkY)
                 highestChunkY = lowestChunkY;

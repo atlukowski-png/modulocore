@@ -121,6 +121,8 @@ Factory save format v4 persists smelter input/output buffers, processing time re
 
 ## Unity scene rebuild tool and deeper procedural materials
 
+Use **New World — Delete Old Save & Reload Chunks** in the same window to create a fresh unused seed. In Play Mode the tool first exits Play Mode so chunk, factory and inventory save callbacks finish; it then deletes only the previous `World_<seed>` folder, stores the new active seed and re-enters Play Mode. The bootstrap reads that seed and builds fresh chunks around the spawn. This permanently deletes the old world's chunk edits, factory buildings and player inventory, but leaves all other seed folders untouched.
+
 Open **Tools → Project Reclaim → Scene Builder** to replace the active scene with a clean runtime-bootstrap scene. The tool first creates a timestamped backup under the scene's `Backups` folder, then saves a scene containing `VoxelSandboxBootstrap`. Enter Play Mode to regenerate the voxel world, factory systems and player from the currently imported code. It does not modify Build Settings or Project Settings.
 
 Procedural voxel materials now use stronger albedo contrast plus seamless generated tangent-space normal maps. Stone fractures, rock striations, brick mortar, timber grain, soil clumps, ore veins, and industrial panel/roller relief respond to scene lighting. Material-specific metallic and smoothness values distinguish stone, organic surfaces, rubber, and metal.

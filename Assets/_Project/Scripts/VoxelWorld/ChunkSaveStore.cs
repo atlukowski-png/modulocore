@@ -18,13 +18,16 @@ namespace Reclaim.VoxelWorld
 
         public string WorldDirectory => _worldDirectory;
 
-        public ChunkSaveStore(int worldSeed)
-        {
-            _worldSeed = worldSeed;
-            _worldDirectory = Path.Combine(
+        public static string GetWorldDirectory(int worldSeed) =>
+            Path.Combine(
                 Application.persistentDataPath,
                 "ProjectReclaim",
                 $"World_{worldSeed}");
+
+        public ChunkSaveStore(int worldSeed)
+        {
+            _worldSeed = worldSeed;
+            _worldDirectory = GetWorldDirectory(worldSeed);
             Directory.CreateDirectory(_worldDirectory);
         }
 

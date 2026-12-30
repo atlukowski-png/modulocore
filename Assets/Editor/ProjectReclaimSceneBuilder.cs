@@ -5,6 +5,7 @@ using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using Reclaim.Game;
+using Reclaim.VoxelWorld;
 
 namespace Reclaim.EditorTools
 {
@@ -37,6 +38,21 @@ namespace Reclaim.EditorTools
                 string.IsNullOrEmpty(activeScene.path) ? "Unsaved Scene" : activeScene.path,
                 EditorStyles.textField,
                 GUILayout.Height(EditorGUIUtility.singleLineHeight));
+
+            GUILayout.Space(10f);
+            EditorGUILayout.LabelField("World Generation", EditorStyles.boldLabel);
+            EditorGUILayout.LabelField(
+                "Active world seed",
+                ProjectReclaimWorldReset.GetCurrentWorldSeed().ToString());
+            using (new EditorGUI.DisabledScope(
+                EditorApplication.isPlayingOrWillChangePlaymode && !EditorApplication.isPlaying))
+            {
+                if (GUILayout.Button("New World — Delete Old Save & Reload Chunks", GUILayout.Height(36f)))
+                    ProjectReclaimWorldReset.RequestNewWorld();
+            }
+            EditorGUILayout.HelpBox(
+                "Creates a fresh unused seed, waits for Play Mode to save and shut down, permanently deletes the old seed's world folder (chunks, factory layout and inventory), then restarts Play Mode to generate the new world.",
+                MessageType.Warning);
 
             GUILayout.Space(10f);
             using (new EditorGUI.DisabledScope(EditorApplication.isPlayingOrWillChangePlaymode))
@@ -133,4 +149,144 @@ namespace Reclaim.EditorTools
             return backupPath;
         }
     }
+
+
+    /// <summary>
+    /// Coordinates a destructive world reset across Play Mode shutdown. Runtime managers
+    /// save from OnDisable/OnDestroy, so old data is only removed after Unity enters Edit Mode.
+    /// </summary>
+    [InitializeOnLoad]
+    internal static class ProjectReclaimWorldReset
+    {
+        private const string PendingKey = "ProjectReclaim.NewWorld.Pending";
+        private const string OldSeedKey = "ProjectReclaim.NewWorld.OldSeed";
+        private const string NewSeedKey = "ProjectReclaim.NewWorld.NewSeed";
+
+        static ProjectReclaimWorldReset()
+        {
+            EditorApplication.playModeStateChanged -= OnPlayModeStateChanged;
+            EditorApplication.playModeStateChanged += OnPlayModeStateChanged;
+        }
+
+        public static int GetCurrentWorldSeed()
+        {
+            if (EditorApplication.isPlaying)
+            {
+                VoxelWorldManager liveWorld = UnityEngine.Object.FindFirstObjectByType<VoxelWorldManager>();
+                if (liveWorld != null)
+                    return liveWorld.WorldSeed;
+            }
+
+            return PlayerPrefs.GetInt(VoxelWorldManager.ActiveWorldSeedPreferenceKey, 1798);
+        }
+
+        public static void RequestNewWorld()
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode && !EditorApplication.isPlaying)
+                return;
+
+            int oldSeed = GetCurrentWorldSeed();
+            int newSeed = GenerateUnusedSeed(oldSeed);
+            bool confirmed = EditorUtility.DisplayDialog(
+                "Create a New Project Reclaim World",
+                $"This will stop Play Mode, allow the current world to save, permanently delete World_{oldSeed} (including chunk edits, factory buildings and player inventory), then start a fresh world using seed {newSeed}. Other seed folders are not touched.",
+                "Delete Old World & Generate",
+                "Cancel");
+            if (!confirmed)
+                return;
+
+            EditorPrefs.SetInt(OldSeedKey, oldSeed);
+            EditorPrefs.SetInt(NewSeedKey, newSeed);
+            EditorPrefs.SetBool(PendingKey, true);
+
+            if (EditorApplication.isPlaying)
+            {
+                // OnDisable/OnDestroy save the current world as Play Mode exits.
+                // Deletion is deferred until the EnteredEditMode notification.
+                EditorApplication.isPlaying = false;
+                return;
+            }
+
+            CompleteResetAndRestart();
+        }
+
+        private static int GenerateUnusedSeed(int currentSeed)
+        {
+            var random = new System.Random(unchecked(Environment.TickCount * 397 ^ Guid.NewGuid().GetHashCode()));
+            for (int attempt = 0; attempt < 4096; attempt++)
+            {
+                int candidate = random.Next(1, int.MaxValue);
+                if (candidate != currentSeed &&
+                    !Directory.Exists(ChunkSaveStore.GetWorldDirectory(candidate)))
+                    return candidate;
+            }
+
+            throw new IOException("Could not find an unused world seed after 4096 attempts.");
+        }
+
+        private static void OnPlayModeStateChanged(PlayModeStateChange state)
+        {
+            if (state == PlayModeStateChange.EnteredEditMode &&
+                EditorPrefs.GetBool(PendingKey, false))
+                CompleteResetAndRestart();
+        }
+
+        private static void CompleteResetAndRestart()
+        {
+            if (!EditorPrefs.GetBool(PendingKey, false))
+                return;
+
+            int oldSeed = EditorPrefs.GetInt(OldSeedKey);
+            int newSeed = EditorPrefs.GetInt(NewSeedKey);
+            try
+            {
+                DeleteWorldFolderSafely(oldSeed);
+                PlayerPrefs.SetInt(VoxelWorldManager.ActiveWorldSeedPreferenceKey, newSeed);
+                PlayerPrefs.Save();
+
+                ClearPendingReset();
+                Debug.Log(
+                    $"Project Reclaim: deleted world seed {oldSeed}, selected new seed {newSeed}, and will reload chunks.");
+                EditorApplication.delayCall += () =>
+                {
+                    if (!EditorApplication.isPlayingOrWillChangePlaymode)
+                        EditorApplication.isPlaying = true;
+                };
+            }
+            catch (Exception exception)
+            {
+                ClearPendingReset();
+                Debug.LogError("Project Reclaim: new-world reset failed. The new world was not started. " + exception);
+                EditorUtility.DisplayDialog(
+                    "New World Reset Failed",
+                    "The old world folder could not be safely deleted. The active seed was not changed.\n\n" +
+                    exception.Message,
+                    "OK");
+            }
+        }
+
+        private static void DeleteWorldFolderSafely(int seed)
+        {
+            string root = Path.GetFullPath(Path.Combine(Application.persistentDataPath, "ProjectReclaim"));
+            string target = Path.GetFullPath(ChunkSaveStore.GetWorldDirectory(seed));
+            string expectedName = "World_" + seed;
+            string parent = Path.GetDirectoryName(target);
+            string name = Path.GetFileName(target);
+
+            if (!string.Equals(parent, root, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(name, expectedName, StringComparison.Ordinal))
+                throw new IOException("Refused to delete a path outside the expected ProjectReclaim/World_<seed> folder.");
+
+            if (Directory.Exists(target))
+                Directory.Delete(target, true);
+        }
+
+        private static void ClearPendingReset()
+        {
+            EditorPrefs.DeleteKey(PendingKey);
+            EditorPrefs.DeleteKey(OldSeedKey);
+            EditorPrefs.DeleteKey(NewSeedKey);
+        }
+    }
+
 }

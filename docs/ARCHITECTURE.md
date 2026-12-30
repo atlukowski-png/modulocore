@@ -31,6 +31,8 @@ Unity-facing runtime components: player control, input, scene bootstrap, and lat
 ## Persistence
 - ChunkSaveStore stores full voxel snapshots only for chunks that have been modified by gameplay. It does not save untouched procedural terrain.
 - Saves live under Application.persistentDataPath/ProjectReclaim/World_<seed>/.
+- The active seed is stored in the `ProjectReclaim.ActiveWorldSeed` PlayerPrefs key; the serialized VoxelWorldManager seed remains the fallback when no active seed is set.
+- Tools > Project Reclaim > Scene Builder can create a new unused seed, stop Play Mode, wait for save callbacks, delete only the old `World_<seed>` folder, then re-enter Play Mode so the bootstrap regenerates and reloads chunks. The deleted folder includes chunk snapshots, factory buildings, and player inventory for that world.
 - Each compressed GZip snapshot stores file-format version, world seed, chunk coordinate, raw byte count, checksum, and compressed voxel bytes.
 - Loading always generates the deterministic terrain first, then replaces its voxel array with a validated snapshot when one exists.
 - Autosave runs at a configurable interval (25 seconds by default). Modified chunks are also queued on unload; F5, application pause, and application quit synchronously flush pending snapshots.
