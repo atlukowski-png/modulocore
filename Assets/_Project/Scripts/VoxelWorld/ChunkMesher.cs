@@ -167,13 +167,14 @@ namespace Reclaim.VoxelWorld
                     VoxelHammerState shape = chunk.GetHammerState(x, localY, z);
                     if (IsCeilingState(shape))
                     {
-                        AddPolygon(vertices, uvs, trianglesByMaterial[GetMaterialIndex(voxel)],
+                        AddPolygon(vertices, uvs, normals, tangents,
+                            trianglesByMaterial[GetMaterialIndex(voxel)],
                             localOrigin, FaceCorners[2],
                             GetQuadTriangulationFlags(VoxelHammerState.FullBlock, 2));
                     }
                     else
                     {
-                        Vector3[] corners = CreateShapeCorners(shape);
+                        Vector3[] corners = GetShapeCorners(shape);
                         AddCornerFace(vertices, uvs, normals, tangents,
                             trianglesByMaterial[GetMaterialIndex(voxel)],
                             localOrigin, corners, 2, shape);
