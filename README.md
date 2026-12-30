@@ -69,7 +69,7 @@ Fourteen tileable 128 x 128 textures are generated at runtime from the world see
 
 ## Stacked factory layers and build mode
 - Factory layers sit at the bottom Y boundary of every 16-voxel chunk: world Y = layer index x 16. Available build layers are -2 through +2; chunk Y=-3 is streamed to support the lowest floor.
-- The starting plains site is flat at terrain Y=15, so the first build plane is Y=16. Machines must occupy the active chunk-bottom plane and have solid ground directly underneath. Build a solid platform before placing machines on an elevated layer.
+- The starting Flatlands site is flat at terrain Y=15, so the first build plane is Y=16. Machines must occupy the active chunk-bottom plane and have solid ground directly underneath. Build a solid platform before placing machines on an elevated layer.
 - Press B for a Factorio-style orthographic top-down view. WASD pans, the mouse wheel zooms, Page Up/Down changes the active layer, R changes machine facing, left click places the selected factory machine, and right click removes a machine.
 - The top-down view shows machine models for the selected layer only. Factory transfers are layer-local; machines cannot pass items between floors without a future elevator/chute system.
 

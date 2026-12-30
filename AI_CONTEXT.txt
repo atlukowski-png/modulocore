@@ -44,7 +44,7 @@ UNITY FILE READING RULES
 
 FACTORY LAYERS AND BUILD MODE
 - Factory layers align to the bottom Y boundary of 16-voxel chunks: build-cell Y = layerIndex * 16. Available indices are -2..+2; chunk Y=-3 is streamed to provide support beneath the lowest floor.
-- The protected starting plains site is flat at terrain Y=15, placing its first build plane at Y=16. New machines must occupy the selected chunk-bottom plane and have solid ground directly underneath.
+- The protected starting Flatlands site is flat at terrain Y=15, placing its first build plane at Y=16. New machines must occupy the selected chunk-bottom plane and have solid ground directly underneath.
 - B toggles an orthographic top-down factory build view. WASD pans, mouse wheel zooms, Page Up/Down changes layer, R rotates facing, left click places the selected factory machine, right click removes a factory machine, and B/Escape exits.
 - The top-down view hides other-layer machine models and renders a horizontal floor slice. Simulation transfers remain layer-local. Existing v1/v2 saves retain machine voxel positions and contents while migrating to chunk-layer metadata.
 - Belts can feed a perpendicular next belt for a 90-degree turn; immediate 180-degree reversals are rejected.

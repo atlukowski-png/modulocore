@@ -21,7 +21,7 @@ namespace Reclaim.VoxelWorld
         public const int LayersPerTerrace = VoxelConstants.ChunkSize;
         public const int MaximumRegionLayerOffset = 2;
 
-        private const float LayerTransitionStart = 0.16f;
+        private const float LayerTransitionStart = 0.22f;
         private const float LayerTransitionEnd = 0.48f;
         private const float SpawnFlatRadius = 40f;
         private const float SpawnBlendRadius = 180f;
@@ -84,7 +84,7 @@ namespace Reclaim.VoxelWorld
             // Its continuous value is also the bridge height between adjacent terraces.
             float regionNoise = SampleNoise(
                 worldX, worldZ, _flatRegionFrequency, 1);
-            float continuousLayer = (regionNoise * 2f - 1f) * MaximumRegionLayerOffset;
+            float continuousLayer = (regionNoise - 0.5f) * 8f;
             continuousLayer = Mathf.Clamp(
                 continuousLayer, -MaximumRegionLayerOffset, MaximumRegionLayerOffset);
 
@@ -105,7 +105,7 @@ namespace Reclaim.VoxelWorld
             float biomeField = SampleNoise(
                 worldX, worldZ, _rollingBiomeFrequency, 2);
             float broadHillWeight = Mathf.SmoothStep(
-                0f, 1f, Mathf.InverseLerp(0.56f, 0.72f, biomeField));
+                0f, 1f, Mathf.InverseLerp(0.60f, 0.76f, biomeField));
 
             float rollingWeight = Mathf.Max(layerTransition, broadHillWeight);
             float flatHeight = _baseHeight + flatLayer * LayersPerTerrace;
