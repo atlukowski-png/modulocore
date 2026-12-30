@@ -176,7 +176,7 @@ namespace Reclaim.VoxelWorld
             }
 
             int surfaceHeight = Mathf.RoundToInt(erodedHeight);
-            float cliffSlopeWeight = Mathf.SmoothStep(0.16f, 0.42f, verticalSlope);
+            float cliffSlopeWeight = Mathf.SmoothStep(0.04f, 0.16f, verticalSlope);
             float cliffWeight = cliffSlopeWeight * center.LayerTransitionWeight *
                                 (1f - center.BroadHillWeight * 0.72f) *
                                 (1f - center.SpawnBlend);
