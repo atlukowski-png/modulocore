@@ -474,6 +474,9 @@ namespace Reclaim.VoxelWorld
             AddPolygon(vertices, uvs, triangles, origin, polygon);
         }
 
+        private const float TriangleAreaEpsilonSqr = 0.0000001f;
+        private const float QuadAreaTieEpsilon = 0.000001f;
+
         private static void AddPolygon(
             List<Vector3> vertices, List<Vector2> uvs, List<int> triangles,
             Vector3 origin, Vector3[] polygon)
@@ -481,22 +484,36 @@ namespace Reclaim.VoxelWorld
             if (polygon == null || polygon.Length < 3)
                 return;
 
-            bool hasArea = false;
+            bool isQuad = polygon.Length == 4;
+            bool useAlternateDiagonal = false;
             Vector3 normal = Vector3.zero;
-            for (int i = 1; i < polygon.Length - 1; i++)
-            {
-                Vector3 candidate = Vector3.Cross(
-                    polygon[i] - polygon[0],
-                    polygon[i + 1] - polygon[0]);
-                if (candidate.sqrMagnitude <= 0.0000001f)
-                    continue;
 
-                normal = candidate.normalized;
-                hasArea = true;
-                break;
+            if (isQuad)
+            {
+                // Choose the lower-area split rather than always using the array's
+                // first-to-third diagonal. Top and underside faces have opposite
+                // winding, so an index-based choice otherwise flips by orientation.
+                if (!TryChooseQuadSplit(polygon, out useAlternateDiagonal, out normal))
+                    return;
             }
-            if (!hasArea)
-                return;
+            else
+            {
+                bool hasArea = false;
+                for (int i = 1; i < polygon.Length - 1; i++)
+                {
+                    Vector3 candidate = Vector3.Cross(
+                        polygon[i] - polygon[0],
+                        polygon[i + 1] - polygon[0]);
+                    if (candidate.sqrMagnitude <= TriangleAreaEpsilonSqr)
+                        continue;
+
+                    normal = candidate.normalized;
+                    hasArea = true;
+                    break;
+                }
+                if (!hasArea)
+                    return;
+            }
 
             // Project along the dominant normal axis. This keeps UVs non-degenerate
             // for every ramp direction, including north/south slopes and warped corners.
@@ -513,17 +530,142 @@ namespace Reclaim.VoxelWorld
                     (useZy ? new Vector2(point.z, point.y) : new Vector2(point.x, point.y)));
             }
 
+            if (isQuad)
+            {
+                if (useAlternateDiagonal)
+                {
+                    triangles.Add(first);
+                    triangles.Add(first + 1);
+                    triangles.Add(first + 3);
+
+                    triangles.Add(first + 1);
+                    triangles.Add(first + 2);
+                    triangles.Add(first + 3);
+                }
+                else
+                {
+                    triangles.Add(first);
+                    triangles.Add(first + 1);
+                    triangles.Add(first + 2);
+
+                    triangles.Add(first);
+                    triangles.Add(first + 2);
+                    triangles.Add(first + 3);
+                }
+                return;
+            }
+
             for (int i = 1; i < polygon.Length - 1; i++)
             {
                 if (Vector3.Cross(
                     polygon[i] - polygon[0],
-                    polygon[i + 1] - polygon[0]).sqrMagnitude <= 0.0000001f)
+                    polygon[i + 1] - polygon[0]).sqrMagnitude <= TriangleAreaEpsilonSqr)
                     continue;
 
                 triangles.Add(first);
                 triangles.Add(first + i);
                 triangles.Add(first + i + 1);
             }
+        }
+
+        /// <summary>
+        /// Picks the quad diagonal that minimizes the sum of its two 3D triangle
+        /// areas. With an equal-area tie, choose by endpoint position rather than
+        /// polygon winding so top, underside, and side faces agree.
+        /// </summary>
+        private static bool TryChooseQuadSplit(
+            Vector3[] polygon, out bool useAlternateDiagonal, out Vector3 faceNormal)
+        {
+            Vector3 split02First = Vector3.Cross(
+                polygon[1] - polygon[0], polygon[2] - polygon[0]);
+            Vector3 split02Second = Vector3.Cross(
+                polygon[2] - polygon[0], polygon[3] - polygon[0]);
+            Vector3 split13First = Vector3.Cross(
+                polygon[1] - polygon[0], polygon[3] - polygon[0]);
+            Vector3 split13Second = Vector3.Cross(
+                polygon[2] - polygon[1], polygon[3] - polygon[1]);
+
+            bool split02Valid =
+                split02First.sqrMagnitude > TriangleAreaEpsilonSqr &&
+                split02Second.sqrMagnitude > TriangleAreaEpsilonSqr;
+            bool split13Valid =
+                split13First.sqrMagnitude > TriangleAreaEpsilonSqr &&
+                split13Second.sqrMagnitude > TriangleAreaEpsilonSqr;
+
+            if (!split02Valid && !split13Valid)
+            {
+                useAlternateDiagonal = false;
+                faceNormal = Vector3.zero;
+                return false;
+            }
+
+            if (!split02Valid)
+            {
+                useAlternateDiagonal = true;
+            }
+            else if (!split13Valid)
+            {
+                useAlternateDiagonal = false;
+            }
+            else
+            {
+                // Cross-product magnitude is twice triangle area. The common factor
+                // does not affect which diagonal has the lower total surface slope.
+                float split02Area =
+                    Mathf.Sqrt(split02First.sqrMagnitude) +
+                    Mathf.Sqrt(split02Second.sqrMagnitude);
+                float split13Area =
+                    Mathf.Sqrt(split13First.sqrMagnitude) +
+                    Mathf.Sqrt(split13Second.sqrMagnitude);
+
+                if (split13Area < split02Area - QuadAreaTieEpsilon)
+                    useAlternateDiagonal = true;
+                else if (split02Area < split13Area - QuadAreaTieEpsilon)
+                    useAlternateDiagonal = false;
+                else
+                    useAlternateDiagonal = AlternateDiagonalWinsTie(polygon);
+            }
+
+            faceNormal = (useAlternateDiagonal ? split13First : split02First).normalized;
+            return true;
+        }
+
+        /// <summary>Stable world-axis tie-break independent of polygon winding.</summary>
+        private static bool AlternateDiagonalWinsTie(Vector3[] polygon)
+        {
+            Vector3 first02 = polygon[0];
+            Vector3 second02 = polygon[2];
+            if (ComparePointCoordinates(first02, second02) > 0)
+            {
+                Vector3 swap = first02;
+                first02 = second02;
+                second02 = swap;
+            }
+
+            Vector3 first13 = polygon[1];
+            Vector3 second13 = polygon[3];
+            if (ComparePointCoordinates(first13, second13) > 0)
+            {
+                Vector3 swap = first13;
+                first13 = second13;
+                second13 = swap;
+            }
+
+            int firstComparison = ComparePointCoordinates(first13, first02);
+            return firstComparison < 0 ||
+                   (firstComparison == 0 &&
+                    ComparePointCoordinates(second13, second02) < 0);
+        }
+
+        private static int ComparePointCoordinates(Vector3 a, Vector3 b)
+        {
+            if (a.x < b.x) return -1;
+            if (a.x > b.x) return 1;
+            if (a.y < b.y) return -1;
+            if (a.y > b.y) return 1;
+            if (a.z < b.z) return -1;
+            if (a.z > b.z) return 1;
+            return 0;
         }
 
         private static bool IsStandaloneFactoryModel(VoxelType type)

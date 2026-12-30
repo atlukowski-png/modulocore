@@ -27,7 +27,7 @@ The rule uses the intersection of the four adjacent voxel corner ranges. For flo
 
 Generated corner layouts encode four ternary corner heights in one VoxelHammerState byte (0 = base, 1 = half, 2 = top). Existing manual states 0-26 are unchanged. Generated floor and ceiling packed ranges are appended as values 27-188. ChunkData still stores 4096 voxel bytes plus 4096 shape bytes, so chunk save version 2 and its 8192-byte payload are unchanged.
 
-The mesher deforms only eight spatial corner positions per block. It emits the exposed top or underside as a single four-corner surface, and omits side faces between any two solid voxels. Mesh render vertices may be duplicated at face boundaries for flat normals and UV projection, but their positions are always copied from those eight corners. UVs project along the dominant face-normal axis so no cardinal ramp direction collapses its texture coordinates.
+The mesher deforms only eight spatial corner positions per block. Each exposed four-corner face is triangulated using whichever diagonal gives the lower sum of the two 3D triangle areas (the lower-total-slope split). If both splits have equal area, a position-based tie-break chooses the same diagonal regardless of polygon winding; if only one split is non-degenerate, that split is used. This keeps top, underside, and all four side-face orientations from changing diagonals simply because their corner arrays are ordered differently. Side faces between any two solid voxels are omitted. Mesh render vertices may be duplicated at face boundaries for flat normals and UV projection, but their positions are always copied from those eight corners. UVs project along the dominant face-normal axis so no cardinal ramp direction collapses its texture coordinates.
 
 Manual H/middle-mouse hammer cycling stops at manual state 26. Hammering a generated packed surface resets it to FullBlock and starts the manual cycle; it never cycles through packed encoding values.
 
@@ -40,3 +40,15 @@ A source-level synthetic terrain test used 2,000 random 16x16 floor height maps 
 - The remaining cases were classified as multi-step drops or mixed four-column neighborhoods that cannot be represented as one smooth voxel bevel; those remain cliffs by design.
 
 These tests exercise the corner-height and transition predicates in a synthetic occupancy model. They are not a substitute for Unity 6.7 compilation, mesh-collider inspection, or Play Mode validation.
+
+
+## Quad triangulation property tests
+
+Both possible diagonals were evaluated for every four-corner face. The source-level geometry model covered all 81 ternary packed corner layouts for floors and all 81 for cave ceilings, across all six face orientations, plus all 27 manual hammer shapes across those same six orientations.
+
+- Across the 972 packed-layout face cases, 612 faces had non-zero area; all 612 had two valid split choices, and the selected split had the lower summed 3D triangle area (or the canonical tie-break when equal).
+- Across the 162 manual-shape face cases, 90 faces had non-zero area; all 90 had two valid split choices and selected the lower-area split or canonical tie-break. Degenerate collapsed faces were omitted rather than emitting a partial triangle.
+- For each top/underside orientation, 24 of 81 layouts favored the first diagonal, 24 favored the alternate diagonal, and 33 were equal-area ties. This confirms there is no single globally shorter diagonal; it depends on the four corner heights.
+- All 702 non-degenerate faces were rechecked under four cyclic vertex rotations and reversed winding (5,616 ordering checks). Every case selected the same physical world-space diagonal, independent of array ordering.
+
+These are synthetic geometry/property tests of the diagonal-selection rule, not a Unity 6.7 compile or Play Mode test.
