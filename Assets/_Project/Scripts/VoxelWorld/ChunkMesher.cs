@@ -42,6 +42,25 @@ namespace Reclaim.VoxelWorld
             new[] { new Vector3(0,0,0), new Vector3(0,1,0), new Vector3(1,1,0), new Vector3(1,0,0) }
         };
 
+        private static readonly Vector3[][] ShapeCornerCache = BuildShapeCornerCache();
+
+        private static Vector3[][] BuildShapeCornerCache()
+        {
+            int count = (int)VoxelHammerState.Count;
+            var cache = new Vector3[count][];
+            for (int i = 0; i < count; i++)
+                cache[i] = CreateShapeCorners((VoxelHammerState)i);
+            return cache;
+        }
+
+        private static Vector3[] GetShapeCorners(VoxelHammerState state)
+        {
+            int index = (byte)state;
+            return (uint)index < ShapeCornerCache.Length
+                ? ShapeCornerCache[index]
+                : ShapeCornerCache[0];
+        }
+
         public static Mesh Build(
             ChunkData chunk,
             Func<Vector3Int, VoxelType> sampleWorldVoxel)
@@ -58,11 +77,13 @@ namespace Reclaim.VoxelWorld
             if (sampleWorldVoxel == null) throw new ArgumentNullException(nameof(sampleWorldVoxel));
             if (sampleWorldHammerState == null) throw new ArgumentNullException(nameof(sampleWorldHammerState));
 
-            var vertices = new List<Vector3>(4096);
-            var uvs = new List<Vector2>(4096);
+            var vertices = new List<Vector3>(8192);
+            var uvs = new List<Vector2>(8192);
+            var normals = new List<Vector3>(8192);
+            var tangents = new List<Vector4>(8192);
             var trianglesByMaterial = new List<int>[14];
             for (int i = 0; i < trianglesByMaterial.Length; i++)
-                trianglesByMaterial[i] = new List<int>(4096);
+                trianglesByMaterial[i] = new List<int>(512);
 
             Vector3Int origin = chunk.WorldOrigin;
             for (int y = 0; y < VoxelConstants.ChunkSize; y++)
@@ -81,14 +102,15 @@ namespace Reclaim.VoxelWorld
                 if (state == VoxelHammerState.FullBlock)
                 {
                     for (int face = 0; face < FaceDirections.Length; face++)
-                        AddBoundaryFace(vertices, uvs, materialTriangles, localOrigin, worldCell,
-                            chunk, x, y, z, FaceCorners[face], face, sampleWorldVoxel,
-                            VoxelHammerState.FullBlock, sampleWorldHammerState);
+                        AddBoundaryFace(vertices, uvs, normals, tangents, materialTriangles,
+                            localOrigin, worldCell, chunk, x, y, z, FaceCorners[face], face,
+                            sampleWorldVoxel, VoxelHammerState.FullBlock, sampleWorldHammerState);
                 }
                 else
                 {
-                    AddHammerShape(vertices, uvs, materialTriangles, localOrigin, worldCell,
-                        chunk, x, y, z, state, sampleWorldVoxel, sampleWorldHammerState);
+                    AddHammerShape(vertices, uvs, normals, tangents, materialTriangles,
+                        localOrigin, worldCell, chunk, x, y, z, state,
+                        sampleWorldVoxel, sampleWorldHammerState);
                 }
             }
 
@@ -96,15 +118,15 @@ namespace Reclaim.VoxelWorld
             {
                 name = "ChunkMesh_" + chunk.Coordinate.x + "_" +
                        chunk.Coordinate.y + "_" + chunk.Coordinate.z,
-                indexFormat = IndexFormat.UInt32,
+                indexFormat = vertices.Count > 65535 ? IndexFormat.UInt32 : IndexFormat.UInt16,
                 subMeshCount = trianglesByMaterial.Length
             };
             mesh.SetVertices(vertices);
             mesh.SetUVs(0, uvs);
+            mesh.SetNormals(normals);
+            mesh.SetTangents(tangents);
             for (int i = 0; i < trianglesByMaterial.Length; i++)
                 mesh.SetTriangles(trianglesByMaterial[i], i, false);
-            mesh.RecalculateNormals();
-            mesh.RecalculateTangents();
             mesh.RecalculateBounds();
             return mesh;
         }
@@ -114,11 +136,13 @@ namespace Reclaim.VoxelWorld
         {
             if (chunk == null) throw new ArgumentNullException(nameof(chunk));
 
-            var vertices = new List<Vector3>(1024);
-            var uvs = new List<Vector2>(1024);
+            var vertices = new List<Vector3>(2048);
+            var uvs = new List<Vector2>(2048);
+            var normals = new List<Vector3>(2048);
+            var tangents = new List<Vector4>(2048);
             var trianglesByMaterial = new List<int>[15];
             for (int i = 0; i < trianglesByMaterial.Length; i++)
-                trianglesByMaterial[i] = new List<int>(1024);
+                trianglesByMaterial[i] = new List<int>(128);
 
             Vector3Int origin = chunk.WorldOrigin;
             int localY = worldY - origin.y;
@@ -131,7 +155,8 @@ namespace Reclaim.VoxelWorld
                     Vector3 localOrigin = new Vector3(x, localY, z);
                     if (voxel == VoxelType.Water)
                     {
-                        AddPolygon(vertices, uvs, trianglesByMaterial[14], localOrigin, FaceCorners[2],
+                        AddPolygon(vertices, uvs, normals, tangents, trianglesByMaterial[14],
+                            localOrigin, FaceCorners[2],
                             GetQuadTriangulationFlags(VoxelHammerState.FullBlock, 2));
                         continue;
                     }
@@ -149,7 +174,8 @@ namespace Reclaim.VoxelWorld
                     else
                     {
                         Vector3[] corners = CreateShapeCorners(shape);
-                        AddCornerFace(vertices, uvs, trianglesByMaterial[GetMaterialIndex(voxel)],
+                        AddCornerFace(vertices, uvs, normals, tangents,
+                            trianglesByMaterial[GetMaterialIndex(voxel)],
                             localOrigin, corners, 2, shape);
                     }
                 }
@@ -159,15 +185,15 @@ namespace Reclaim.VoxelWorld
             {
                 name = "FactoryLayerSlice_" + chunk.Coordinate.x + "_" +
                        chunk.Coordinate.y + "_" + chunk.Coordinate.z + "_Y" + worldY,
-                indexFormat = IndexFormat.UInt32,
+                indexFormat = vertices.Count > 65535 ? IndexFormat.UInt32 : IndexFormat.UInt16,
                 subMeshCount = trianglesByMaterial.Length
             };
             mesh.SetVertices(vertices);
             mesh.SetUVs(0, uvs);
+            mesh.SetNormals(normals);
+            mesh.SetTangents(tangents);
             for (int i = 0; i < trianglesByMaterial.Length; i++)
                 mesh.SetTriangles(trianglesByMaterial[i], i, false);
-            mesh.RecalculateNormals();
-            mesh.RecalculateTangents();
             mesh.RecalculateBounds();
             return mesh;
         }
@@ -182,8 +208,10 @@ namespace Reclaim.VoxelWorld
             if (chunk == null) throw new ArgumentNullException(nameof(chunk));
             if (sampleWorldVoxel == null) throw new ArgumentNullException(nameof(sampleWorldVoxel));
 
-            var vertices = new List<Vector3>(1024);
-            var uvs = new List<Vector2>(1024);
+            var vertices = new List<Vector3>(2048);
+            var uvs = new List<Vector2>(2048);
+            var normals = new List<Vector3>(2048);
+            var tangents = new List<Vector4>(2048);
             var triangles = new List<int>(1536);
             Vector3Int origin = chunk.WorldOrigin;
 
@@ -201,7 +229,8 @@ namespace Reclaim.VoxelWorld
                         sampleWorldVoxel(worldCell + FaceDirections[face]) != VoxelType.Air)
                         continue;
 
-                    AddPolygon(vertices, uvs, triangles, new Vector3(x, y, z), FaceCorners[face],
+                    AddPolygon(vertices, uvs, normals, tangents, triangles,
+                        new Vector3(x, y, z), FaceCorners[face],
                         GetQuadTriangulationFlags(VoxelHammerState.FullBlock, face));
                 }
             }
@@ -213,14 +242,14 @@ namespace Reclaim.VoxelWorld
             {
                 name = "WaterMesh_" + chunk.Coordinate.x + "_" +
                        chunk.Coordinate.y + "_" + chunk.Coordinate.z,
-                indexFormat = IndexFormat.UInt32,
+                indexFormat = vertices.Count > 65535 ? IndexFormat.UInt32 : IndexFormat.UInt16,
                 subMeshCount = 1
             };
             mesh.SetVertices(vertices);
             mesh.SetUVs(0, uvs);
+            mesh.SetNormals(normals);
+            mesh.SetTangents(tangents);
             mesh.SetTriangles(triangles, 0, false);
-            mesh.RecalculateNormals();
-            mesh.RecalculateTangents();
             mesh.RecalculateBounds();
             return mesh;
         }
@@ -228,6 +257,8 @@ namespace Reclaim.VoxelWorld
         private static void AddHammerShape(
             List<Vector3> vertices,
             List<Vector2> uvs,
+            List<Vector3> normals,
+            List<Vector4> tangents,
             List<int> triangles,
             Vector3 origin,
             Vector3Int worldCell,
@@ -239,7 +270,7 @@ namespace Reclaim.VoxelWorld
             Func<Vector3Int, VoxelType> sampleWorldVoxel,
             Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
         {
-            Vector3[] corners = CreateShapeCorners(state);
+            Vector3[] corners = GetShapeCorners(state);
             int exposedSurfaceFace = IsCeilingState(state) ? 3 : 2;
 
             // Shared faces between solid voxels are internal, regardless of shape.
@@ -249,16 +280,18 @@ namespace Reclaim.VoxelWorld
                 if (face == exposedSurfaceFace)
                     continue;
 
-                AddBoundaryFace(vertices, uvs, triangles, origin, worldCell,
-                    chunk, localX, localY, localZ, GetFaceFromCorners(corners, face),
-                    face, sampleWorldVoxel, state, sampleWorldHammerState);
+                AddBoundaryFace(vertices, uvs, normals, tangents, triangles,
+                    origin, worldCell, chunk, localX, localY, localZ,
+                    GetFaceFromCorners(corners, face), face,
+                    sampleWorldVoxel, state, sampleWorldHammerState);
             }
 
             Vector3[] exposedSurface = GetFaceFromCorners(corners, exposedSurfaceFace);
             if (!IsFaceFullyOccludedByNeighbor(
                     exposedSurface, exposedSurfaceFace, worldCell, chunk,
                     localX, localY, localZ, sampleWorldVoxel, sampleWorldHammerState))
-                AddCornerFace(vertices, uvs, triangles, origin, corners, exposedSurfaceFace, state);
+                AddCornerFace(vertices, uvs, normals, tangents, triangles,
+                    origin, corners, exposedSurfaceFace, state);
         }
 
         /// <summary>
@@ -466,16 +499,19 @@ namespace Reclaim.VoxelWorld
         }
 
         private static void AddCornerFace(
-            List<Vector3> vertices, List<Vector2> uvs, List<int> triangles,
+            List<Vector3> vertices, List<Vector2> uvs,
+            List<Vector3> normals, List<Vector4> tangents, List<int> triangles,
             Vector3 origin, Vector3[] corners, int face, VoxelHammerState state)
         {
-            AddPolygon(vertices, uvs, triangles, origin, GetFaceFromCorners(corners, face),
-                GetQuadTriangulationFlags(state, face));
+            AddPolygon(vertices, uvs, normals, tangents, triangles, origin,
+                GetFaceFromCorners(corners, face), GetQuadTriangulationFlags(state, face));
         }
 
         private static void AddBoundaryFace(
             List<Vector3> vertices,
             List<Vector2> uvs,
+            List<Vector3> normals,
+            List<Vector4> tangents,
             List<int> triangles,
             Vector3 origin,
             Vector3Int worldCell,
@@ -494,7 +530,7 @@ namespace Reclaim.VoxelWorld
                     localX, localY, localZ, sampleWorldVoxel, sampleWorldHammerState))
                 return;
 
-            AddPolygon(vertices, uvs, triangles, origin, polygon,
+            AddPolygon(vertices, uvs, normals, tangents, triangles, origin, polygon,
                 GetQuadTriangulationFlags(state, boundaryDir));
         }
 
@@ -562,7 +598,7 @@ namespace Reclaim.VoxelWorld
                 return true;
 
             Vector3Int direction = FaceDirections[face];
-            Vector3[] neighborCorners = CreateShapeCorners(neighborState);
+            Vector3[] neighborCorners = GetShapeCorners(neighborState);
             Vector3[] neighborFace = GetFaceFromCorners(
                 neighborCorners, OppositeFace[face]);
 
@@ -688,7 +724,8 @@ namespace Reclaim.VoxelWorld
         private const float TriangleAreaEpsilonSqr = 0.0000001f;
 
         private static void AddPolygon(
-            List<Vector3> vertices, List<Vector2> uvs, List<int> triangles,
+            List<Vector3> vertices, List<Vector2> uvs,
+            List<Vector3> normals, List<Vector4> tangents, List<int> triangles,
             Vector3 origin, Vector3[] polygon, byte quadFlags = 0)
         {
             if (polygon == null || polygon.Length < 3)
@@ -704,19 +741,23 @@ namespace Reclaim.VoxelWorld
 
                 if ((quadFlags & 0x1) != 0)
                 {
-                    AddTriangle(vertices, uvs, triangles, origin, polygon[0], polygon[1], polygon[3]);
-                    AddTriangle(vertices, uvs, triangles, origin, polygon[1], polygon[2], polygon[3]);
+                    AddTriangle(vertices, uvs, normals, tangents, triangles,
+                        origin, polygon[0], polygon[1], polygon[3]);
+                    AddTriangle(vertices, uvs, normals, tangents, triangles,
+                        origin, polygon[1], polygon[2], polygon[3]);
                 }
                 else
                 {
-                    AddTriangle(vertices, uvs, triangles, origin, polygon[0], polygon[1], polygon[2]);
-                    AddTriangle(vertices, uvs, triangles, origin, polygon[0], polygon[2], polygon[3]);
+                    AddTriangle(vertices, uvs, normals, tangents, triangles,
+                        origin, polygon[0], polygon[1], polygon[2]);
+                    AddTriangle(vertices, uvs, normals, tangents, triangles,
+                        origin, polygon[0], polygon[2], polygon[3]);
                 }
                 return;
             }
 
             for (int i = 1; i < polygon.Length - 1; i++)
-                AddTriangle(vertices, uvs, triangles, origin,
+                AddTriangle(vertices, uvs, normals, tangents, triangles, origin,
                     polygon[0], polygon[i], polygon[i + 1]);
         }
 
@@ -726,7 +767,8 @@ namespace Reclaim.VoxelWorld
         /// UV projection follows the triangle's own face normal.
         /// </summary>
         private static void AddTriangle(
-            List<Vector3> vertices, List<Vector2> uvs, List<int> triangles,
+            List<Vector3> vertices, List<Vector2> uvs,
+            List<Vector3> normals, List<Vector4> tangents, List<int> triangles,
             Vector3 origin, Vector3 a, Vector3 b, Vector3 c)
         {
             Vector3 areaNormal = Vector3.Cross(b - a, c - a);
@@ -739,13 +781,50 @@ namespace Reclaim.VoxelWorld
             bool useZy = Mathf.Abs(normal.x) > Mathf.Abs(normal.z) &&
                          Mathf.Abs(normal.x) > Mathf.Abs(normal.y);
 
+            Vector2 uvA = ProjectUv(a, useXz, useZy);
+            Vector2 uvB = ProjectUv(b, useXz, useZy);
+            Vector2 uvC = ProjectUv(c, useXz, useZy);
+            Vector3 edge1 = b - a;
+            Vector3 edge2 = c - a;
+            Vector2 uvEdge1 = uvB - uvA;
+            Vector2 uvEdge2 = uvC - uvA;
+            float determinant = uvEdge1.x * uvEdge2.y - uvEdge1.y * uvEdge2.x;
+
+            Vector3 tangent;
+            Vector3 bitangent;
+            if (Mathf.Abs(determinant) > 0.0000001f)
+            {
+                float inverse = 1f / determinant;
+                tangent = (edge1 * uvEdge2.y - edge2 * uvEdge1.y) * inverse;
+                bitangent = (edge2 * uvEdge1.x - edge1 * uvEdge2.x) * inverse;
+            }
+            else
+            {
+                tangent = edge1;
+                bitangent = Vector3.Cross(normal, tangent);
+            }
+
+            tangent = Vector3.ProjectOnPlane(tangent, normal).normalized;
+            if (tangent.sqrMagnitude < 0.5f)
+                tangent = Vector3.ProjectOnPlane(
+                    Mathf.Abs(normal.y) < 0.9f ? Vector3.up : Vector3.right, normal).normalized;
+            float handedness =
+                Vector3.Dot(Vector3.Cross(normal, tangent), bitangent) < 0f ? -1f : 1f;
+            Vector4 tangent4 = new Vector4(tangent.x, tangent.y, tangent.z, handedness);
+
             int first = vertices.Count;
             vertices.Add(origin + a);
             vertices.Add(origin + b);
             vertices.Add(origin + c);
-            uvs.Add(ProjectUv(a, useXz, useZy));
-            uvs.Add(ProjectUv(b, useXz, useZy));
-            uvs.Add(ProjectUv(c, useXz, useZy));
+            uvs.Add(uvA);
+            uvs.Add(uvB);
+            uvs.Add(uvC);
+            normals.Add(normal);
+            normals.Add(normal);
+            normals.Add(normal);
+            tangents.Add(tangent4);
+            tangents.Add(tangent4);
+            tangents.Add(tangent4);
 
             triangles.Add(first);
             triangles.Add(first + 1);
