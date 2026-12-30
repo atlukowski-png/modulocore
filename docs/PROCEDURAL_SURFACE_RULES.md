@@ -51,12 +51,14 @@ The classifier's fixed local rule contract covers these occupancy cases:
 
 - Flat exposed floor and flat cave ceiling -> FullBlock geometry (no packed shape state).
 - Isolated exposed floor / ceiling with no horizontal support in the stencil -> bottom / top half slab.
-- A one-voxel neighboring step -> packed corner shape using the minimum floor height / maximum ceiling height at each shared vertex.
+- A one-voxel neighboring step on one diagonal -> a packed corner with only that shared corner lowered; the other three corners remain at the top ring.
+- A one-voxel cardinal step -> a packed edge ramp with the two corners along the lower side adjusted together.
+- A raised voxel surrounded by lower columns -> the candidate corner profile would put all four floor corners on the bottom ring. This zero-volume shape is rejected and the voxel remains a FullBlock, preserving the vertical cliff face. The mirrored cave-ceiling case (all four corners on the top ring) is rejected the same way.
 - A mixed lower-and-upper corner spanning two voxels at one shared vertex -> FullBlock fallback for that voxel. This is intentional: a single-cell shape cannot reach outside the current cell without creating a stretched or phantom vertex.
 - An empty adjacent column -> neutral sample; it does not create a ramp into open air.
 - The same occupancy pattern is independent of terrain biome and noise source because the classifier consumes only the captured 27-bit mask.
 
-The high-slope rule was checked with mirrored floor and ceiling fixtures: flat surfaces stay FullBlock; a one-voxel cardinal step produces a packed corner layout; and a two-voxel mixed corner falls back to FullBlock. This preserves the low-slope behavior while making the supported limit explicit. These are deterministic neighborhood-rule checks, not Unity mesh or collision tests.
+The high-slope and diagonal rules were checked with mirrored floor and ceiling fixtures: flat surfaces stay FullBlock; a one-voxel cardinal step produces a packed edge ramp; a single one-voxel diagonal step produces a one-corner packed shape; a raised voxel surrounded by lower columns is kept FullBlock rather than being encoded as a zero-volume shape; and a two-voxel mixed corner falls back to FullBlock. This preserves valid diagonal corners while preventing collapsed voxels. These are deterministic neighborhood-rule checks, not Unity mesh or collision tests.
 
 These are deterministic rule expectations, not a claim that Unity compilation, mesh-collider behavior, or Play Mode visual tests have been run.
 

@@ -81,9 +81,21 @@ namespace Reclaim.VoxelWorld
                 !TryGetCornerHeight(neighborhood, 3, ceiling, out int nw))
                 return VoxelHammerState.FullBlock;
 
-            if (!ceiling && sw == 2 && se == 2 && ne == 2 && nw == 2)
-                return VoxelHammerState.FullBlock;
-            if (ceiling && sw == 0 && se == 0 && ne == 0 && nw == 0)
+            bool flatFloor = !ceiling &&
+                sw == 2 && se == 2 && ne == 2 && nw == 2;
+            bool flatCeiling = ceiling &&
+                sw == 0 && se == 0 && ne == 0 && nw == 0;
+
+            // A diagonal step can put every shared floor corner at the voxel's
+            // bottom ring (or every ceiling corner at its top ring). Encoding that
+            // as a packed ramp collapses the entire voxel to zero volume. Keep the
+            // voxel solid instead; single-corner and edge ramps remain valid.
+            bool collapsedFloor = !ceiling &&
+                sw == 0 && se == 0 && ne == 0 && nw == 0;
+            bool collapsedCeiling = ceiling &&
+                sw == 2 && se == 2 && ne == 2 && nw == 2;
+
+            if (flatFloor || flatCeiling || collapsedFloor || collapsedCeiling)
                 return VoxelHammerState.FullBlock;
 
             return ceiling
