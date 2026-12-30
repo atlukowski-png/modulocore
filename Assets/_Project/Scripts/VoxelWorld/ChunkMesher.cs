@@ -6,9 +6,9 @@ using UnityEngine.Rendering;
 namespace Reclaim.VoxelWorld
 {
     /// <summary>
-    /// Builds a face-culled terrain mesh. Factory machine voxel IDs remain logically solid,
-    /// but their visible geometry is supplied by oriented 3D machine models.
-    /// Every terrain voxel face receives a full 0-1 UV tile for procedural materials.
+    /// Builds face-culled voxel meshes with Terraria-style hammer states. Hammer states
+    /// change geometry only; texture/material selection always comes from the original voxel.
+    /// The returned mesh is also used as the terrain MeshCollider source.
     /// </summary>
     public static class ChunkMesher
     {
@@ -31,16 +31,25 @@ namespace Reclaim.VoxelWorld
 
         private static readonly Vector2[] FaceUvs =
         {
-            new Vector2(0f, 0f),
-            new Vector2(0f, 1f),
-            new Vector2(1f, 1f),
-            new Vector2(1f, 0f)
+            new Vector2(0f, 0f), new Vector2(0f, 1f),
+            new Vector2(1f, 1f), new Vector2(1f, 0f)
         };
 
-        public static Mesh Build(ChunkData chunk, Func<Vector3Int, VoxelType> sampleWorldVoxel)
+        public static Mesh Build(
+            ChunkData chunk,
+            Func<Vector3Int, VoxelType> sampleWorldVoxel)
+        {
+            return Build(chunk, sampleWorldVoxel, _ => VoxelHammerState.FullBlock);
+        }
+
+        public static Mesh Build(
+            ChunkData chunk,
+            Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
         {
             if (chunk == null) throw new ArgumentNullException(nameof(chunk));
             if (sampleWorldVoxel == null) throw new ArgumentNullException(nameof(sampleWorldVoxel));
+            if (sampleWorldHammerState == null) throw new ArgumentNullException(nameof(sampleWorldHammerState));
 
             var vertices = new List<Vector3>(4096);
             var uvs = new List<Vector2>(4096);
@@ -58,14 +67,29 @@ namespace Reclaim.VoxelWorld
                     continue;
 
                 Vector3Int worldCell = origin + new Vector3Int(x, y, z);
+                Vector3 localOrigin = new Vector3(x, y, z);
                 int material = GetMaterialIndex(voxel);
-                for (int face = 0; face < FaceDirections.Length; face++)
-                {
-                    VoxelType neighbor = sampleWorldVoxel(worldCell + FaceDirections[face]);
-                    if (VoxelConstants.IsSolid(neighbor) && !IsStandaloneFactoryModel(neighbor))
-                        continue;
+                VoxelHammerState state = chunk.GetHammerState(x, y, z);
 
-                    AddFace(vertices, uvs, trianglesByMaterial[material], new Vector3(x, y, z), face);
+                if (state == VoxelHammerState.FullBlock)
+                {
+                    for (int face = 0; face < FaceDirections.Length; face++)
+                    {
+                        Vector3Int neighborPosition = worldCell + FaceDirections[face];
+                        VoxelType neighbor = sampleWorldVoxel(neighborPosition);
+                        if (VoxelConstants.IsSolid(neighbor) &&
+                            (IsStandaloneFactoryModel(neighbor) ||
+                             sampleWorldHammerState(neighborPosition) == VoxelHammerState.FullBlock))
+                            continue;
+
+                        AddFace(vertices, uvs, trianglesByMaterial[material], localOrigin, face);
+                    }
+                }
+                else
+                {
+                    AddHammerShape(
+                        vertices, uvs, trianglesByMaterial[material],
+                        localOrigin, worldCell, state, sampleWorldVoxel, sampleWorldHammerState);
                 }
             }
 
@@ -76,7 +100,6 @@ namespace Reclaim.VoxelWorld
                 indexFormat = IndexFormat.UInt32,
                 subMeshCount = trianglesByMaterial.Length
             };
-
             mesh.SetVertices(vertices);
             mesh.SetUVs(0, uvs);
             for (int i = 0; i < trianglesByMaterial.Length; i++)
@@ -86,10 +109,7 @@ namespace Reclaim.VoxelWorld
             return mesh;
         }
 
-        /// <summary>
-        /// Draws the top of the support layer for top-down factory construction.
-        /// Water is included as a visual surface but remains non-solid in voxel logic.
-        /// </summary>
+        /// <summary>Top-down support layer with the upper face of each hammered shape.</summary>
         public static Mesh BuildLayerSlice(ChunkData chunk, int worldY)
         {
             if (chunk == null) throw new ArgumentNullException(nameof(chunk));
@@ -118,8 +138,9 @@ namespace Reclaim.VoxelWorld
                     if (!VoxelConstants.IsSolid(voxel) || IsStandaloneFactoryModel(voxel))
                         continue;
 
-                    AddFace(vertices, uvs, trianglesByMaterial[GetMaterialIndex(voxel)],
-                        new Vector3(x, localY, z), 2);
+                    AddHammerTopFace(
+                        vertices, uvs, trianglesByMaterial[GetMaterialIndex(voxel)],
+                        new Vector3(x, localY, z), chunk.GetHammerState(x, localY, z));
                 }
             }
 
@@ -167,7 +188,6 @@ namespace Reclaim.VoxelWorld
                     if (face == 3 ||
                         sampleWorldVoxel(worldCell + FaceDirections[face]) != VoxelType.Air)
                         continue;
-
                     AddFace(vertices, uvs, triangles, new Vector3(x, y, z), face);
                 }
             }
@@ -190,6 +210,206 @@ namespace Reclaim.VoxelWorld
             return mesh;
         }
 
+        private static void AddHammerTopFace(
+            List<Vector3> vertices, List<Vector2> uvs, List<int> triangles,
+            Vector3 origin, VoxelHammerState state)
+        {
+            switch (state)
+            {
+                case VoxelHammerState.HalfSlabBottom:
+                    AddPolygon(vertices, uvs, triangles, origin,
+                        new[] { new Vector3(0,0.5f,1), new Vector3(1,0.5f,1),
+                                new Vector3(1,0.5f,0), new Vector3(0,0.5f,0) });
+                    break;
+                case VoxelHammerState.RampNorth:
+                case VoxelHammerState.RampEast:
+                case VoxelHammerState.RampSouth:
+                case VoxelHammerState.RampWest:
+                {
+                    Vector3[] ramp = RotateRampPolygon(new[]
+                    {
+                        new Vector3(0,0,0), new Vector3(0,1,1),
+                        new Vector3(1,1,1), new Vector3(1,0,0)
+                    }, state);
+                    AddPolygon(vertices, uvs, triangles, origin, ramp);
+                    break;
+                }
+                case VoxelHammerState.HalfSlabTop:
+                case VoxelHammerState.FullBlock:
+                default:
+                    AddFace(vertices, uvs, triangles,
+                        origin + new Vector3(0f, state == VoxelHammerState.HalfSlabTop ? 1f : 1f, 0f), 2);
+                    break;
+            }
+        }
+
+        private static void AddHammerShape(
+            List<Vector3> vertices,
+            List<Vector2> uvs,
+            List<int> triangles,
+            Vector3 localOrigin,
+            Vector3Int worldCell,
+            VoxelHammerState state,
+            Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
+        {
+            if (state == VoxelHammerState.HalfSlabBottom ||
+                state == VoxelHammerState.HalfSlabTop)
+            {
+                float low = state == VoxelHammerState.HalfSlabBottom ? 0f : 0.5f;
+                float high = state == VoxelHammerState.HalfSlabBottom ? 0.5f : 1f;
+                AddBoundaryPolygon(vertices, uvs, triangles, localOrigin, worldCell,
+                    new[] { new Vector3(0,low,0), new Vector3(1,low,0), new Vector3(1,low,1), new Vector3(0,low,1) },
+                    3, sampleWorldVoxel, sampleWorldHammerState);
+                AddPolygon(vertices, uvs, triangles, localOrigin,
+                    new[] { new Vector3(0,high,1), new Vector3(1,high,1), new Vector3(1,high,0), new Vector3(0,high,0) });
+                AddBoundaryPolygon(vertices, uvs, triangles, localOrigin, worldCell,
+                    new[] { new Vector3(1,low,0), new Vector3(1,high,0), new Vector3(1,high,1), new Vector3(1,low,1) },
+                    0, sampleWorldVoxel, sampleWorldHammerState);
+                AddBoundaryPolygon(vertices, uvs, triangles, localOrigin, worldCell,
+                    new[] { new Vector3(0,low,1), new Vector3(0,high,1), new Vector3(0,high,0), new Vector3(0,low,0) },
+                    1, sampleWorldVoxel, sampleWorldHammerState);
+                AddBoundaryPolygon(vertices, uvs, triangles, localOrigin, worldCell,
+                    new[] { new Vector3(1,low,1), new Vector3(1,high,1), new Vector3(0,high,1), new Vector3(0,low,1) },
+                    4, sampleWorldVoxel, sampleWorldHammerState);
+                AddBoundaryPolygon(vertices, uvs, triangles, localOrigin, worldCell,
+                    new[] { new Vector3(0,low,0), new Vector3(0,high,0), new Vector3(1,high,0), new Vector3(1,low,0) },
+                    5, sampleWorldVoxel, sampleWorldHammerState);
+                return;
+            }
+
+            int quarterTurns = state switch
+            {
+                VoxelHammerState.RampEast => 1,
+                VoxelHammerState.RampSouth => 2,
+                VoxelHammerState.RampWest => 3,
+                _ => 0
+            };
+
+            AddRampBoundary(vertices, uvs, triangles, localOrigin, worldCell,
+                new[] { new Vector3(0,0,0), new Vector3(1,0,0),
+                        new Vector3(1,0,1), new Vector3(0,0,1) },
+                3, quarterTurns, sampleWorldVoxel, sampleWorldHammerState);
+            AddRampBoundary(vertices, uvs, triangles, localOrigin, worldCell,
+                new[] { new Vector3(0,0,1), new Vector3(1,0,1),
+                        new Vector3(1,1,1), new Vector3(0,1,1) },
+                4, quarterTurns, sampleWorldVoxel, sampleWorldHammerState);
+            AddRampBoundary(vertices, uvs, triangles, localOrigin, worldCell,
+                new[] { new Vector3(0,0,0), new Vector3(0,0,1),
+                        new Vector3(0,1,1) },
+                1, quarterTurns, sampleWorldVoxel, sampleWorldHammerState);
+            AddRampBoundary(vertices, uvs, triangles, localOrigin, worldCell,
+                new[] { new Vector3(1,0,0), new Vector3(1,1,1),
+                        new Vector3(1,0,1) },
+                0, quarterTurns, sampleWorldVoxel, sampleWorldHammerState);
+            AddRampBoundary(vertices, uvs, triangles, localOrigin, worldCell,
+                new[] { new Vector3(0,0,0), new Vector3(0,1,1),
+                        new Vector3(1,1,1), new Vector3(1,0,0) },
+                -1, quarterTurns, sampleWorldVoxel, sampleWorldHammerState);
+        }
+
+        private static void AddRampBoundary(
+            List<Vector3> vertices, List<Vector2> uvs, List<int> triangles,
+            Vector3 origin, Vector3Int worldCell, Vector3[] polygon,
+            int boundaryDir, int quarterTurns,
+            Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
+        {
+            Vector3[] rotated = RotateRampPolygon(polygon, quarterTurns);
+            int rotatedBoundary = boundaryDir < 0 ? -1 : RotateFaceIndex(boundaryDir, quarterTurns);
+            AddBoundaryPolygon(vertices, uvs, triangles, origin, worldCell, rotated,
+                rotatedBoundary, sampleWorldVoxel, sampleWorldHammerState);
+        }
+
+        private static Vector3[] RotateRampPolygon(Vector3[] polygon, VoxelHammerState state)
+        {
+            int turns = state switch
+            {
+                VoxelHammerState.RampEast => 1,
+                VoxelHammerState.RampSouth => 2,
+                VoxelHammerState.RampWest => 3,
+                _ => 0
+            };
+            return RotateRampPolygon(polygon, turns);
+        }
+
+        private static Vector3[] RotateRampPolygon(Vector3[] polygon, int quarterTurns)
+        {
+            if (quarterTurns == 0)
+                return polygon;
+
+            var result = new Vector3[polygon.Length];
+            for (int i = 0; i < polygon.Length; i++)
+            {
+                Vector3 p = polygon[i] - new Vector3(0.5f, 0.5f, 0.5f);
+                for (int turn = 0; turn < quarterTurns; turn++)
+                    p = new Vector3(p.z, p.y, -p.x);
+                result[i] = p + new Vector3(0.5f, 0.5f, 0.5f);
+            }
+            return result;
+        }
+
+        private static int RotateFaceIndex(int face, int quarterTurns)
+        {
+            Vector3 direction = FaceDirections[face];
+            for (int i = 0; i < quarterTurns; i++)
+                direction = new Vector3(direction.z, direction.y, -direction.x);
+
+            for (int i = 0; i < FaceDirections.Length; i++)
+                if (FaceDirections[i] == new Vector3Int(
+                    Mathf.RoundToInt(direction.x), Mathf.RoundToInt(direction.y), Mathf.RoundToInt(direction.z)))
+                    return i;
+            return face;
+        }
+
+        private static void AddBoundaryPolygon(
+            List<Vector3> vertices, List<Vector2> uvs, List<int> triangles,
+            Vector3 origin, Vector3Int worldCell, Vector3[] polygon, int boundaryDir,
+            Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
+        {
+            if (boundaryDir >= 0)
+            {
+                Vector3Int neighborPosition = worldCell + FaceDirections[boundaryDir];
+                VoxelType neighbor = sampleWorldVoxel(neighborPosition);
+                if (VoxelConstants.IsSolid(neighbor) &&
+                    (IsStandaloneFactoryModel(neighbor) ||
+                     sampleWorldHammerState(neighborPosition) == VoxelHammerState.FullBlock))
+                    return;
+            }
+            AddPolygon(vertices, uvs, triangles, origin, polygon);
+        }
+
+        private static void AddPolygon(
+            List<Vector3> vertices, List<Vector2> uvs, List<int> triangles,
+            Vector3 origin, Vector3[] polygon)
+        {
+            if (polygon == null || polygon.Length < 3)
+                return;
+
+            Vector3 normal = Vector3.Cross(polygon[1] - polygon[0], polygon[2] - polygon[0]).normalized;
+            bool useXz = Mathf.Abs(normal.y) >= Mathf.Abs(normal.x) &&
+                         Mathf.Abs(normal.y) >= Mathf.Abs(normal.z);
+            bool useZy = Mathf.Abs(normal.x) > Mathf.Abs(normal.z) &&
+                         Mathf.Abs(normal.x) > Mathf.Abs(normal.y);
+            int first = vertices.Count;
+
+            for (int i = 0; i < polygon.Length; i++)
+            {
+                Vector3 point = polygon[i];
+                vertices.Add(origin + point);
+                uvs.Add(useXz ? new Vector2(point.x, point.z) :
+                    (useZy ? new Vector2(point.z, point.y) : new Vector2(point.x, point.y)));
+            }
+
+            for (int i = 1; i < polygon.Length - 1; i++)
+            {
+                triangles.Add(first);
+                triangles.Add(first + i);
+                triangles.Add(first + i + 1);
+            }
+        }
+
         private static void AddFace(
             List<Vector3> vertices,
             List<Vector2> uvs,
@@ -199,13 +419,11 @@ namespace Reclaim.VoxelWorld
         {
             int first = vertices.Count;
             Vector3[] corners = FaceCorners[faceIndex];
-
             for (int i = 0; i < 4; i++)
             {
                 vertices.Add(origin + corners[i]);
                 uvs.Add(FaceUvs[i]);
             }
-
             triangles.Add(first);
             triangles.Add(first + 1);
             triangles.Add(first + 2);
