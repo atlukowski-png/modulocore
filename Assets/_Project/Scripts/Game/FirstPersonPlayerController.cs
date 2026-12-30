@@ -1,5 +1,7 @@
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.Rendering;
 using Reclaim.FactorySim;
 using Reclaim.VoxelWorld;
 
@@ -48,6 +50,10 @@ namespace Reclaim.Game
         private Quaternion _cameraLocalRotationBeforeBuild;
         private Vector3 _buildCameraFocus;
         private float _buildCameraZoom = 16f;
+        private GameObject _placementGhost;
+        private ItemKind _placementGhostItem = ItemKind.None;
+        private CardinalDir _placementGhostFacing = CardinalDir.North;
+        private bool _placementGhostIsFactory;
 
         public bool IsFactoryBuildMode => _factoryBuildMode;
 
@@ -78,6 +84,7 @@ namespace Reclaim.Game
             if (_inventoryUI != null && _inventoryUI.IsOpen)
             {
                 _verticalVelocity = 0f;
+                ClearPlacementGhost();
                 return;
             }
 
@@ -98,6 +105,7 @@ namespace Reclaim.Game
             if (_factoryBuildMode)
             {
                 HandleFactoryBuildModeInput(keyboard, mouse);
+                UpdatePlacementGhost();
                 return;
             }
 
@@ -123,11 +131,16 @@ namespace Reclaim.Game
             }
 
             if (keyboard != null && keyboard.rKey.wasPressedThisFrame &&
-                _factoryController != null && _inventory != null &&
-                _factoryController.IsFactoryItem(_inventory.SelectedItem))
+                _factoryController != null && _world != null && _viewCamera != null)
             {
-                _factoryController.RotateSelectedFacing();
+                Ray rotateRay = new Ray(_viewCamera.transform.position, _viewCamera.transform.forward);
+                if (_world.RaycastVoxels(rotateRay, interactionReach,
+                    out Vector3Int hitPosition, out _, out _, out _))
+                    _factoryController.TryRotateFactoryBlock(hitPosition);
             }
+
+            if (keyboard != null && keyboard.hKey.wasPressedThisFrame)
+                TryHammerTarget();
 
             bool pistolEquipped = _inventory != null &&
                                   _inventory.SelectedItem == ItemKind.Glock9mm;
@@ -141,6 +154,7 @@ namespace Reclaim.Game
             }
 
             HandleMovement(keyboard);
+            UpdatePlacementGhost();
         }
 
         private void EnterFactoryBuildMode()
@@ -219,9 +233,9 @@ namespace Reclaim.Game
             else if (keyboard.pageDownKey.wasPressedThisFrame)
                 _factoryController.SelectLayer(_factoryController.SelectedLayer - 1);
 
-            if (keyboard.rKey.wasPressedThisFrame && _inventory != null &&
-                _factoryController.IsFactoryItem(_inventory.SelectedItem))
-                _factoryController.RotateSelectedFacing();
+            if (keyboard.rKey.wasPressedThisFrame && mouse != null &&
+                TryGetBuildCell(mouse, out Vector3Int rotatePosition))
+                _factoryController.TryRotateFactoryBlock(rotatePosition);
 
             Vector2 pan = Vector2.zero;
             if (keyboard.wKey.isPressed || keyboard.upArrowKey.isPressed) pan.y += 1f;
@@ -246,6 +260,8 @@ namespace Reclaim.Game
                     TryPlaceFactoryBlockAtCursor(mouse);
                 else if (mouse.rightButton.wasPressedThisFrame)
                     TryRemoveFactoryBlockAtCursor(mouse);
+                else if (mouse.middleButton.wasPressedThisFrame)
+                    TryHammerBuildCell(mouse);
             }
             else
             {
@@ -296,8 +312,9 @@ namespace Reclaim.Game
                 !TryGetBuildCell(mouse, out Vector3Int position))
                 return;
 
-            if (!_factoryController.TryPlaceFactoryBlock(
-                position, voxel, _factoryController.SelectedFacing))
+            CardinalDir facing = _factoryController.GetFacingTowardPlayer(
+                transform.position, position);
+            if (!_factoryController.TryPlaceFactoryBlock(position, voxel, facing))
                 return;
 
             if (!_inventory.TryConsumeSelected(1))
@@ -377,6 +394,10 @@ namespace Reclaim.Game
             {
                 TryPlaceSelectedBlock();
             }
+            else if (mouse.middleButton.wasPressedThisFrame)
+            {
+                TryHammerTarget();
+            }
         }
 
         private void TryDig()
@@ -407,6 +428,45 @@ namespace Reclaim.Game
             }
         }
 
+        private void TryHammerTarget()
+        {
+            if (_world == null || _viewCamera == null)
+                return;
+
+            Ray ray = new Ray(_viewCamera.transform.position, _viewCamera.transform.forward);
+            if (!_world.RaycastVoxels(ray, interactionReach,
+                out Vector3Int position, out _, out _, out _))
+                return;
+
+            VoxelType voxel = _world.GetVoxel(position);
+            if (!VoxelConstants.IsSolid(voxel) ||
+                FactoryGridController.TryGetBuildingType(voxel, out _))
+                return;
+
+            VoxelHammerState current = _world.GetHammerState(position);
+            VoxelHammerState next = (VoxelHammerState)(
+                ((int)current + 1) % ((int)VoxelHammerState.RampWest + 1));
+            if (_world.TrySetHammerState(position, next))
+                _world.SaveNow();
+        }
+
+        private void TryHammerBuildCell(Mouse mouse)
+        {
+            if (_world == null || !TryGetBuildCell(mouse, out Vector3Int position))
+                return;
+
+            VoxelType voxel = _world.GetVoxel(position);
+            if (!VoxelConstants.IsSolid(voxel) ||
+                FactoryGridController.TryGetBuildingType(voxel, out _))
+                return;
+
+            VoxelHammerState current = _world.GetHammerState(position);
+            VoxelHammerState next = (VoxelHammerState)(
+                ((int)current + 1) % ((int)VoxelHammerState.RampWest + 1));
+            if (_world.TrySetHammerState(position, next))
+                _world.SaveNow();
+        }
+
         private void TryPlaceSelectedBlock()
         {
             if (_inventory == null || _inventory.SelectedStack.IsEmpty ||
@@ -435,9 +495,11 @@ namespace Reclaim.Game
             bool factoryItem = _factoryController != null &&
                                _factoryController.IsFactoryItem(_inventory.SelectedItem);
 
+            CardinalDir facing = factoryItem
+                ? _factoryController.GetFacingTowardPlayer(transform.position, targetPosition)
+                : CardinalDir.North;
             bool placed = factoryItem
-                ? _factoryController.TryPlaceFactoryBlock(
-                    targetPosition, voxel, _factoryController.SelectedFacing)
+                ? _factoryController.TryPlaceFactoryBlock(targetPosition, voxel, facing)
                 : _world.TrySetVoxel(targetPosition, voxel);
 
             if (!placed)
@@ -445,6 +507,156 @@ namespace Reclaim.Game
 
             if (!_inventory.TryConsumeSelected(1))
                 _world.TrySetVoxel(targetPosition, VoxelType.Air);
+        }
+
+        private void UpdatePlacementGhost()
+        {
+            if (_inventory == null || _viewCamera == null || _world == null ||
+                _inventory.SelectedStack.IsEmpty ||
+                !ItemCatalog.TryGetVoxelType(_inventory.SelectedItem, out VoxelType voxel))
+            {
+                ClearPlacementGhost();
+                return;
+            }
+
+            bool isFactory = _factoryController != null &&
+                             _factoryController.IsFactoryItem(_inventory.SelectedItem);
+            Vector3Int target;
+            bool valid;
+
+            if (_factoryBuildMode)
+            {
+                Mouse mouse = Mouse.current;
+                if (!isFactory || mouse == null || !TryGetBuildCell(mouse, out target))
+                {
+                    ClearPlacementGhost();
+                    return;
+                }
+                valid = _factoryController.CanPlaceFactoryBlock(target, voxel);
+            }
+            else
+            {
+                Ray ray = new Ray(_viewCamera.transform.position, _viewCamera.transform.forward);
+                if (!_world.RaycastVoxels(ray, interactionReach,
+                    out _, out target, out _, out _))
+                {
+                    ClearPlacementGhost();
+                    return;
+                }
+
+                valid = _world.IsChunkLoadedAt(target) &&
+                        _world.GetVoxel(target) == VoxelType.Air;
+                if (isFactory)
+                    valid &= _factoryController.CanPlaceFactoryBlock(target, voxel);
+                if (_characterController != null)
+                {
+                    Bounds bounds = new Bounds(target + Vector3.one * 0.5f, Vector3.one);
+                    valid &= !_characterController.bounds.Intersects(bounds);
+                }
+            }
+
+            if (!valid)
+            {
+                ClearPlacementGhost();
+                return;
+            }
+
+            CardinalDir facing = isFactory
+                ? _factoryController.GetFacingTowardPlayer(transform.position, target)
+                : CardinalDir.North;
+
+            if (_placementGhost == null ||
+                _placementGhostItem != _inventory.SelectedItem ||
+                _placementGhostIsFactory != isFactory ||
+                (isFactory && _placementGhostFacing != facing))
+            {
+                ClearPlacementGhost();
+                _placementGhost = isFactory
+                    ? _factoryController.CreatePlacementGhost(voxel, facing)
+                    : CreateBlockPlacementGhost(_inventory.SelectedItem);
+                _placementGhostItem = _inventory.SelectedItem;
+                _placementGhostIsFactory = isFactory;
+                _placementGhostFacing = facing;
+                if (_placementGhost == null)
+                    return;
+            }
+
+            _placementGhost.transform.position =
+                new Vector3(target.x + 0.5f, target.y + 0.5f, target.z + 0.5f);
+            _placementGhost.SetActive(true);
+        }
+
+        private GameObject CreateBlockPlacementGhost(ItemKind item)
+        {
+            GameObject ghost = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            ghost.name = "Block Placement Ghost";
+            ghost.transform.localScale = Vector3.one * 0.8f;
+
+            Collider collider = ghost.GetComponent<Collider>();
+            if (collider != null)
+            {
+                collider.enabled = false;
+                Destroy(collider);
+            }
+
+            Shader shader = Shader.Find("Universal Render Pipeline/Lit");
+            if (shader == null) shader = Shader.Find("Standard");
+            if (shader == null) shader = Shader.Find("Hidden/InternalErrorShader");
+            Color color = ItemCatalog.GetColor(item);
+            if (color == Color.clear)
+                color = Color.white;
+            color.a = 0.5f;
+
+            var material = new Material(shader)
+            {
+                name = "Placement Ghost " + item,
+                color = color
+            };
+            ConfigureTransparentMaterial(material, color);
+            Renderer renderer = ghost.GetComponent<Renderer>();
+            renderer.sharedMaterial = material;
+            renderer.shadowCastingMode = ShadowCastingMode.Off;
+            renderer.receiveShadows = false;
+            return ghost;
+        }
+
+        private static void ConfigureTransparentMaterial(Material material, Color color)
+        {
+            if (material == null)
+                return;
+            material.color = color;
+            if (material.HasProperty("_BaseColor"))
+                material.SetColor("_BaseColor", color);
+            if (material.HasProperty("_Surface"))
+                material.SetFloat("_Surface", 1f);
+            if (material.HasProperty("_SrcBlend"))
+                material.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+            if (material.HasProperty("_DstBlend"))
+                material.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
+            if (material.HasProperty("_ZWrite"))
+                material.SetInt("_ZWrite", 0);
+            material.DisableKeyword("_ALPHATEST_ON");
+            material.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            material.renderQueue = (int)RenderQueue.Transparent;
+        }
+
+        private void ClearPlacementGhost()
+        {
+            if (_placementGhost != null)
+            {
+                Renderer[] renderers = _placementGhost.GetComponentsInChildren<Renderer>(true);
+                for (int i = 0; i < renderers.Length; i++)
+                {
+                    Material material = renderers[i].sharedMaterial;
+                    if (material != null)
+                        Destroy(material);
+                }
+                Destroy(_placementGhost);
+            }
+
+            _placementGhost = null;
+            _placementGhostItem = ItemKind.None;
+            _placementGhostIsFactory = false;
         }
 
         private void DrawFactoryGridOverlay()
@@ -526,10 +738,10 @@ namespace Reclaim.Game
                   "  x" + _inventory.SelectedStack.Count
                 : "No item selected";
             GUI.Label(new Rect(28f, 43f, 500f, 20f),
-                "Selected: " + selected + "    Facing: " + _factoryController.SelectedFacing,
+                "Selected: " + selected + "    New machine output faces you",
                 GUI.skin.label);
             GUI.Label(new Rect(28f, 66f, 520f, 26f),
-                "WASD: pan   Wheel: zoom   PgUp/PgDn: layer   R: rotate   Left: place   Right: remove   B/Esc: exit",
+                "WASD: pan   Wheel: zoom   PgUp/PgDn: layer   Aim + R: rotate   Left: place   Right: remove   Middle: hammer   B/Esc: exit",
                 GUI.skin.label);
 
             GUI.color = new Color(0.025f, 0.035f, 0.045f, 0.82f);
@@ -554,14 +766,14 @@ namespace Reclaim.Game
                 return;
 
             GUI.color = new Color(0.95f, 0.80f, 0.42f);
-            GUI.Label(new Rect(16f, 42f, 360f, 22f),
-                "Machine output facing: " + _factoryController.SelectedFacing +
-                "  (R to rotate)", GUI.skin.label);
+            GUI.Label(new Rect(16f, 42f, 420f, 22f),
+                "Output faces you on placement. Aim at a machine and press R to rotate.", GUI.skin.label);
             GUI.color = Color.white;
         }
 
         private void OnDisable()
         {
+            ClearPlacementGhost();
             if (_factoryBuildMode)
                 ExitFactoryBuildMode();
 
