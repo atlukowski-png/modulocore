@@ -42,6 +42,51 @@ namespace Reclaim.VoxelWorld
             new[] { new Vector3(0,0,0), new Vector3(0,1,0), new Vector3(1,1,0), new Vector3(1,0,0) }
         };
 
+        /// <summary>
+        /// Reusable main-thread scratch storage. Unity Mesh setters copy the supplied
+        /// lists into native mesh buffers, so these managed lists can be cleared and
+        /// reused for the next sequential chunk build instead of allocating per chunk.
+        /// </summary>
+        private sealed class MeshBuildBuffers
+        {
+            public readonly List<Vector3> Vertices;
+            public readonly List<Vector2> Uvs;
+            public readonly List<Vector3> Normals;
+            public readonly List<Vector4> Tangents;
+            public readonly List<int>[] TrianglesByMaterial;
+            public readonly List<int> Triangles;
+
+            public MeshBuildBuffers(int materialCount, int vertexCapacity, int triangleCapacity)
+            {
+                Vertices = new List<Vector3>(vertexCapacity);
+                Uvs = new List<Vector2>(vertexCapacity);
+                Normals = new List<Vector3>(vertexCapacity);
+                Tangents = new List<Vector4>(vertexCapacity);
+                TrianglesByMaterial = new List<int>[materialCount];
+                for (int i = 0; i < materialCount; i++)
+                    TrianglesByMaterial[i] = new List<int>(triangleCapacity);
+                Triangles = new List<int>(triangleCapacity);
+            }
+
+            public void Clear()
+            {
+                Vertices.Clear();
+                Uvs.Clear();
+                Normals.Clear();
+                Tangents.Clear();
+                Triangles.Clear();
+                for (int i = 0; i < TrianglesByMaterial.Length; i++)
+                    TrianglesByMaterial[i].Clear();
+            }
+        }
+
+        private static readonly MeshBuildBuffers TerrainBuffers =
+            new MeshBuildBuffers(14, 8192, 512);
+        private static readonly MeshBuildBuffers LayerSliceBuffers =
+            new MeshBuildBuffers(15, 2048, 128);
+        private static readonly MeshBuildBuffers WaterBuffers =
+            new MeshBuildBuffers(1, 2048, 1536);
+
         private static readonly Vector3[][] ShapeCornerCache = BuildShapeCornerCache();
 
         private static Vector3[][] BuildShapeCornerCache()
@@ -77,13 +122,12 @@ namespace Reclaim.VoxelWorld
             if (sampleWorldVoxel == null) throw new ArgumentNullException(nameof(sampleWorldVoxel));
             if (sampleWorldHammerState == null) throw new ArgumentNullException(nameof(sampleWorldHammerState));
 
-            var vertices = new List<Vector3>(8192);
-            var uvs = new List<Vector2>(8192);
-            var normals = new List<Vector3>(8192);
-            var tangents = new List<Vector4>(8192);
-            var trianglesByMaterial = new List<int>[14];
-            for (int i = 0; i < trianglesByMaterial.Length; i++)
-                trianglesByMaterial[i] = new List<int>(512);
+            TerrainBuffers.Clear();
+            List<Vector3> vertices = TerrainBuffers.Vertices;
+            List<Vector2> uvs = TerrainBuffers.Uvs;
+            List<Vector3> normals = TerrainBuffers.Normals;
+            List<Vector4> tangents = TerrainBuffers.Tangents;
+            List<int>[] trianglesByMaterial = TerrainBuffers.TrianglesByMaterial;
 
             Vector3Int origin = chunk.WorldOrigin;
             for (int y = 0; y < VoxelConstants.ChunkSize; y++)
@@ -136,13 +180,12 @@ namespace Reclaim.VoxelWorld
         {
             if (chunk == null) throw new ArgumentNullException(nameof(chunk));
 
-            var vertices = new List<Vector3>(2048);
-            var uvs = new List<Vector2>(2048);
-            var normals = new List<Vector3>(2048);
-            var tangents = new List<Vector4>(2048);
-            var trianglesByMaterial = new List<int>[15];
-            for (int i = 0; i < trianglesByMaterial.Length; i++)
-                trianglesByMaterial[i] = new List<int>(128);
+            LayerSliceBuffers.Clear();
+            List<Vector3> vertices = LayerSliceBuffers.Vertices;
+            List<Vector2> uvs = LayerSliceBuffers.Uvs;
+            List<Vector3> normals = LayerSliceBuffers.Normals;
+            List<Vector4> tangents = LayerSliceBuffers.Tangents;
+            List<int>[] trianglesByMaterial = LayerSliceBuffers.TrianglesByMaterial;
 
             Vector3Int origin = chunk.WorldOrigin;
             int localY = worldY - origin.y;
@@ -209,11 +252,12 @@ namespace Reclaim.VoxelWorld
             if (chunk == null) throw new ArgumentNullException(nameof(chunk));
             if (sampleWorldVoxel == null) throw new ArgumentNullException(nameof(sampleWorldVoxel));
 
-            var vertices = new List<Vector3>(2048);
-            var uvs = new List<Vector2>(2048);
-            var normals = new List<Vector3>(2048);
-            var tangents = new List<Vector4>(2048);
-            var triangles = new List<int>(1536);
+            WaterBuffers.Clear();
+            List<Vector3> vertices = WaterBuffers.Vertices;
+            List<Vector2> uvs = WaterBuffers.Uvs;
+            List<Vector3> normals = WaterBuffers.Normals;
+            List<Vector4> tangents = WaterBuffers.Tangents;
+            List<int> triangles = WaterBuffers.Triangles;
             Vector3Int origin = chunk.WorldOrigin;
 
             for (int y = 0; y < VoxelConstants.ChunkSize; y++)

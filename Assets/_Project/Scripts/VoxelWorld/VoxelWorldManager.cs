@@ -74,6 +74,7 @@ namespace Reclaim.VoxelWorld
             public MeshFilter MeshFilter;
             public MeshRenderer MeshRenderer;
             public MeshCollider MeshCollider;
+            public GameObject WaterRoot;
             public MeshFilter WaterMeshFilter;
             public MeshRenderer WaterMeshRenderer;
         }
@@ -682,13 +683,8 @@ namespace Reclaim.VoxelWorld
                 MeshCollider = root.AddComponent<MeshCollider>()
             };
 
-            var waterRoot = new GameObject("Water Surface");
-            waterRoot.transform.SetParent(root.transform, false);
-            render.WaterMeshFilter = waterRoot.AddComponent<MeshFilter>();
-            render.WaterMeshRenderer = waterRoot.AddComponent<MeshRenderer>();
-            render.WaterMeshRenderer.sharedMaterial = _materials[14];
-            render.WaterMeshRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            render.WaterMeshRenderer.receiveShadows = false;
+            // Most generated chunks are dry. Create the water child only when a
+            // water voxel is actually present and exposed during a mesh rebuild.
             render.MeshRenderer.sharedMaterials = _materials;
             return render;
         }
@@ -706,12 +702,34 @@ namespace Reclaim.VoxelWorld
                 ? null : ChunkMesher.BuildWater(chunk, GetVoxel);
 
             Mesh oldMesh = render.MeshFilter.sharedMesh;
-            Mesh oldWaterMesh = render.WaterMeshFilter.sharedMesh;
+            Mesh oldWaterMesh = render.WaterMeshFilter != null
+                ? render.WaterMeshFilter.sharedMesh : null;
             render.MeshFilter.sharedMesh = newMesh;
             render.MeshCollider.sharedMesh = null;
             render.MeshCollider.sharedMesh = newMesh;
-            render.WaterMeshFilter.sharedMesh = newWaterMesh;
-            render.WaterMeshRenderer.enabled = !_factoryLayerViewActive && newWaterMesh != null;
+
+            if (newWaterMesh != null)
+            {
+                if (render.WaterRoot == null)
+                {
+                    render.WaterRoot = new GameObject("Water Surface");
+                    render.WaterRoot.transform.SetParent(render.Root.transform, false);
+                    render.WaterMeshFilter = render.WaterRoot.AddComponent<MeshFilter>();
+                    render.WaterMeshRenderer = render.WaterRoot.AddComponent<MeshRenderer>();
+                    render.WaterMeshRenderer.sharedMaterial = _materials[14];
+                    render.WaterMeshRenderer.shadowCastingMode =
+                        UnityEngine.Rendering.ShadowCastingMode.Off;
+                    render.WaterMeshRenderer.receiveShadows = false;
+                }
+
+                render.WaterMeshFilter.sharedMesh = newWaterMesh;
+                render.WaterMeshRenderer.enabled = true;
+            }
+            else if (render.WaterMeshFilter != null)
+            {
+                render.WaterMeshFilter.sharedMesh = null;
+                render.WaterMeshRenderer.enabled = false;
+            }
 
             if (oldMesh != null)
                 Destroy(oldMesh);
