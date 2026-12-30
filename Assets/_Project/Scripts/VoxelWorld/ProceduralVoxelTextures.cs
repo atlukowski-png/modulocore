@@ -49,7 +49,7 @@ namespace Reclaim.VoxelWorld
                 filterMode = FilterMode.Trilinear,
                 anisoLevel = 4
             };
-            float offset = seed * 0.019f + style * 23.71f;
+            float offset = GetSeedOffset(seed, style);
             var heights = new float[size * size];
             var pixels = new Color32[size * size];
 
@@ -184,7 +184,7 @@ namespace Reclaim.VoxelWorld
             };
 
             var pixels = new Color32[size * size];
-            float seedOffset = seed * 0.019f + style * 23.71f;
+            float seedOffset = GetSeedOffset(seed, style);
 
             for (int y = 0; y < size; y++)
             for (int x = 0; x < size; x++)
@@ -387,6 +387,24 @@ namespace Reclaim.VoxelWorld
         }
 
         // Blend translated Perlin samples so opposite texture edges meet at the same value.
+        /// <summary>
+        /// Converts any 32-bit world seed into a bounded, well-resolved Perlin coordinate.
+        /// Raw large seeds lose fractional float precision and flatten generated texture maps.
+        /// </summary>
+        private static float GetSeedOffset(int seed, int style)
+        {
+            unchecked
+            {
+                uint hash = (uint)seed ^ ((uint)(style + 1) * 0x9E3779B9u);
+                hash ^= hash >> 16;
+                hash *= 0x7FEB352Du;
+                hash ^= hash >> 15;
+                hash *= 0x846CA68Bu;
+                hash ^= hash >> 16;
+                return (hash & 0x00FFFFFFu) / 1048576f;
+            }
+        }
+
         private static float TileNoise(
             float u, float v, float frequencyX, float frequencyY, float offset)
         {

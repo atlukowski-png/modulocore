@@ -103,6 +103,7 @@ namespace Reclaim.VoxelWorld
             for (int i = 0; i < trianglesByMaterial.Length; i++)
                 mesh.SetTriangles(trianglesByMaterial[i], i, false);
             mesh.RecalculateNormals();
+            mesh.RecalculateTangents();
             mesh.RecalculateBounds();
             return mesh;
         }
@@ -165,6 +166,7 @@ namespace Reclaim.VoxelWorld
             for (int i = 0; i < trianglesByMaterial.Length; i++)
                 mesh.SetTriangles(trianglesByMaterial[i], i, false);
             mesh.RecalculateNormals();
+            mesh.RecalculateTangents();
             mesh.RecalculateBounds();
             return mesh;
         }
@@ -217,6 +219,7 @@ namespace Reclaim.VoxelWorld
             mesh.SetUVs(0, uvs);
             mesh.SetTriangles(triangles, 0, false);
             mesh.RecalculateNormals();
+            mesh.RecalculateTangents();
             mesh.RecalculateBounds();
             return mesh;
         }
@@ -485,27 +488,27 @@ namespace Reclaim.VoxelWorld
         // shapes; no area comparison or diagonal search runs during meshing.
         private static readonly ushort[] QuadTriangulationFlagsByShape =
         {
-            0x114, 0x114, 0x114, 0x91a, 0xa18, 0x20a, 0xa16, 0x21a, 0xa16,
-            0x95a, 0xa18, 0x206, 0x916, 0x908, 0x218, 0xa0a, 0xa1a, 0xa0a,
-            0xa1a, 0x256, 0x916, 0x958, 0x218, 0xa5a, 0xa1a, 0xa5a, 0xa1a,
-            0xa1a, 0xa0a, 0xa0a, 0xa1a, 0x20a, 0x20a, 0xa1a, 0x21a, 0x20a,
-            0xa0a, 0xa0a, 0xa0a, 0xa18, 0x218, 0x208, 0xa18, 0x208, 0x218,
-            0xa0a, 0xa0a, 0xa0a, 0xa08, 0x208, 0x218, 0xa18, 0x218, 0x218,
-            0xa1a, 0xa16, 0xa06, 0xa1a, 0x206, 0x206, 0xa1a, 0x216, 0x206,
-            0x91a, 0x916, 0x906, 0x908, 0x114, 0x104, 0x918, 0x114, 0x104,
-            0x90a, 0x916, 0x916, 0x918, 0x104, 0x104, 0x908, 0x114, 0x114,
-            0xa1a, 0xa16, 0xa16, 0xa1a, 0x216, 0x206, 0xa1a, 0x206, 0x206,
-            0x91a, 0x916, 0x916, 0x918, 0x114, 0x114, 0x908, 0x114, 0x104,
-            0x91a, 0x916, 0x916, 0x908, 0x114, 0x114, 0x908, 0x104, 0x114,
-            0x114, 0x150, 0x958, 0x115, 0x151, 0x959, 0x916, 0x912, 0x95a,
-            0x154, 0x150, 0x958, 0x114, 0x110, 0x958, 0x916, 0x952, 0x91a,
-            0x256, 0x252, 0xa5a, 0x256, 0x252, 0xa1a, 0xa16, 0xa12, 0xa1a,
-            0x114, 0x114, 0x958, 0x115, 0x155, 0x959, 0x916, 0x916, 0x95a,
-            0x114, 0x114, 0x958, 0x154, 0x114, 0x958, 0x916, 0x916, 0x95a,
-            0x256, 0x216, 0xa1a, 0x216, 0x256, 0xa5a, 0xa56, 0xa16, 0xa1a,
-            0x218, 0x218, 0xa18, 0x219, 0x219, 0xa59, 0xa1a, 0xa5a, 0xa5a,
-            0x218, 0x218, 0xa18, 0x218, 0x218, 0xa18, 0xa5a, 0xa1a, 0xa5a,
-            0x21a, 0x21a, 0xa1a, 0x25a, 0x21a, 0xa1a, 0xa5a, 0xa5a, 0xa1a
+            0x114, 0x114, 0x114, 0x911, 0x418, 0x204, 0x116, 0x214, 0x116,
+            0x951, 0x418, 0x104, 0x115, 0x500, 0x014, 0x206, 0x912, 0x809,
+            0x618, 0x154, 0x115, 0x550, 0x014, 0x256, 0x912, 0x859, 0x618,
+            0xa1a, 0x206, 0x206, 0x618, 0x204, 0x204, 0x618, 0x214, 0x204,
+            0x809, 0x005, 0x005, 0x418, 0x014, 0x004, 0x418, 0x004, 0x014,
+            0x809, 0x005, 0x005, 0x408, 0x004, 0x014, 0x418, 0x014, 0x014,
+            0x912, 0x116, 0x106, 0x510, 0x104, 0x104, 0x510, 0x114, 0x104,
+            0x911, 0x115, 0x105, 0x500, 0x114, 0x104, 0x510, 0x114, 0x104,
+            0x901, 0x115, 0x115, 0x510, 0x104, 0x104, 0x500, 0x114, 0x114,
+            0x912, 0x116, 0x116, 0x510, 0x114, 0x104, 0x510, 0x104, 0x104,
+            0x911, 0x115, 0x115, 0x510, 0x114, 0x114, 0x500, 0x114, 0x104,
+            0x911, 0x115, 0x115, 0x500, 0x114, 0x114, 0x500, 0x104, 0x114,
+            0x114, 0x150, 0x550, 0x115, 0x151, 0x551, 0x115, 0x111, 0x951,
+            0x154, 0x150, 0x550, 0x114, 0x110, 0x550, 0x115, 0x151, 0x911,
+            0x154, 0x150, 0x550, 0x154, 0x150, 0x510, 0x116, 0x112, 0x912,
+            0x114, 0x114, 0x550, 0x115, 0x155, 0x551, 0x115, 0x115, 0x951,
+            0x114, 0x114, 0x550, 0x154, 0x114, 0x550, 0x115, 0x115, 0x951,
+            0x154, 0x114, 0x510, 0x114, 0x154, 0x550, 0x156, 0x116, 0x912,
+            0x014, 0x014, 0x418, 0x015, 0x015, 0x459, 0x015, 0x055, 0x859,
+            0x014, 0x014, 0x418, 0x014, 0x014, 0x418, 0x055, 0x015, 0x859,
+            0x214, 0x214, 0x618, 0x254, 0x214, 0x618, 0x256, 0x256, 0xa1a
         };
 
         private static byte GetQuadTriangulationFlags(VoxelHammerState state, int face)
@@ -516,90 +519,78 @@ namespace Reclaim.VoxelWorld
                 return 0;
             return (byte)((QuadTriangulationFlagsByShape[shape] >> (face * 2)) & 0x3);
         }
+        private const float TriangleAreaEpsilonSqr = 0.0000001f;
+
         private static void AddPolygon(
             List<Vector3> vertices, List<Vector2> uvs, List<int> triangles,
             Vector3 origin, Vector3[] polygon, byte quadFlags = 0)
         {
-            if (polygon == null || polygon.Length < 3 ||
-                (polygon.Length == 4 && (quadFlags & 0x2) != 0))
+            if (polygon == null || polygon.Length < 3)
                 return;
 
-            Vector3 normal = Vector3.zero;
             if (polygon.Length == 4)
             {
-                // The diagonal is a baked shape/face rule. Only calculate a normal
-                // for UV projection; never compare possible diagonals at mesh time.
-                normal = Vector3.Cross(
-                    polygon[1] - polygon[0],
-                    ((quadFlags & 0x1) != 0 ? polygon[3] : polygon[2]) - polygon[0]);
-                if (normal.sqrMagnitude <= 0.0000001f)
+                // A ramp side can be triangular: one triangle has area while the
+                // other collapses. The baked face flag is collapsed only if neither
+                // diagonal contains any valid triangle.
+                if ((quadFlags & 0x2) != 0)
                     return;
-                normal.Normalize();
-            }
-            else
-            {
-                bool hasArea = false;
-                for (int i = 1; i < polygon.Length - 1; i++)
-                {
-                    Vector3 candidate = Vector3.Cross(
-                        polygon[i] - polygon[0],
-                        polygon[i + 1] - polygon[0]);
-                    if (candidate.sqrMagnitude <= 0.0000001f)
-                        continue;
-                    normal = candidate.normalized;
-                    hasArea = true;
-                    break;
-                }
-                if (!hasArea)
-                    return;
-            }
 
-            bool useXz = Mathf.Abs(normal.y) >= Mathf.Abs(normal.x) &&
-                         Mathf.Abs(normal.y) >= Mathf.Abs(normal.z);
-            bool useZy = Mathf.Abs(normal.x) > Mathf.Abs(normal.z) &&
-                         Mathf.Abs(normal.x) > Mathf.Abs(normal.y);
-            int first = vertices.Count;
-            for (int i = 0; i < polygon.Length; i++)
-            {
-                Vector3 point = polygon[i];
-                vertices.Add(origin + point);
-                uvs.Add(useXz ? new Vector2(point.x, point.z) :
-                    (useZy ? new Vector2(point.z, point.y) : new Vector2(point.x, point.y)));
-            }
-
-            if (polygon.Length == 4)
-            {
                 if ((quadFlags & 0x1) != 0)
                 {
-                    triangles.Add(first);
-                    triangles.Add(first + 1);
-                    triangles.Add(first + 3);
-                    triangles.Add(first + 1);
-                    triangles.Add(first + 2);
-                    triangles.Add(first + 3);
+                    AddTriangle(vertices, uvs, triangles, origin, polygon[0], polygon[1], polygon[3]);
+                    AddTriangle(vertices, uvs, triangles, origin, polygon[1], polygon[2], polygon[3]);
                 }
                 else
                 {
-                    triangles.Add(first);
-                    triangles.Add(first + 1);
-                    triangles.Add(first + 2);
-                    triangles.Add(first);
-                    triangles.Add(first + 2);
-                    triangles.Add(first + 3);
+                    AddTriangle(vertices, uvs, triangles, origin, polygon[0], polygon[1], polygon[2]);
+                    AddTriangle(vertices, uvs, triangles, origin, polygon[0], polygon[2], polygon[3]);
                 }
                 return;
             }
 
             for (int i = 1; i < polygon.Length - 1; i++)
-            {
-                if (Vector3.Cross(
-                    polygon[i] - polygon[0],
-                    polygon[i + 1] - polygon[0]).sqrMagnitude <= 0.0000001f)
-                    continue;
-                triangles.Add(first);
-                triangles.Add(first + i);
-                triangles.Add(first + i + 1);
-            }
+                AddTriangle(vertices, uvs, triangles, origin,
+                    polygon[0], polygon[i], polygon[i + 1]);
+        }
+
+        /// <summary>
+        /// Emits three private render vertices per spatial triangle. This prevents
+        /// normals and tangents from being averaged across a non-planar quad diagonal.
+        /// UV projection follows the triangle's own face normal.
+        /// </summary>
+        private static void AddTriangle(
+            List<Vector3> vertices, List<Vector2> uvs, List<int> triangles,
+            Vector3 origin, Vector3 a, Vector3 b, Vector3 c)
+        {
+            Vector3 areaNormal = Vector3.Cross(b - a, c - a);
+            if (areaNormal.sqrMagnitude <= TriangleAreaEpsilonSqr)
+                return;
+
+            Vector3 normal = areaNormal.normalized;
+            bool useXz = Mathf.Abs(normal.y) >= Mathf.Abs(normal.x) &&
+                         Mathf.Abs(normal.y) >= Mathf.Abs(normal.z);
+            bool useZy = Mathf.Abs(normal.x) > Mathf.Abs(normal.z) &&
+                         Mathf.Abs(normal.x) > Mathf.Abs(normal.y);
+
+            int first = vertices.Count;
+            vertices.Add(origin + a);
+            vertices.Add(origin + b);
+            vertices.Add(origin + c);
+            uvs.Add(ProjectUv(a, useXz, useZy));
+            uvs.Add(ProjectUv(b, useXz, useZy));
+            uvs.Add(ProjectUv(c, useXz, useZy));
+
+            triangles.Add(first);
+            triangles.Add(first + 1);
+            triangles.Add(first + 2);
+        }
+
+        private static Vector2 ProjectUv(Vector3 point, bool useXz, bool useZy)
+        {
+            if (useXz) return new Vector2(point.x, point.z);
+            if (useZy) return new Vector2(point.z, point.y);
+            return new Vector2(point.x, point.y);
         }
 
         private static bool IsStandaloneFactoryModel(VoxelType type)

@@ -741,6 +741,10 @@ namespace Reclaim.VoxelWorld
 
             _textures = ProceduralVoxelTextures.CreateDefaultSet(worldSeed, 128);
             _normalTextures = ProceduralVoxelTextures.CreateNormalSet(worldSeed, 128);
+            if (_textures == null || _textures.Length != 14 ||
+                _normalTextures == null || _normalTextures.Length != 14)
+                throw new InvalidOperationException("Procedural texture regeneration did not return all 14 albedo and normal maps.");
+            Debug.Log($"Project Reclaim: regenerated 14 albedo and 14 normal maps for world seed {worldSeed}.", this);
             _materials = new[]
             {
                 CreateMaterial(shader, "Natural Stone", _textures[0], _normalTextures[0], 1.35f, 0.04f, 0.25f),
