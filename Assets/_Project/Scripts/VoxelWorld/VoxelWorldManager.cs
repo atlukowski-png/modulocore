@@ -1471,7 +1471,6 @@ namespace Reclaim.VoxelWorld
         {
             SaveNow();
             ChunkMesher.ReleaseJobBuffers();
-            ChunkMesher.ReleaseJobBuffers();
 
             foreach (ChunkRenderData render in _renderData.Values)
             {
