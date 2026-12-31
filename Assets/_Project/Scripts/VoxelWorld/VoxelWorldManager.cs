@@ -158,6 +158,7 @@ namespace Reclaim.VoxelWorld
             public int LodLevel;
             public Vector2Int BuildCenter;
             public bool BuildReady;
+            public bool FallbackVisible;
         }
 
         private readonly struct DistantSurfaceOverrideData
@@ -1783,6 +1784,18 @@ namespace Reclaim.VoxelWorld
                 (_lastDistantAssignmentCenter != currentCenter);
             _previousDistantAssignmentCenter = _lastDistantAssignmentCenter;
 
+            // Snapshot which tiles currently contribute visible LOD coverage before
+            // changing the desired quadtree. Hidden pending replacements never become
+            // fallbacks on a later rapid player move.
+            foreach (KeyValuePair<Vector3Int, DistantTileRenderData> pair
+                in _distantTerrainTiles)
+            {
+                if (_desiredDistantTiles.Contains(pair.Key))
+                    pair.Value.FallbackVisible =
+                        pair.Value.MeshFilter != null &&
+                        pair.Value.MeshFilter.sharedMesh != null;
+            }
+
             _desiredDistantTiles.Clear();
             _priorityDistantTileQueue.Clear();
             _distantTileQueue.Clear();
@@ -2325,8 +2338,11 @@ namespace Reclaim.VoxelWorld
                 if (!_desiredDistantTiles.Contains(key))
                 {
                     bool retiring = _distantTilesToRetireSetScratch.Contains(key);
+                    if (retiring)
+                        tile.FallbackVisible = false;
                     tile.MeshRenderer.enabled =
-                        !retiring && !_factoryLayerViewActive &&
+                        !retiring && tile.FallbackVisible &&
+                        !_factoryLayerViewActive &&
                         tile.MeshFilter != null && tile.MeshFilter.sharedMesh != null;
                     continue;
                 }
@@ -2343,14 +2359,19 @@ namespace Reclaim.VoxelWorld
                     break;
                 }
 
+                tile.FallbackVisible =
+                    !blockedByFallback &&
+                    tile.MeshFilter != null &&
+                    tile.MeshFilter.sharedMesh != null;
                 tile.MeshRenderer.enabled =
-                    !blockedByFallback && !_factoryLayerViewActive &&
-                    tile.MeshFilter != null && tile.MeshFilter.sharedMesh != null;
+                    tile.FallbackVisible && !_factoryLayerViewActive;
             }
 
             // Enable replacements and disable old geometry in the same frame.
             for (int i = 0; i < _distantTilesToRemoveScratch.Count; i++)
                 DestroyDistantTile(_distantTilesToRemoveScratch[i]);
+
+            _distantTileVisibilityDirty = false;
         }
 
         private void UpdateChunkCollisionRange()
