@@ -1326,16 +1326,16 @@ namespace Reclaim.VoxelWorld
             {
                 if (!TryGetProceduralPatternCell(
                         new Vector3Int(worldX, worldY, worldZ),
-                        out ChunkData chunk00, out _, out Vector3Int local00) ||
+                        out ChunkData chunk00, out Vector3Int coordinate00, out Vector3Int local00) ||
                     !TryGetProceduralPatternCell(
                         new Vector3Int(worldX + 1, worldY, worldZ),
-                        out ChunkData chunk10, out _, out Vector3Int local10) ||
+                        out ChunkData chunk10, out Vector3Int coordinate10, out Vector3Int local10) ||
                     !TryGetProceduralPatternCell(
                         new Vector3Int(worldX, worldY, worldZ + 1),
-                        out ChunkData chunk01, out _, out Vector3Int local01) ||
+                        out ChunkData chunk01, out Vector3Int coordinate01, out Vector3Int local01) ||
                     !TryGetProceduralPatternCell(
                         new Vector3Int(worldX + 1, worldY, worldZ + 1),
-                        out ChunkData chunk11, out _, out Vector3Int local11))
+                        out ChunkData chunk11, out Vector3Int coordinate11, out Vector3Int local11))
                     continue;
 
                 bool ramp00 = IsDiagonalPatternRamp(chunk00, local00, out bool ceiling00);
@@ -1377,7 +1377,17 @@ namespace Reclaim.VoxelWorld
                 if (!_forcedRemovalVertices.Add(centerVertex))
                     continue;
 
-                ReclassifyLoadedVoxelsTouchingForcedVertex(centerVertex, loadedCoordinate);
+                ReclassifyPatternVoxelsAtForcedVertex(
+                    centerVertex,
+                    new Vector3Int(worldX, worldY, worldZ),
+                    chunk00, coordinate00, local00,
+                    new Vector3Int(worldX + 1, worldY, worldZ),
+                    chunk10, coordinate10, local10,
+                    new Vector3Int(worldX, worldY, worldZ + 1),
+                    chunk01, coordinate01, local01,
+                    new Vector3Int(worldX + 1, worldY, worldZ + 1),
+                    chunk11, coordinate11, local11,
+                    loadedCoordinate);
                 removedCount++;
             }
 
@@ -1398,30 +1408,47 @@ namespace Reclaim.VoxelWorld
             }
         }
 
-        private void ReclassifyLoadedVoxelsTouchingForcedVertex(
-            Vector3Int worldVertex, Vector3Int currentlyLoadingChunk)
+        private void ReclassifyPatternVoxelsAtForcedVertex(
+            Vector3Int forcedVertex,
+            Vector3Int world00, ChunkData chunk00, Vector3Int coordinate00, Vector3Int local00,
+            Vector3Int world10, ChunkData chunk10, Vector3Int coordinate10, Vector3Int local10,
+            Vector3Int world01, ChunkData chunk01, Vector3Int coordinate01, Vector3Int local01,
+            Vector3Int world11, ChunkData chunk11, Vector3Int coordinate11, Vector3Int local11,
+            Vector3Int currentlyLoadingChunk)
         {
-            // A lattice vertex is shared by the eight voxels in its surrounding 2x2x2.
-            for (int dy = -1; dy <= 0; dy++)
-            for (int dz = -1; dz <= 0; dz++)
-            for (int dx = -1; dx <= 0; dx++)
-            {
-                Vector3Int worldCell = worldVertex + new Vector3Int(dx, dy, dz);
-                if (!TryGetProceduralPatternCell(
-                        worldCell, out ChunkData chunk,
-                        out Vector3Int chunkCoordinate, out Vector3Int local))
-                    continue;
+            // The pattern is a horizontal 2x2. Reclassify only its four cells;
+            // the Air cell is skipped by ReclassifyPatternVoxel and stays Air.
+            if (!_forcedRemovalVertices.Contains(forcedVertex))
+                return;
 
-                if (!VoxelConstants.IsSolid(chunk.Get(local.x, local.y, local.z)))
-                    continue;
+            ReclassifyPatternVoxel(
+                world00, chunk00, coordinate00, local00, currentlyLoadingChunk);
+            ReclassifyPatternVoxel(
+                world10, chunk10, coordinate10, local10, currentlyLoadingChunk);
+            ReclassifyPatternVoxel(
+                world01, chunk01, coordinate01, local01, currentlyLoadingChunk);
+            ReclassifyPatternVoxel(
+                world11, chunk11, coordinate11, local11, currentlyLoadingChunk);
+        }
 
-                byte vertexMask = GetWorldVoxelVertexMask(worldCell);
-                VoxelHammerState resolved =
-                    VoxelHammerClassifier.ResolveHammerState(vertexMask);
-                if (chunk.SetHammerState(local.x, local.y, local.z, resolved) &&
-                    chunkCoordinate != currentlyLoadingChunk)
-                    MarkChunkDirty(chunkCoordinate);
-            }
+        private void ReclassifyPatternVoxel(
+            Vector3Int worldCell,
+            ChunkData chunk,
+            Vector3Int chunkCoordinate,
+            Vector3Int local,
+            Vector3Int currentlyLoadingChunk)
+        {
+            VoxelType voxel = chunk.Get(local.x, local.y, local.z);
+            if (!VoxelConstants.IsSolid(voxel))
+                return;
+
+            // Apply the normal 256-entry classifier with the shared center vertex
+            // included in this voxel's eight-bit mask.
+            byte vertexMask = GetWorldVoxelVertexMask(worldCell);
+            VoxelHammerState resolved = VoxelHammerClassifier.ResolveHammerState(vertexMask);
+            if (chunk.SetHammerState(local.x, local.y, local.z, resolved) &&
+                chunkCoordinate != currentlyLoadingChunk)
+                MarkChunkDirty(chunkCoordinate);
         }
 
         private byte GetWorldVoxelVertexMask(Vector3Int worldCell)
