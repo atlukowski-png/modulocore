@@ -1287,8 +1287,31 @@ namespace Reclaim.VoxelWorld
                     continue;
 
                 _deferredChunkUnloads.Remove(coordinate);
+                if (hasLodReplacement)
+                    HideFullDetailColumnForLod(coordinate);
                 UnloadChunk(coordinate);
                 processed++;
+            }
+        }
+
+        private void HideFullDetailColumnForLod(Vector3Int coordinate)
+        {
+            Vector2Int column = new Vector2Int(coordinate.x, coordinate.z);
+            if (_columnRenderData.TryGetValue(column, out ColumnRenderData combined) &&
+                combined.MeshRenderer != null)
+            {
+                combined.MeshRenderer.enabled = false;
+                return;
+            }
+
+            if (!_columnChunks.TryGetValue(column, out List<Vector3Int> chunks))
+                return;
+
+            for (int i = 0; i < chunks.Count; i++)
+            {
+                if (_renderData.TryGetValue(chunks[i], out ChunkRenderData render) &&
+                    render.MeshRenderer != null)
+                    render.MeshRenderer.enabled = false;
             }
         }
 
