@@ -21,12 +21,6 @@ namespace Reclaim.VoxelWorld
         [SerializeField] private int highestChunkY = 2;
 
         [Header("Chunk and distance configuration (16 voxels per chunk)")]
-        private int fullDetailRadiusChunks = 5;
-        private int lod1OuterRadiusChunks = 15;
-        private int lod2OuterRadiusChunks = 25;
-        private int lod3OuterRadiusChunks = 45;
-        private int lod4OuterRadiusChunks = 64;
-        private int lod5OuterRadiusChunks = 96;
         private int renderRadiusChunks = 128;
         private int unloadRadius = 16;
         [SerializeField, Min(1)] private int initialLoadRadius = 1;
@@ -155,6 +149,8 @@ namespace Reclaim.VoxelWorld
         public int PriorityChunkQueueCount => _priorityLoadQueue.Count;
         public bool IsPriorityNeighborhoodReady { get; private set; }
         public int FullDetailRadiusChunks => GetFullDetailRadiusFromScreenSpace();
+        public int NearVoxelDataRadiusChunks => unloadRadius;
+        public float LodTargetBlockScreenPixels => lodTargetBlockScreenPixels;
         public int RenderRadiusChunks => renderRadiusChunks;
         public float RecommendedFarClipDistance =>
             Mathf.Max(500f, (renderRadiusChunks + 8) * VoxelConstants.ChunkSize * 1.41421356f);
@@ -196,8 +192,8 @@ namespace Reclaim.VoxelWorld
         }
 
         /// <summary>
-        /// Initializes the initial 3x3 chunk neighborhood. IsReady becomes true as soon as
-        /// the spawn's surface chunk exists; the surrounding ring continues loading after spawn.
+        /// Initializes and builds the player's 3x3 neighborhood before allowing the
+        /// bootstrap to create the player. The wider near radius and distant field stream afterward.
         /// </summary>
         public void InitializeWorld()
         {
@@ -215,12 +211,7 @@ namespace Reclaim.VoxelWorld
                 "ProjectReclaimWorldSettings");
             if (_worldRenderSettings != null)
             {
-                fullDetailRadiusChunks = _worldRenderSettings.fullDetailRadiusChunks;
-                lod1OuterRadiusChunks = _worldRenderSettings.lod1OuterRadiusChunks;
-                lod2OuterRadiusChunks = _worldRenderSettings.lod2OuterRadiusChunks;
-                lod3OuterRadiusChunks = _worldRenderSettings.lod3OuterRadiusChunks;
-                lod4OuterRadiusChunks = _worldRenderSettings.lod4OuterRadiusChunks;
-                lod5OuterRadiusChunks = _worldRenderSettings.lod5OuterRadiusChunks;
+                unloadRadius = _worldRenderSettings.nearVoxelDataRadiusChunks;
                 renderRadiusChunks = _worldRenderSettings.renderRadiusChunks;
                 maxChunkWorkOperationsPerFrame = _worldRenderSettings.maxChunkWorkOperationsPerFrame;
                 chunkWorkBudgetMilliseconds = _worldRenderSettings.chunkWorkBudgetMilliseconds;
@@ -237,15 +228,9 @@ namespace Reclaim.VoxelWorld
                 minimumChunkWorkSpacingSeconds = _worldRenderSettings.minimumChunkWorkSpacingSeconds;
             }
 
-            fullDetailRadiusChunks = Mathf.Clamp(fullDetailRadiusChunks, 1, 64);
-            lod1OuterRadiusChunks = Mathf.Max(fullDetailRadiusChunks + 1, lod1OuterRadiusChunks);
-            lod2OuterRadiusChunks = Mathf.Max(lod1OuterRadiusChunks + 1, lod2OuterRadiusChunks);
-            lod3OuterRadiusChunks = Mathf.Max(lod2OuterRadiusChunks + 1, lod3OuterRadiusChunks);
-            lod4OuterRadiusChunks = Mathf.Max(lod3OuterRadiusChunks + 1, lod4OuterRadiusChunks);
-            lod5OuterRadiusChunks = Mathf.Max(lod4OuterRadiusChunks + 1, lod5OuterRadiusChunks);
-            renderRadiusChunks = Mathf.Max(lod5OuterRadiusChunks + 1, renderRadiusChunks);
-            unloadRadius = lod1OuterRadiusChunks + 1;
-            initialLoadRadius = Mathf.Clamp(initialLoadRadius, 1, lod1OuterRadiusChunks);
+            unloadRadius = Mathf.Clamp(unloadRadius, 2, 512);
+            renderRadiusChunks = Mathf.Max(unloadRadius + 1, renderRadiusChunks);
+            initialLoadRadius = Mathf.Clamp(initialLoadRadius, 1, unloadRadius);
             collisionRadiusChunks = Mathf.Max(1, collisionRadiusChunks);
             maxChunkWorkOperationsPerFrame = Mathf.Clamp(maxChunkWorkOperationsPerFrame, 1, 8);
             distantTileBuildsPerFrame = Mathf.Clamp(distantTileBuildsPerFrame, 1, 8);
