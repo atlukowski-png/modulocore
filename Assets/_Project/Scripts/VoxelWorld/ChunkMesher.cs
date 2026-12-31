@@ -1579,19 +1579,19 @@ namespace Reclaim.VoxelWorld
                 case VoxelHammerState.RampInnerSouthEast: inner = true; cornerIndex = 5; return true;
                 case VoxelHammerState.RampInnerSouthWest: inner = true; cornerIndex = 4; return true;
                 case VoxelHammerState.RampInnerNorthWest: inner = true; cornerIndex = 7; return true;
-                case VoxelHammerState.RampOuterNorthEast: cornerIndex = 4; return true;
-                case VoxelHammerState.RampOuterSouthEast: cornerIndex = 7; return true;
-                case VoxelHammerState.RampOuterSouthWest: cornerIndex = 6; return true;
-                case VoxelHammerState.RampOuterNorthWest: cornerIndex = 5; return true;
+                case VoxelHammerState.RampOuterNorthEast: cornerIndex = 6; return true;
+                case VoxelHammerState.RampOuterSouthEast: cornerIndex = 5; return true;
+                case VoxelHammerState.RampOuterSouthWest: cornerIndex = 4; return true;
+                case VoxelHammerState.RampOuterNorthWest: cornerIndex = 7; return true;
 
                 case VoxelHammerState.RampCeilingInnerNorthEast: inner = true; ceiling = true; cornerIndex = 6; return true;
                 case VoxelHammerState.RampCeilingInnerSouthEast: inner = true; ceiling = true; cornerIndex = 5; return true;
                 case VoxelHammerState.RampCeilingInnerSouthWest: inner = true; ceiling = true; cornerIndex = 4; return true;
                 case VoxelHammerState.RampCeilingInnerNorthWest: inner = true; ceiling = true; cornerIndex = 7; return true;
-                case VoxelHammerState.RampCeilingOuterNorthEast: ceiling = true; cornerIndex = 4; return true;
-                case VoxelHammerState.RampCeilingOuterSouthEast: ceiling = true; cornerIndex = 7; return true;
-                case VoxelHammerState.RampCeilingOuterSouthWest: ceiling = true; cornerIndex = 6; return true;
-                case VoxelHammerState.RampCeilingOuterNorthWest: ceiling = true; cornerIndex = 5; return true;
+                case VoxelHammerState.RampCeilingOuterNorthEast: ceiling = true; cornerIndex = 6; return true;
+                case VoxelHammerState.RampCeilingOuterSouthEast: ceiling = true; cornerIndex = 5; return true;
+                case VoxelHammerState.RampCeilingOuterSouthWest: ceiling = true; cornerIndex = 4; return true;
+                case VoxelHammerState.RampCeilingOuterNorthWest: ceiling = true; cornerIndex = 7; return true;
                 default:
                     return false;
             }

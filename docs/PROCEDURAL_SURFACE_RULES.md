@@ -35,9 +35,13 @@ This classifier uses only solid/air occupancy. It does not inspect Perlin values
 
 ## Temporary diagonal-ramp pattern marker
 
-Fresh, unsaved generated chunks receive a visual diagnostic scan after hammer states are assigned. On each horizontal XZ layer, every in-chunk 2x2 is checked for exactly one Air cell, exactly two generated packed floor/ceiling ramps on opposite diagonals, and exactly one terrain-forming FullBlock. When that exact arrangement is found, only the FullBlock cell is changed to the existing Brick block type. A console message reports the number of matches in that chunk.
+After a fresh procedural chunk is registered, the diagnostic scans every horizontal 2x2 window that intersects it, including windows crossing X/Z chunk faces and corners. A match contains exactly one Air cell, exactly two terrain-forming ramp shapes on opposite diagonals, and exactly one terrain-forming FullBlock. Ramp shapes include generated packed floor/ceiling corners, cardinal ramps, and inner/outer L-corner ramps, including their ceiling variants.
 
-This is a temporary visual identifier, not a change to the 256-entry hammer lookup. Chunks with saved data are skipped so existing player-edited snapshots are not overwritten. The scan intentionally stays inside each chunk; 2x2 windows crossing chunk boundaries are not marked.
+The matching FullBlock is changed to the existing Brick block type as a temporary visual identifier. If that block belongs to a previously loaded neighboring chunk, that chunk is marked dirty so its mesh is rebuilt. A console message reports the matches found during the load. Windows touching any chunk restored from saved data are skipped, so the diagnostic does not rewrite player-edited snapshots. The marker remains transient: it is not added to the modified-chunk save set.
+
+## Manual L-corner orientation
+
+The four floor and four ceiling outer-corner states now target their named compass corner rather than the opposite corner. On a floor outer-corner shape, the named top corner rises while the other three top corners remain at the lower endpoint. The ceiling outer-corner states mirror this vertically: the named bottom corner lowers while the other three remain at the upper endpoint. Inner-corner states keep their complementary three-high/one-low topology. This preserves the eight original cube-corner positions; no midpoint vertices are introduced.
 
 ## Geometry and persistence
 
