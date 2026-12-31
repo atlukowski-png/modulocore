@@ -12,14 +12,13 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: a12f85e7167d4d5ba55ae9872c3bc44a, type: 3}
   m_Name: ProjectReclaimWorldSettings
   m_EditorClassIdentifier:
-  nearVoxelDataRadiusChunks: 16
+  nearVoxelDataRadiusChunks: 5
   renderRadiusChunks: 128
-  lodTargetBlockScreenPixels: 2
   priorityChunkWorkOperationsPerFrame: 8
   priorityChunkWorkBudgetMilliseconds: 6
   maxChunkWorkOperationsPerFrame: 4
   chunkWorkBudgetMilliseconds: 3
-  distantTileBuildsPerFrame: 2
+  distantTileBuildsPerFrame: 1
   maxColumnRenderRebuildsPerFrame: 2
   chunkLoadIntervalSeconds: 0.001
   dirtyRebuildIntervalSeconds: 0.002
