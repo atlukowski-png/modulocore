@@ -111,8 +111,8 @@ namespace Reclaim.Game
             _lines[15] = $"COLUMN BATCH  Render groups {VoxelWorldDiagnostics.RenderColumnGroups:N0} | vertical chunks consolidated by X/Z | Combine avg/peak {VoxelWorldDiagnostics.AverageColumnCombineMs:F3}/{VoxelWorldDiagnostics.PeakColumnCombineMs:F3} ms";
             _lines[16] = $"BINARY/BURST  {(ChunkMesher.LastBurstJobUsed ? "JOB COMPLETED" : "SCALAR FALLBACK")} | Burst setting {(ChunkMesher.LastBurstCompilerEnabled ? "ON" : "OFF")} | Rows {ChunkMesher.LastBurstTaskCount:N0} | Job span {ChunkMesher.LastBurstJobMilliseconds:F3} ms | Visible cells {ChunkMesher.LastBinaryVisibleFaces:N0}";
             _lines[17] = _worldManager != null
-                ? $"LOD TREE  {_worldManager.FullDetailRadiusChunks * 2 + 1}x{_worldManager.FullDetailRadiusChunks * 2 + 1} full | L1 +10 L2 +10 L3 +20 L4 +20 L5 +30 L6 edge | View {_worldManager.RenderRadiusChunks}ch | Regions {_worldManager.DistantTileCount:N0} Q {_worldManager.DistantTileQueueCount:N0} | Build {_worldManager.LastDistantTileBuildMilliseconds:F1}ms"
-                : "LOD TREE  World manager not available";
+                ? $"LOD SCREEN  1x1 to ~{_worldManager.FullDetailRadiusChunks}ch | Target {_worldManager.LodTargetBlockScreenPixels:F1}px | Near {_worldManager.NearVoxelDataRadiusChunks}ch | View {_worldManager.RenderRadiusChunks}ch | Tiles {_worldManager.DistantTileCount:N0}"
+                : "LOD SCREEN  World manager not available";
             _lines[18] = _worldManager != null
                 ? $"PRIORITY    3x3 {(_worldManager.IsPriorityNeighborhoodReady ? "READY" : "loading")} | Pending priority chunks {_worldManager.PriorityChunkQueueCount:N0}"
                 : "PRIORITY    World manager not available";

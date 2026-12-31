@@ -12,10 +12,12 @@ namespace Reclaim.VoxelWorld
     public sealed class VoxelWorldRenderSettings : ScriptableObject
     {
         [Header("Voxel streaming distance (16 voxels per chunk)")]
-        [Min(2)] public int nearVoxelDataRadiusChunks = 5;
+        [Min(2)] public int nearVoxelDataRadiusChunks = 16;
         [Min(32)] public int renderRadiusChunks = 128;
 
-        [Header("Hierarchical distant terrain LOD")]
+        [Header("Perceptual LOD quality")]
+        [Range(1f, 4f)] public float lodTargetBlockScreenPixels = 2f;
+
         [Header("Player priority neighborhood (3x3 chunks)")]
         [Range(1, 16)] public int priorityChunkWorkOperationsPerFrame = 8;
         [Min(1f)] public float priorityChunkWorkBudgetMilliseconds = 6f;
@@ -33,6 +35,8 @@ namespace Reclaim.VoxelWorld
         {
             nearVoxelDataRadiusChunks = Mathf.Clamp(nearVoxelDataRadiusChunks, 2, 512);
             renderRadiusChunks = Mathf.Max(nearVoxelDataRadiusChunks + 1, renderRadiusChunks);
+            lodTargetBlockScreenPixels =
+                Mathf.Clamp(lodTargetBlockScreenPixels, 1f, 4f);
             priorityChunkWorkOperationsPerFrame =
                 Mathf.Clamp(priorityChunkWorkOperationsPerFrame, 1, 16);
             priorityChunkWorkBudgetMilliseconds =

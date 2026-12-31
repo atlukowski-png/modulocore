@@ -14,6 +14,8 @@ namespace Reclaim.VoxelWorld
     {
         private const int MaximumGridDimension = 256;
         private const int MaximumGridPoints = (MaximumGridDimension + 1) * (MaximumGridDimension + 1);
+        // Deep enough to bridge terrace/cliff height differences between adjacent LOD tiles.
+        private const int BoundarySkirtDepth = 128;
 
         private static readonly int[] HeightScratch = new int[MaximumGridPoints];
         private static readonly byte[] VoxelTopMaterialScratch =
@@ -70,12 +72,10 @@ namespace Reclaim.VoxelWorld
             CombinedTriangles.Clear();
             for (int i = 0; i < TrianglesByMaterial.Length; i++)
                 TrianglesByMaterial[i].Clear();
+            int surfaceCellCount = dimension * dimension;
+            Array.Clear(VoxelTopVisibleScratch, 0, surfaceCellCount);
             if (cellSizeVoxels == 1)
-            {
-                int surfaceCellCount = dimension * dimension;
-                Array.Clear(VoxelTopVisibleScratch, 0, surfaceCellCount);
                 Array.Clear(VoxelTopConsumedScratch, 0, surfaceCellCount);
-            }
 
             for (int z = 0; z < dimension; z++)
             for (int x = 0; x < dimension; x++)
@@ -102,6 +102,10 @@ namespace Reclaim.VoxelWorld
                     surfaceType = VoxelType.NaturalStone;
 
                 int materialIndex = ChunkMesher.GetMaterialIndex(surfaceType);
+                int cellIndex = x + z * dimension;
+                VoxelTopVisibleScratch[cellIndex] = true;
+                VoxelTopMaterialScratch[cellIndex] = (byte)materialIndex;
+
                 int p00 = x + z * stride;
                 int p01 = p00 + stride;
                 int p10 = p00 + 1;
@@ -128,9 +132,6 @@ namespace Reclaim.VoxelWorld
 
                 if (cellSizeVoxels == 1)
                 {
-                    int cellIndex = x + z * dimension;
-                    VoxelTopVisibleScratch[cellIndex] = true;
-                    VoxelTopMaterialScratch[cellIndex] = (byte)materialIndex;
                     VoxelTopHeightScratch[cellIndex] =
                         cellProfile.HighestSolidHeight + 1;
                     AddVoxelColumnSideWalls(
@@ -156,6 +157,10 @@ namespace Reclaim.VoxelWorld
             if (cellSizeVoxels == 1)
                 BuildGreedyVoxelTopSurfaces(
                     dimension, stride, originX, originZ,
+                    useSingleTextureArrayMaterial);
+            else
+                BuildBoundarySkirts(
+                    dimension, stride, cellSizeVoxels, originX, originZ,
                     useSingleTextureArrayMaterial);
 
             if (Vertices.Count == 0)
@@ -189,6 +194,129 @@ namespace Reclaim.VoxelWorld
             return mesh;
         }
 
+
+        /// <summary>
+        /// Emits vertical edge faces wherever a tile/cell has no rendered neighbor.
+        /// Coarse LOD edges cannot assume that a finer adjacent tile fully covers them:
+        /// their boundary samples differ between resolution levels. These skirts close
+        /// the resulting cracks and also cover the inner LOD0-to-distant transition.
+        /// </summary>
+        private static void BuildBoundarySkirts(
+            int dimension,
+            int stride,
+            int cellSizeVoxels,
+            int originX,
+            int originZ,
+            bool useSingleTextureArrayMaterial)
+        {
+            for (int z = 0; z < dimension; z++)
+            for (int x = 0; x < dimension; x++)
+            {
+                int cellIndex = x + z * dimension;
+                if (!VoxelTopVisibleScratch[cellIndex])
+                    continue;
+
+                int p00 = x + z * stride;
+                int p01 = p00 + stride;
+                int p10 = p00 + 1;
+                int p11 = p01 + 1;
+
+                int y00 = HeightScratch[p00];
+                int y01 = HeightScratch[p01];
+                int y10 = HeightScratch[p10];
+                int y11 = HeightScratch[p11];
+
+                float x0 = x * cellSizeVoxels;
+                float x1 = (x + 1) * cellSizeVoxels;
+                float z0 = z * cellSizeVoxels;
+                float z1 = (z + 1) * cellSizeVoxels;
+                int worldX0 = originX + x * cellSizeVoxels;
+                int worldX1 = worldX0 + cellSizeVoxels;
+                int worldZ0 = originZ + z * cellSizeVoxels;
+                int worldZ1 = worldZ0 + cellSizeVoxels;
+                int material = VoxelTopMaterialScratch[cellIndex];
+
+                bool westMissing = x == 0 ||
+                    !VoxelTopVisibleScratch[cellIndex - 1];
+                bool eastMissing = x + 1 == dimension ||
+                    !VoxelTopVisibleScratch[cellIndex + 1];
+                bool southMissing = z == 0 ||
+                    !VoxelTopVisibleScratch[cellIndex - dimension];
+                bool northMissing = z + 1 == dimension ||
+                    !VoxelTopVisibleScratch[cellIndex + dimension];
+
+                if (westMissing)
+                {
+                    AddSkirtQuad(
+                        new Vector3(x0, y01, z1),
+                        new Vector3(x0, y00, z0),
+                        new Vector3(x0, y00 - BoundarySkirtDepth, z0),
+                        new Vector3(x0, y01 - BoundarySkirtDepth, z1),
+                        new Vector2(worldZ1 * 0.25f, y01 * 0.25f),
+                        new Vector2(worldZ0 * 0.25f, y00 * 0.25f),
+                        new Vector2(worldZ0 * 0.25f, (y00 - BoundarySkirtDepth) * 0.25f),
+                        new Vector2(worldZ1 * 0.25f, (y01 - BoundarySkirtDepth) * 0.25f),
+                        Vector3.left, Vector3.forward,
+                        material, useSingleTextureArrayMaterial);
+                }
+
+                if (eastMissing)
+                {
+                    AddSkirtQuad(
+                        new Vector3(x1, y10, z0),
+                        new Vector3(x1, y11, z1),
+                        new Vector3(x1, y11 - BoundarySkirtDepth, z1),
+                        new Vector3(x1, y10 - BoundarySkirtDepth, z0),
+                        new Vector2(-worldZ0 * 0.25f, y10 * 0.25f),
+                        new Vector2(-worldZ1 * 0.25f, y11 * 0.25f),
+                        new Vector2(-worldZ1 * 0.25f, (y11 - BoundarySkirtDepth) * 0.25f),
+                        new Vector2(-worldZ0 * 0.25f, (y10 - BoundarySkirtDepth) * 0.25f),
+                        Vector3.right, Vector3.back,
+                        material, useSingleTextureArrayMaterial);
+                }
+
+                if (southMissing)
+                {
+                    AddSkirtQuad(
+                        new Vector3(x0, y00, z0),
+                        new Vector3(x1, y10, z0),
+                        new Vector3(x1, y10 - BoundarySkirtDepth, z0),
+                        new Vector3(x0, y00 - BoundarySkirtDepth, z0),
+                        new Vector2(-worldX0 * 0.25f, y00 * 0.25f),
+                        new Vector2(-worldX1 * 0.25f, y10 * 0.25f),
+                        new Vector2(-worldX1 * 0.25f, (y10 - BoundarySkirtDepth) * 0.25f),
+                        new Vector2(-worldX0 * 0.25f, (y00 - BoundarySkirtDepth) * 0.25f),
+                        Vector3.back, Vector3.right,
+                        material, useSingleTextureArrayMaterial);
+                }
+
+                if (northMissing)
+                {
+                    AddSkirtQuad(
+                        new Vector3(x1, y11, z1),
+                        new Vector3(x0, y01, z1),
+                        new Vector3(x0, y01 - BoundarySkirtDepth, z1),
+                        new Vector3(x1, y11 - BoundarySkirtDepth, z1),
+                        new Vector2(worldX1 * 0.25f, y11 * 0.25f),
+                        new Vector2(worldX0 * 0.25f, y01 * 0.25f),
+                        new Vector2(worldX0 * 0.25f, (y01 - BoundarySkirtDepth) * 0.25f),
+                        new Vector2(worldX1 * 0.25f, (y11 - BoundarySkirtDepth) * 0.25f),
+                        Vector3.forward, Vector3.left,
+                        material, useSingleTextureArrayMaterial);
+                }
+            }
+        }
+
+        private static void AddSkirtQuad(
+            Vector3 a, Vector3 b, Vector3 c, Vector3 d,
+            Vector2 uvA, Vector2 uvB, Vector2 uvC, Vector2 uvD,
+            Vector3 normal, Vector3 tangent,
+            int materialIndex, bool useSingleTextureArrayMaterial)
+        {
+            AddQuad(
+                a, b, c, d, uvA, uvB, uvC, uvD,
+                normal, tangent, materialIndex, useSingleTextureArrayMaterial);
+        }
 
         /// <summary>
         /// The first distant level keeps the same one-voxel stepped silhouette as the
