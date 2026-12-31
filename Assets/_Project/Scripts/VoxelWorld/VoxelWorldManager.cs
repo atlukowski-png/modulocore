@@ -28,7 +28,8 @@ namespace Reclaim.VoxelWorld
 
         [Header("Streaming budgets (overridden by the Resources settings asset)")]
         private int maxChunkWorkOperationsPerFrame = 4;
-        private int distantTileBuildsPerFrame = 2;
+        private int distantTileWorkItemsPerFrame = 768;
+        private float distantTileWorkBudgetMilliseconds = 1.25f;
         private int maxColumnRenderRebuildsPerFrame = 2;
         private float chunkWorkBudgetMilliseconds = 3f;
         private float chunkLoadIntervalSeconds = 0.001f;
@@ -77,6 +78,10 @@ namespace Reclaim.VoxelWorld
         private bool _hasLastDistantAssignmentCenter;
         private Vector2Int _previousDistantAssignmentCenter;
         private bool _distantAssignmentCenterChanged;
+        private DistantTerrainMesher.BuildJob _activeDistantTileBuild;
+        private Vector3Int _activeDistantTileKey;
+        private Vector2Int _activeDistantTileBuildCenter;
+        private bool _activeDistantTileBuildIsPriority;
         private readonly List<Vector3Int> _distantTilesToRemoveScratch = new List<Vector3Int>(128);
         private readonly HashSet<Vector2Int> _dirtyColumns = new HashSet<Vector2Int>();
         private readonly List<Vector3Int> _renderCoordinatesScratch = new List<Vector3Int>(1024);
@@ -159,6 +164,9 @@ namespace Reclaim.VoxelWorld
         public int DistantTileQueueCount =>
             _priorityDistantTileQueue.Count + _distantTileQueue.Count;
         public int PriorityDistantTileQueueCount => _priorityDistantTileQueue.Count;
+        public bool IsDistantTileBuildActive => _activeDistantTileBuild != null;
+        public float DistantTileBuildProgress =>
+            _activeDistantTileBuild != null ? _activeDistantTileBuild.Progress : 0f;
         public float LastDistantTileBuildMilliseconds { get; private set; }
         public float RecommendedFarClipDistance =>
             Mathf.Max(500f, (renderRadiusChunks + 8) * VoxelConstants.ChunkSize * 1.41421356f);
@@ -223,7 +231,8 @@ namespace Reclaim.VoxelWorld
                 renderRadiusChunks = _worldRenderSettings.renderRadiusChunks;
                 maxChunkWorkOperationsPerFrame = _worldRenderSettings.maxChunkWorkOperationsPerFrame;
                 chunkWorkBudgetMilliseconds = _worldRenderSettings.chunkWorkBudgetMilliseconds;
-                distantTileBuildsPerFrame = _worldRenderSettings.distantTileBuildsPerFrame;
+                distantTileWorkItemsPerFrame = _worldRenderSettings.distantTileWorkItemsPerFrame;
+                distantTileWorkBudgetMilliseconds = _worldRenderSettings.distantTileWorkBudgetMilliseconds;
                 maxColumnRenderRebuildsPerFrame = _worldRenderSettings.maxColumnRenderRebuildsPerFrame;
                 priorityChunkWorkOperationsPerFrame =
                     _worldRenderSettings.priorityChunkWorkOperationsPerFrame;
@@ -239,7 +248,8 @@ namespace Reclaim.VoxelWorld
             initialLoadRadius = Mathf.Clamp(initialLoadRadius, 1, unloadRadius);
             collisionRadiusChunks = Mathf.Max(1, collisionRadiusChunks);
             maxChunkWorkOperationsPerFrame = Mathf.Clamp(maxChunkWorkOperationsPerFrame, 1, 8);
-            distantTileBuildsPerFrame = Mathf.Clamp(distantTileBuildsPerFrame, 1, 8);
+            distantTileWorkItemsPerFrame = Mathf.Clamp(distantTileWorkItemsPerFrame, 32, 4096);
+            distantTileWorkBudgetMilliseconds = Mathf.Clamp(distantTileWorkBudgetMilliseconds, 0.25f, 4f);
             maxColumnRenderRebuildsPerFrame = Mathf.Clamp(maxColumnRenderRebuildsPerFrame, 1, 8);
             priorityChunkWorkOperationsPerFrame =
                 Mathf.Clamp(priorityChunkWorkOperationsPerFrame, 1, 16);
@@ -308,7 +318,7 @@ namespace Reclaim.VoxelWorld
             if (processedDirtyRebuilds)
                 VoxelWorldDiagnostics.RecordDirtyRebuildMs(chunkWorkMs);
             ProcessDirtyColumnRenderRebuilds(maxColumnRenderRebuildsPerFrame);
-            ProcessDistantTileQueue(distantTileBuildsPerFrame);
+            ProcessDistantTileQueue();
 
             IsPriorityNeighborhoodReady = IsPriorityNeighborhoodLoaded(_streamCenter);
             if (!IsReady && IsPriorityNeighborhoodReady)
@@ -1734,9 +1744,14 @@ namespace Reclaim.VoxelWorld
             // The mesher clips cells against the player-centered near radius.
             // Any tile that crossed or borders that moving cutout must be rebuilt,
             // even when its coarse LOD number has not changed.
-            if (needsNearRefresh)
+            bool alreadyBuildingThisBoundary =
+                _activeDistantTileBuild != null &&
+                _activeDistantTileKey == key &&
+                _activeDistantTileBuildIsPriority &&
+                _activeDistantTileBuildCenter == new Vector2Int(_streamCenter.x,_streamCenter.z);
+            if (needsNearRefresh && !alreadyBuildingThisBoundary)
                 _priorityMissingDistantTilesScratch.Add(key);
-            else if (missingOrDifferentLod)
+            else if (!needsNearRefresh && missingOrDifferentLod)
                 _missingDistantTilesScratch.Add(key);
         }
 
@@ -1801,88 +1816,130 @@ namespace Reclaim.VoxelWorld
 
         private const int PriorityDistantTileBuildsPerFrame = 2;
 
-        private void ProcessDistantTileQueue(int budget)
+        private void ProcessDistantTileQueue()
         {
-            int priorityBuilds = 0;
-            while (priorityBuilds < PriorityDistantTileBuildsPerFrame &&
-                   _priorityDistantTileQueue.Count > 0)
+            if (_activeDistantTileBuild != null &&
+                (!_desiredDistantTiles.Contains(_activeDistantTileKey) ||
+                 (!_activeDistantTileBuildIsPriority &&
+                  _priorityDistantTileQueue.Count > 0)))
             {
-                Vector3Int key = _priorityDistantTileQueue.Dequeue();
-                if (!_desiredDistantTiles.Contains(key))
-                    continue;
-
-                BuildDistantTile(key);
-                priorityBuilds++;
+                Vector3Int interrupted = _activeDistantTileKey;
+                bool desired = _desiredDistantTiles.Contains(interrupted);
+                bool alreadyPriority = QueueContainsDistantTile(
+                    _priorityDistantTileQueue, interrupted);
+                CancelActiveDistantTileBuild();
+                if (desired && !alreadyPriority &&
+                    !QueueContainsDistantTile(_distantTileQueue, interrupted))
+                    _distantTileQueue.Enqueue(interrupted);
             }
 
-            // Never spend the same frame's remaining work on distant background
-            // regions while the moving near-detail boundary is still stale.
-            if (priorityBuilds > 0)
+            if (_activeDistantTileBuild == null)
+                StartNextDistantTileBuild();
+            if (_activeDistantTileBuild == null)
+            {
+                LastDistantTileBuildMilliseconds = 0f;
                 return;
-
-            while (budget-- > 0 && _distantTileQueue.Count > 0)
-            {
-                Vector3Int key = _distantTileQueue.Dequeue();
-                if (!_desiredDistantTiles.Contains(key))
-                    continue;
-
-                BuildDistantTile(key);
             }
-        }
 
-        private void BuildDistantTile(Vector3Int key)
-        {
-            int lod = GetDistantTileLodLevel(key);
-            int tileSizeVoxels = key.y * VoxelConstants.ChunkSize;
-            int originX = key.x * VoxelConstants.ChunkSize;
-            int originZ = key.z * VoxelConstants.ChunkSize;
-            float buildStart = Time.realtimeSinceStartup;
-            Mesh mesh = DistantTerrainMesher.Build(
-                originX,
-                originZ,
-                tileSizeVoxels,
-                1 << lod,
-                new Vector2Int(_streamCenter.x, _streamCenter.z),
-                unloadRadius,
-                renderRadiusChunks,
-                SampleDistantColumnProfile,
-                SampleDistantVoxel,
-                _terrainTextureArrayMaterial != null);
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            DistantTerrainMesher.BuildJob job = _activeDistantTileBuild;
+            Vector3Int key = _activeDistantTileKey;
+            bool completed = DistantTerrainMesher.StepBuild(
+                job, distantTileWorkItemsPerFrame,
+                distantTileWorkBudgetMilliseconds);
             LastDistantTileBuildMilliseconds =
-                (Time.realtimeSinceStartup - buildStart) * 1000f;
+                (System.Diagnostics.Stopwatch.GetTimestamp() - start) *
+                (1000f / System.Diagnostics.Stopwatch.Frequency);
+            if (!completed) return;
 
-            if (!_distantTerrainTiles.TryGetValue(
-                    key, out DistantTileRenderData tile))
+            Mesh mesh = job.Result;
+            _activeDistantTileBuild = null;
+            _activeDistantTileBuildIsPriority = false;
+            if (_desiredDistantTiles.Contains(key))
+                ApplyDistantTileMesh(key, mesh, GetDistantTileLodLevel(key));
+            else if (mesh != null)
+                Destroy(mesh);
+        }
+
+        private void StartNextDistantTileBuild()
+        {
+            while (_priorityDistantTileQueue.Count > 0 || _distantTileQueue.Count > 0)
             {
-                var root = new GameObject(
-                    $"DistantTerrain_{key.x}_{key.z}_S{key.y}");
-                root.transform.SetParent(transform, false);
-                root.transform.localPosition = new Vector3(
-                    originX, 0f, originZ);
-                tile = new DistantTileRenderData
+                bool priority = _priorityDistantTileQueue.Count > 0;
+                Queue<Vector3Int> queue = priority
+                    ? _priorityDistantTileQueue : _distantTileQueue;
+                Vector3Int key = queue.Dequeue();
+                if (!_desiredDistantTiles.Contains(key)) continue;
+
+                int lod = GetDistantTileLodLevel(key);
+                int size = key.y * VoxelConstants.ChunkSize;
+                int originX = key.x * VoxelConstants.ChunkSize;
+                int originZ = key.z * VoxelConstants.ChunkSize;
+                Vector2Int center = new Vector2Int(_streamCenter.x,_streamCenter.z);
+                DistantTerrainMesher.BuildJob job = DistantTerrainMesher.BeginBuild(
+                    originX,originZ,size,1<<lod,center,unloadRadius,
+                    renderRadiusChunks,SampleDistantColumnProfile,SampleDistantVoxel,
+                    _terrainTextureArrayMaterial != null);
+                if(job==null)continue;
+
+                _activeDistantTileBuild=job;
+                _activeDistantTileKey=key;
+                _activeDistantTileBuildCenter=center;
+                _activeDistantTileBuildIsPriority=priority;
+                return;
+            }
+        }
+
+        private void ApplyDistantTileMesh(Vector3Int key,Mesh mesh,int lod)
+        {
+            int originX=key.x*VoxelConstants.ChunkSize;
+            int originZ=key.z*VoxelConstants.ChunkSize;
+            if(!_distantTerrainTiles.TryGetValue(key,out DistantTileRenderData tile))
+            {
+                var root=new GameObject($"DistantTerrain_{key.x}_{key.z}_S{key.y}");
+                root.transform.SetParent(transform,false);
+                root.transform.localPosition=new Vector3(originX,0f,originZ);
+                tile=new DistantTileRenderData
                 {
-                    Root = root,
-                    MeshFilter = root.AddComponent<MeshFilter>(),
-                    MeshRenderer = root.AddComponent<MeshRenderer>(),
-                    LodLevel = lod
+                    Root=root,
+                    MeshFilter=root.AddComponent<MeshFilter>(),
+                    MeshRenderer=root.AddComponent<MeshRenderer>(),
+                    LodLevel=lod
                 };
-                tile.MeshRenderer.shadowCastingMode =
+                tile.MeshRenderer.shadowCastingMode=
                     UnityEngine.Rendering.ShadowCastingMode.Off;
-                tile.MeshRenderer.receiveShadows = false;
-                _distantTerrainTiles.Add(key, tile);
+                tile.MeshRenderer.receiveShadows=false;
+                _distantTerrainTiles.Add(key,tile);
             }
 
-            Mesh previous = tile.MeshFilter.sharedMesh;
-            tile.MeshFilter.sharedMesh = mesh;
-            tile.LodLevel = lod;
-            if (_terrainTextureArrayMaterial != null)
-                tile.MeshRenderer.sharedMaterial = _terrainTextureArrayMaterial;
+            Mesh previous=tile.MeshFilter.sharedMesh;
+            tile.MeshFilter.sharedMesh=mesh;
+            tile.LodLevel=lod;
+            if(_terrainTextureArrayMaterial!=null)
+                tile.MeshRenderer.sharedMaterial=_terrainTextureArrayMaterial;
             else
-                tile.MeshRenderer.sharedMaterials = _materials;
-            tile.MeshRenderer.enabled = mesh != null && !_factoryLayerViewActive;
-            if (previous != null)
-                Destroy(previous);
+                tile.MeshRenderer.sharedMaterials=_materials;
+            tile.MeshRenderer.enabled=mesh!=null&&!_factoryLayerViewActive;
+            if(previous!=null)Destroy(previous);
         }
+
+        private void CancelActiveDistantTileBuild()
+        {
+            if(_activeDistantTileBuild!=null)
+                DistantTerrainMesher.CancelBuild(_activeDistantTileBuild);
+            _activeDistantTileBuild=null;
+            _activeDistantTileBuildIsPriority=false;
+        }
+
+        private static bool QueueContainsDistantTile(
+            Queue<Vector3Int> queue,Vector3Int key)
+        {
+            foreach(Vector3Int queued in queue)
+                if(queued==key)return true;
+            return false;
+        }
+
+
 
         private ColumnProfile SampleDistantColumnProfile(int worldX, int worldZ)
         {
@@ -2206,6 +2263,7 @@ namespace Reclaim.VoxelWorld
 
         private void OnDestroy()
         {
+            CancelActiveDistantTileBuild();
             _distantTilesToRemoveScratch.Clear();
             foreach (Vector3Int key in _distantTerrainTiles.Keys)
                 _distantTilesToRemoveScratch.Add(key);

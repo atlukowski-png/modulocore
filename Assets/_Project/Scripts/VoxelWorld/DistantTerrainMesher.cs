@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -34,162 +35,245 @@ namespace Reclaim.VoxelWorld
         private static readonly List<int> CombinedTriangles = new List<int>(24576);
         private static readonly List<int>[] TrianglesByMaterial = CreateTriangleLists();
 
-        public static Mesh Build(
-            int originX,
-            int originZ,
-            int tileSizeVoxels,
-            int cellSizeVoxels,
-            Vector2Int streamCenterChunk,
-            int nearChunkRadius,
-            int renderRadiusChunks,
+        internal sealed class BuildJob
+        {
+            internal readonly int OriginX, OriginZ, TileSizeVoxels, CellSizeVoxels;
+            internal readonly Vector2Int StreamCenterChunk;
+            internal readonly int NearChunkRadius, RenderRadiusChunks;
+            internal readonly Func<int, int, ColumnProfile> SampleProfile;
+            internal readonly Func<int, int, int, ColumnProfile, VoxelType> SampleVoxel;
+            internal readonly bool UseSingleTextureArrayMaterial;
+            internal readonly int Dimension, Stride, SamplePointCount, CellCount, TotalWorkItems;
+            internal int Phase, Cursor, CompletedWorkItems;
+            internal bool Cancelled, IsComplete;
+            internal Mesh Result;
+            internal float Progress => TotalWorkItems > 0
+                ? Mathf.Clamp01(CompletedWorkItems / (float)TotalWorkItems)
+                : (IsComplete ? 1f : 0f);
+
+            internal BuildJob(int ox, int oz, int tileSize, int cellSize,
+                Vector2Int center, int near, int render,
+                Func<int, int, ColumnProfile> profile,
+                Func<int, int, int, ColumnProfile, VoxelType> voxel,
+                bool singleMaterial, int dimension)
+            {
+                OriginX=ox; OriginZ=oz; TileSizeVoxels=tileSize; CellSizeVoxels=cellSize;
+                StreamCenterChunk=center; NearChunkRadius=near; RenderRadiusChunks=render;
+                SampleProfile=profile; SampleVoxel=voxel;
+                UseSingleTextureArrayMaterial=singleMaterial;
+                Dimension=dimension; Stride=dimension+1;
+                SamplePointCount=Stride*Stride; CellCount=dimension*dimension;
+                TotalWorkItems=SamplePointCount+CellCount*2;
+            }
+        }
+
+        // Scratch mesh buffers are shared; only one resumable tile build may own them.
+        private static BuildJob _activeBuildJob;
+
+        public static BuildJob BeginBuild(
+            int originX, int originZ, int tileSizeVoxels, int cellSizeVoxels,
+            Vector2Int center, int nearRadius, int renderRadius,
             Func<int, int, ColumnProfile> sampleProfile,
             Func<int, int, int, ColumnProfile, VoxelType> sampleVoxel,
-            bool useSingleTextureArrayMaterial)
+            bool singleMaterial)
         {
+            if (_activeBuildJob != null)
+                throw new InvalidOperationException(
+                    "A distant terrain build is already using the shared mesh buffers.");
             if (sampleProfile == null || sampleVoxel == null ||
                 cellSizeVoxels < 1 || tileSizeVoxels % cellSizeVoxels != 0)
                 return null;
-
             int dimension = tileSizeVoxels / cellSizeVoxels;
             if (dimension < 1 || dimension > MaximumGridDimension)
                 return null;
 
-            int stride = dimension + 1;
-            for (int z = 0; z <= dimension; z++)
-            for (int x = 0; x <= dimension; x++)
-            {
-                int worldX = originX + x * cellSizeVoxels;
-                int worldZ = originZ + z * cellSizeVoxels;
-                int index = x + z * stride;
-                HeightScratch[index] = sampleProfile(worldX, worldZ).HighestSolidHeight + 1;
-            }
-
-            Vertices.Clear();
-            Uvs.Clear();
-            Normals.Clear();
-            Tangents.Clear();
-            MaterialParameters.Clear();
-            CombinedTriangles.Clear();
-            for (int i = 0; i < TrianglesByMaterial.Length; i++)
+            Vertices.Clear(); Uvs.Clear(); Normals.Clear(); Tangents.Clear();
+            MaterialParameters.Clear(); CombinedTriangles.Clear();
+            for (int i=0; i<TrianglesByMaterial.Length; i++)
                 TrianglesByMaterial[i].Clear();
-            int surfaceCellCount = dimension * dimension;
-            Array.Clear(VoxelTopVisibleScratch, 0, surfaceCellCount);
-            if (cellSizeVoxels == 1)
-                Array.Clear(VoxelTopConsumedScratch, 0, surfaceCellCount);
+            Array.Clear(VoxelTopVisibleScratch,0,dimension*dimension);
 
-            for (int z = 0; z < dimension; z++)
-            for (int x = 0; x < dimension; x++)
+            _activeBuildJob = new BuildJob(
+                originX,originZ,tileSizeVoxels,cellSizeVoxels,
+                center,nearRadius,renderRadius,sampleProfile,sampleVoxel,
+                singleMaterial,dimension);
+            return _activeBuildJob;
+        }
+
+        public static void CancelBuild(BuildJob job)
+        {
+            if(job==null)return;
+            job.Cancelled=true;
+            if(_activeBuildJob==job)_activeBuildJob=null;
+        }
+
+        /// <summary>Advance one tile by bounded sample/cell/edge work slices.</summary>
+        public static bool StepBuild(BuildJob job,int maximumWorkItems,float maximumMilliseconds)
+        {
+            if(job==null||job.Cancelled||job.IsComplete)return true;
+            if(_activeBuildJob!=job){job.Cancelled=true;return true;}
+
+            int workLimit=Mathf.Max(1,maximumWorkItems);
+            long start=Stopwatch.GetTimestamp();
+            long timeLimit=Math.Max(1L,(long)(
+                Mathf.Max(0.1f,maximumMilliseconds)*Stopwatch.Frequency/1000.0));
+            int processed=0;
+            while(!job.IsComplete&&processed<workLimit)
             {
-                int worldX0 = originX + x * cellSizeVoxels;
-                int worldZ0 = originZ + z * cellSizeVoxels;
-                int centerWorldX = worldX0 + cellSizeVoxels / 2;
-                int centerWorldZ = worldZ0 + cellSizeVoxels / 2;
-                int chunkX = Mathf.FloorToInt(centerWorldX / (float)VoxelConstants.ChunkSize);
-                int chunkZ = Mathf.FloorToInt(centerWorldZ / (float)VoxelConstants.ChunkSize);
-                int dx = Mathf.Abs(chunkX - streamCenterChunk.x);
-                int dz = Mathf.Abs(chunkZ - streamCenterChunk.y);
-                int distance = Mathf.Max(dx, dz);
+                if(processed>0&&(processed&7)==0&&
+                   Stopwatch.GetTimestamp()-start>=timeLimit)break;
 
-                // Near columns are supplied by normal editable ChunkData meshes.
-                // The outer radius is clipped per cell so tiles may straddle the edge.
-                if (distance <= nearChunkRadius || distance > renderRadiusChunks)
-                    continue;
-
-                ColumnProfile cellProfile = sampleProfile(centerWorldX, centerWorldZ);
-                VoxelType surfaceType = sampleVoxel(
-                    centerWorldX, cellProfile.HighestSolidHeight, centerWorldZ, cellProfile);
-                if (!VoxelConstants.IsSolid(surfaceType))
-                    surfaceType = VoxelType.NaturalStone;
-
-                int materialIndex = ChunkMesher.GetMaterialIndex(surfaceType);
-                int cellIndex = x + z * dimension;
-                VoxelTopVisibleScratch[cellIndex] = true;
-                VoxelTopMaterialScratch[cellIndex] = (byte)materialIndex;
-
-                int p00 = x + z * stride;
-                int p01 = p00 + stride;
-                int p10 = p00 + 1;
-                int p11 = p01 + 1;
-
-                float localX0 = x * cellSizeVoxels;
-                float localX1 = (x + 1) * cellSizeVoxels;
-                float localZ0 = z * cellSizeVoxels;
-                float localZ1 = (z + 1) * cellSizeVoxels;
-                Vector3 a = new Vector3(localX0, HeightScratch[p00], localZ0);
-                Vector3 b = new Vector3(localX0, HeightScratch[p01], localZ1);
-                Vector3 c = new Vector3(localX1, HeightScratch[p11], localZ1);
-                Vector3 d = new Vector3(localX1, HeightScratch[p10], localZ0);
-
-                Vector3 firstNormal = Vector3.Cross(b - a, c - a);
-                Vector3 secondNormal = Vector3.Cross(c - a, d - a);
-                Vector3 normal = (firstNormal + secondNormal).normalized;
-                if (normal.sqrMagnitude < 0.5f)
-                    normal = Vector3.up;
-
-                Vector3 tangent = Vector3.ProjectOnPlane(Vector3.right, normal).normalized;
-                if (tangent.sqrMagnitude < 0.5f)
-                    tangent = Vector3.ProjectOnPlane(Vector3.forward, normal).normalized;
-
-                if (cellSizeVoxels == 1)
+                if(job.Phase==0)
                 {
-                    VoxelTopHeightScratch[cellIndex] =
-                        cellProfile.HighestSolidHeight + 1;
-                    AddVoxelColumnSideWalls(
-                        x, z, dimension,
-                        worldX0, worldZ0,
-                        localX0, localZ0,
-                        cellProfile,
-                        sampleProfile, sampleVoxel,
-                        useSingleTextureArrayMaterial);
-                    continue;
+                    int x=job.Cursor%job.Stride,z=job.Cursor/job.Stride;
+                    int wx=job.OriginX+x*job.CellSizeVoxels;
+                    int wz=job.OriginZ+z*job.CellSizeVoxels;
+                    HeightScratch[job.Cursor]=
+                        job.SampleProfile(wx,wz).HighestSolidHeight+1;
+                    job.Cursor++;
+                    if(job.Cursor>=job.SamplePointCount){job.Phase=1;job.Cursor=0;}
                 }
-
-                AddQuad(
-                    a, b, c, d,
-                    new Vector2(worldX0 * 0.25f, worldZ0 * 0.25f),
-                    new Vector2(worldX0 * 0.25f, (worldZ0 + cellSizeVoxels) * 0.25f),
-                    new Vector2((worldX0 + cellSizeVoxels) * 0.25f,
-                        (worldZ0 + cellSizeVoxels) * 0.25f),
-                    new Vector2((worldX0 + cellSizeVoxels) * 0.25f, worldZ0 * 0.25f),
-                    normal, tangent, materialIndex, useSingleTextureArrayMaterial);
+                else if(job.Phase==1)
+                {
+                    int x=job.Cursor%job.Dimension,z=job.Cursor/job.Dimension;
+                    BuildSurfaceCell(job,x,z);
+                    job.Cursor++;
+                    if(job.Cursor>=job.CellCount){job.Phase=2;job.Cursor=0;}
+                }
+                else if(job.Phase==2)
+                {
+                    int x=job.Cursor%job.Dimension,z=job.Cursor/job.Dimension;
+                    BuildBoundarySkirtCell(job,x,z);
+                    job.Cursor++;
+                    if(job.Cursor>=job.CellCount){job.Phase=3;job.Cursor=0;}
+                }
+                else
+                {
+                    job.Result=CreateMesh(job);
+                    job.IsComplete=true;
+                    _activeBuildJob=null;
+                    break;
+                }
+                processed++;
+                job.CompletedWorkItems++;
             }
+            return job.IsComplete;
+        }
 
-            if (cellSizeVoxels == 1)
-                BuildGreedyVoxelTopSurfaces(
-                    dimension, stride, originX, originZ,
-                    useSingleTextureArrayMaterial);
-            else
-                BuildBoundarySkirts(
-                    dimension, stride, cellSizeVoxels, originX, originZ,
-                    useSingleTextureArrayMaterial);
+        private static void BuildSurfaceCell(BuildJob job,int x,int z)
+        {
+            int cell=job.CellSizeVoxels;
+            int wx0=job.OriginX+x*cell,wz0=job.OriginZ+z*cell;
+            int cx=wx0+cell/2,cz=wz0+cell/2;
+            int chunkX=Mathf.FloorToInt(cx/(float)VoxelConstants.ChunkSize);
+            int chunkZ=Mathf.FloorToInt(cz/(float)VoxelConstants.ChunkSize);
+            int distance=Mathf.Max(
+                Mathf.Abs(chunkX-job.StreamCenterChunk.x),
+                Mathf.Abs(chunkZ-job.StreamCenterChunk.y));
+            if(distance<=job.NearChunkRadius||distance>job.RenderRadiusChunks)return;
 
-            if (Vertices.Count == 0)
-                return null;
+            ColumnProfile profile=job.SampleProfile(cx,cz);
+            VoxelType type=job.SampleVoxel(cx,profile.HighestSolidHeight,cz,profile);
+            if(!VoxelConstants.IsSolid(type))type=VoxelType.NaturalStone;
+            int material=ChunkMesher.GetMaterialIndex(type);
+            int index=x+z*job.Dimension;
+            VoxelTopVisibleScratch[index]=true;
+            VoxelTopMaterialScratch[index]=(byte)material;
 
-            int subMeshCount = useSingleTextureArrayMaterial ? 1 : VoxelMaterialCatalog.Count;
-            var mesh = new Mesh
+            int p00=x+z*job.Stride,p01=p00+job.Stride,p10=p00+1,p11=p01+1;
+            float x0=x*cell,x1=(x+1)*cell,z0=z*cell,z1=(z+1)*cell;
+            Vector3 a=new Vector3(x0,HeightScratch[p00],z0);
+            Vector3 b=new Vector3(x0,HeightScratch[p01],z1);
+            Vector3 c=new Vector3(x1,HeightScratch[p11],z1);
+            Vector3 d=new Vector3(x1,HeightScratch[p10],z0);
+            Vector3 normal=(Vector3.Cross(b-a,c-a)+Vector3.Cross(c-a,d-a)).normalized;
+            if(normal.sqrMagnitude<0.5f)normal=Vector3.up;
+            Vector3 tangent=Vector3.ProjectOnPlane(Vector3.right,normal).normalized;
+            if(tangent.sqrMagnitude<0.5f)
+                tangent=Vector3.ProjectOnPlane(Vector3.forward,normal).normalized;
+
+            AddQuad(a,b,c,d,
+                new Vector2(wx0*0.25f,wz0*0.25f),
+                new Vector2(wx0*0.25f,(wz0+cell)*0.25f),
+                new Vector2((wx0+cell)*0.25f,(wz0+cell)*0.25f),
+                new Vector2((wx0+cell)*0.25f,wz0*0.25f),
+                normal,tangent,material,job.UseSingleTextureArrayMaterial);
+        }
+
+        private static void BuildBoundarySkirtCell(BuildJob job,int x,int z)
+        {
+            int index=x+z*job.Dimension;
+            if(!VoxelTopVisibleScratch[index])return;
+            int p00=x+z*job.Stride,p01=p00+job.Stride,p10=p00+1,p11=p01+1;
+            int y00=HeightScratch[p00],y01=HeightScratch[p01];
+            int y10=HeightScratch[p10],y11=HeightScratch[p11];
+            float x0=x*job.CellSizeVoxels,x1=(x+1)*job.CellSizeVoxels;
+            float z0=z*job.CellSizeVoxels,z1=(z+1)*job.CellSizeVoxels;
+            int wx0=job.OriginX+x*job.CellSizeVoxels,wx1=wx0+job.CellSizeVoxels;
+            int wz0=job.OriginZ+z*job.CellSizeVoxels,wz1=wz0+job.CellSizeVoxels;
+            int material=VoxelTopMaterialScratch[index];
+            bool west=x==0||!VoxelTopVisibleScratch[index-1];
+            bool east=x+1==job.Dimension||!VoxelTopVisibleScratch[index+1];
+            bool south=z==0||!VoxelTopVisibleScratch[index-job.Dimension];
+            bool north=z+1==job.Dimension||!VoxelTopVisibleScratch[index+job.Dimension];
+
+            if(west)AddSkirtQuad(
+                new Vector3(x0,y01,z1),new Vector3(x0,y00,z0),
+                new Vector3(x0,y00-BoundarySkirtDepth,z0),
+                new Vector3(x0,y01-BoundarySkirtDepth,z1),
+                new Vector2(wz1*0.25f,y01*0.25f),new Vector2(wz0*0.25f,y00*0.25f),
+                new Vector2(wz0*0.25f,(y00-BoundarySkirtDepth)*0.25f),
+                new Vector2(wz1*0.25f,(y01-BoundarySkirtDepth)*0.25f),
+                Vector3.left,Vector3.forward,material,job.UseSingleTextureArrayMaterial);
+            if(east)AddSkirtQuad(
+                new Vector3(x1,y10,z0),new Vector3(x1,y11,z1),
+                new Vector3(x1,y11-BoundarySkirtDepth,z1),
+                new Vector3(x1,y10-BoundarySkirtDepth,z0),
+                new Vector2(-wz0*0.25f,y10*0.25f),new Vector2(-wz1*0.25f,y11*0.25f),
+                new Vector2(-wz1*0.25f,(y11-BoundarySkirtDepth)*0.25f),
+                new Vector2(-wz0*0.25f,(y10-BoundarySkirtDepth)*0.25f),
+                Vector3.right,Vector3.back,material,job.UseSingleTextureArrayMaterial);
+            if(south)AddSkirtQuad(
+                new Vector3(x0,y00,z0),new Vector3(x1,y10,z0),
+                new Vector3(x1,y10-BoundarySkirtDepth,z0),
+                new Vector3(x0,y00-BoundarySkirtDepth,z0),
+                new Vector2(-wx0*0.25f,y00*0.25f),new Vector2(-wx1*0.25f,y10*0.25f),
+                new Vector2(-wx1*0.25f,(y10-BoundarySkirtDepth)*0.25f),
+                new Vector2(-wx0*0.25f,(y00-BoundarySkirtDepth)*0.25f),
+                Vector3.back,Vector3.right,material,job.UseSingleTextureArrayMaterial);
+            if(north)AddSkirtQuad(
+                new Vector3(x1,y11,z1),new Vector3(x0,y01,z1),
+                new Vector3(x0,y01-BoundarySkirtDepth,z1),
+                new Vector3(x1,y11-BoundarySkirtDepth,z1),
+                new Vector2(wx1*0.25f,y11*0.25f),new Vector2(wx0*0.25f,y01*0.25f),
+                new Vector2(wx0*0.25f,(y01-BoundarySkirtDepth)*0.25f),
+                new Vector2(wx1*0.25f,(y11-BoundarySkirtDepth)*0.25f),
+                Vector3.forward,Vector3.left,material,job.UseSingleTextureArrayMaterial);
+        }
+
+        private static Mesh CreateMesh(BuildJob job)
+        {
+            if(Vertices.Count==0)return null;
+            int subMeshes=job.UseSingleTextureArrayMaterial?1:VoxelMaterialCatalog.Count;
+            var mesh=new Mesh
             {
-                name = "DistantTerrain_" + originX + "_" + originZ + "_LOD" +
-                       Mathf.RoundToInt(Mathf.Log(cellSizeVoxels, 2f)),
-                indexFormat = Vertices.Count > 65535 ? IndexFormat.UInt32 : IndexFormat.UInt16,
-                subMeshCount = subMeshCount
+                name="DistantTerrain_"+job.OriginX+"_"+job.OriginZ+
+                    "_LOD"+Mathf.RoundToInt(Mathf.Log(job.CellSizeVoxels,2f)),
+                indexFormat=Vertices.Count>65535?IndexFormat.UInt32:IndexFormat.UInt16,
+                subMeshCount=subMeshes
             };
-            mesh.SetVertices(Vertices);
-            mesh.SetUVs(0, Uvs);
-            mesh.SetNormals(Normals);
-            mesh.SetTangents(Tangents);
-
-            if (useSingleTextureArrayMaterial)
+            mesh.SetVertices(Vertices);mesh.SetUVs(0,Uvs);
+            mesh.SetNormals(Normals);mesh.SetTangents(Tangents);
+            if(job.UseSingleTextureArrayMaterial)
             {
-                mesh.SetUVs(1, MaterialParameters);
-                mesh.SetTriangles(CombinedTriangles, 0, false);
+                mesh.SetUVs(1,MaterialParameters);
+                mesh.SetTriangles(CombinedTriangles,0,false);
             }
             else
             {
-                for (int i = 0; i < TrianglesByMaterial.Length; i++)
-                    mesh.SetTriangles(TrianglesByMaterial[i], i, false);
+                for(int i=0;i<TrianglesByMaterial.Length;i++)
+                    mesh.SetTriangles(TrianglesByMaterial[i],i,false);
             }
-
             mesh.RecalculateBounds();
             return mesh;
         }

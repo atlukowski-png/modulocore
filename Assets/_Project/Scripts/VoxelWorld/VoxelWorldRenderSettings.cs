@@ -23,7 +23,8 @@ namespace Reclaim.VoxelWorld
         [Header("Background streaming work")]
         [Range(1, 8)] public int maxChunkWorkOperationsPerFrame = 4;
         [Min(0.5f)] public float chunkWorkBudgetMilliseconds = 3f;
-        [Range(1, 4)] public int distantTileBuildsPerFrame = 1;
+        [Range(32, 4096)] public int distantTileWorkItemsPerFrame = 768;
+        [Range(0.25f, 4f)] public float distantTileWorkBudgetMilliseconds = 1.25f;
         [Range(1, 12)] public int maxColumnRenderRebuildsPerFrame = 4;
         [Min(0.001f)] public float chunkLoadIntervalSeconds = 0.001f;
         [Min(0.001f)] public float dirtyRebuildIntervalSeconds = 0.002f;
@@ -38,7 +39,8 @@ namespace Reclaim.VoxelWorld
             priorityChunkWorkBudgetMilliseconds =
                 Mathf.Max(1f, priorityChunkWorkBudgetMilliseconds);
             maxChunkWorkOperationsPerFrame = Mathf.Clamp(maxChunkWorkOperationsPerFrame, 1, 8);
-            distantTileBuildsPerFrame = Mathf.Clamp(distantTileBuildsPerFrame, 1, 4);
+            distantTileWorkItemsPerFrame = Mathf.Clamp(distantTileWorkItemsPerFrame, 32, 4096);
+            distantTileWorkBudgetMilliseconds = Mathf.Clamp(distantTileWorkBudgetMilliseconds, 0.25f, 4f);
             maxColumnRenderRebuildsPerFrame = Mathf.Clamp(maxColumnRenderRebuildsPerFrame, 1, 12);
             chunkWorkBudgetMilliseconds = Mathf.Max(0.5f, chunkWorkBudgetMilliseconds);
             chunkLoadIntervalSeconds = Mathf.Max(0.001f, chunkLoadIntervalSeconds);

@@ -18,7 +18,8 @@ MonoBehaviour:
   priorityChunkWorkBudgetMilliseconds: 6
   maxChunkWorkOperationsPerFrame: 4
   chunkWorkBudgetMilliseconds: 3
-  distantTileBuildsPerFrame: 1
+  distantTileWorkItemsPerFrame: 768
+  distantTileWorkBudgetMilliseconds: 1.25
   maxColumnRenderRebuildsPerFrame: 2
   chunkLoadIntervalSeconds: 0.001
   dirtyRebuildIntervalSeconds: 0.002
