@@ -13,7 +13,7 @@ namespace Reclaim.Game
     {
         private const float RefreshInterval = 0.20f;
         private const float PanelWidth = 790f;
-        private const float PanelHeight = 460f;
+        private const float PanelHeight = 482f;
         private const float LineHeight = 21f;
 
         private bool _visible = true;
@@ -24,7 +24,7 @@ namespace Reclaim.Game
         private GUIStyle _headerStyle;
         private GUIStyle _bodyStyle;
         private GUIStyle _footerStyle;
-        private readonly string[] _lines = new string[18];
+        private readonly string[] _lines = new string[19];
 
         private ProfilerRecorder _mainThread;
         private ProfilerRecorder _renderThread;
@@ -111,8 +111,11 @@ namespace Reclaim.Game
             _lines[15] = $"COLUMN BATCH  Render groups {VoxelWorldDiagnostics.RenderColumnGroups:N0} | vertical chunks consolidated by X/Z | Combine avg/peak {VoxelWorldDiagnostics.AverageColumnCombineMs:F3}/{VoxelWorldDiagnostics.PeakColumnCombineMs:F3} ms";
             _lines[16] = $"BINARY/BURST  {(ChunkMesher.LastBurstJobUsed ? "JOB COMPLETED" : "SCALAR FALLBACK")} | Burst setting {(ChunkMesher.LastBurstCompilerEnabled ? "ON" : "OFF")} | Rows {ChunkMesher.LastBurstTaskCount:N0} | Job span {ChunkMesher.LastBurstJobMilliseconds:F3} ms | Visible cells {ChunkMesher.LastBinaryVisibleFaces:N0}";
             _lines[17] = _worldManager != null
-                ? $"LOD DISTANCE  Full { _worldManager.FullDetailRadiusChunks } chunks | Visible { _worldManager.RenderRadiusChunks } chunks | Distant tiles { _worldManager.DistantTileCount:N0} | PriorityQ {_worldManager.PriorityChunkQueueCount} | 3x3 {( _worldManager.IsPriorityNeighborhoodReady ? "READY" : "loading")}"
+                ? $"LOD DISTANCE  Full { _worldManager.FullDetailRadiusChunks } chunks | Visible { _worldManager.RenderRadiusChunks } chunks | Distant tiles { _worldManager.DistantTileCount:N0}"
                 : "LOD DISTANCE  World manager not available";
+            _lines[18] = _worldManager != null
+                ? $"PRIORITY    3x3 {(_worldManager.IsPriorityNeighborhoodReady ? "READY" : "loading")} | Pending priority chunks {_worldManager.PriorityChunkQueueCount:N0}"
+                : "PRIORITY    World manager not available";
         }
 
         private static string FormatTime(ProfilerRecorder recorder)

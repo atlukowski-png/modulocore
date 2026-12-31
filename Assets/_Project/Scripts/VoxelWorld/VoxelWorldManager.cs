@@ -1546,7 +1546,7 @@ namespace Reclaim.VoxelWorld
             int rebuilt = 0;
             while (rebuilt < budget && _dirtyColumns.Count > 0)
             {
-                Vector2Int column;
+                Vector2Int column = default;
                 if (!TryGetPriorityDirtyColumn(out column))
                 {
                     foreach (Vector2Int candidate in _dirtyColumns)
