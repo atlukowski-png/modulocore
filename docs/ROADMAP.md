@@ -93,7 +93,7 @@ Streaming, save/load, and procedural texture code have been committed, but this 
 - [x] Add independent per-voxel hammer states for full blocks, bottom/top half slabs, cardinal floor/ceiling ramps, and inner/outer floor/ceiling corner ramps.
 - [x] Store hammer state separately from VoxelType and persist it through chunk streaming.
 - [x] Add chunk save v2 with compatibility for legacy v1 full-block snapshots.
-- [x] Generate supported half slabs and packed floor/cave-ceiling corner shapes from a standalone 3x3x3 voxel-neighborhood classifier; larger local height spreads remain full-block cliffs.
+- [x] Generate terrain hammer states with a two-pass shared-vertex classifier: four-or-more-air vertex flags followed by a baked 256-mask-to-hammer-state lookup table.
 - [ ] Verify ramp/slab winding, seams, lighting, player collision, and v1/v2 save reload in Unity 6.7.
 - [ ] Inspect generated corner/slab/ramp distribution, face winding, chunk seams, cave-ceiling collision, and shape transitions in Unity 6.7 Play Mode.
 

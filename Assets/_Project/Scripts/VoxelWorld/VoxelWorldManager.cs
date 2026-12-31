@@ -132,6 +132,11 @@ namespace Reclaim.VoxelWorld
         private readonly ColumnProfile[] _columnSurfaceScratch =
             new ColumnProfile[
                 VoxelConstants.ChunkSize * VoxelConstants.ChunkSize];
+        // Reusable one-cell occupancy halo and shared lattice-vertex smoothing flags.
+        private readonly byte[] _shapeOccupancyScratch =
+            new byte[VoxelHammerClassifier.OccupancySampleCount];
+        private readonly byte[] _vertexSmoothScratch =
+            new byte[VoxelHammerClassifier.VertexCount];
         private readonly Dictionary<Vector3Int, VoxelType> _shapeSampleCacheScratch =
             new Dictionary<Vector3Int, VoxelType>(256);
         private Comparison<Vector3Int> _chunkLoadComparison;
@@ -1191,9 +1196,29 @@ namespace Reclaim.VoxelWorld
             };
 
             long shapeClassificationTimer = VoxelWorldDiagnostics.StartTimer();
-            // Classify only exposed floors and cave ceilings. Most voxels are interior
-            // rock, so detect exposure with direct local ChunkData reads before calling
-            // the expensive shared-corner classifier.
+
+            // PASS 1: sample a one-voxel halo around this chunk. The halo makes the
+            // eight-cell test valid for vertices on chunk edges and corners too.
+            byte[] occupancy = _shapeOccupancyScratch;
+            for (int sampleY = -1; sampleY <= VoxelConstants.ChunkSize; sampleY++)
+            for (int sampleZ = -1; sampleZ <= VoxelConstants.ChunkSize; sampleZ++)
+            for (int sampleX = -1; sampleX <= VoxelConstants.ChunkSize; sampleX++)
+            {
+                VoxelType sampled = chunkSampler(
+                    origin.x + sampleX, origin.y + sampleY, origin.z + sampleZ);
+                occupancy[VoxelHammerClassifier.GetOccupancyIndex(
+                    sampleX, sampleY, sampleZ)] =
+                    VoxelConstants.IsSolid(sampled) ? (byte)1 : (byte)0;
+            }
+
+            // Every integer lattice vertex is shared by up to eight voxels. Mark it
+            // once from those exact eight surrounding cells so adjacent blocks agree.
+            byte[] smoothedVertices = _vertexSmoothScratch;
+            VoxelHammerClassifier.BuildVertexSmoothingFlags(
+                occupancy, smoothedVertices);
+
+            // PASS 2: gather the eight shared vertex flags for each solid voxel and
+            // resolve the resulting byte through the baked 256-entry hammer lookup.
             for (int y = 0; y < VoxelConstants.ChunkSize; y++)
             for (int z = 0; z < VoxelConstants.ChunkSize; z++)
             for (int x = 0; x < VoxelConstants.ChunkSize; x++)
@@ -1201,28 +1226,25 @@ namespace Reclaim.VoxelWorld
                 if (!VoxelConstants.IsSolid(chunk.Get(x, y, z)))
                     continue;
 
-                int worldX = origin.x + x;
-                int worldY = origin.y + y;
-                int worldZ = origin.z + z;
-                bool aboveSolid = y + 1 < VoxelConstants.ChunkSize
-                    ? VoxelConstants.IsSolid(chunk.Get(x, y + 1, z))
-                    : VoxelConstants.IsSolid(chunkSampler(worldX, worldY + 1, worldZ));
-                bool belowSolid = y > 0
-                    ? VoxelConstants.IsSolid(chunk.Get(x, y - 1, z))
-                    : VoxelConstants.IsSolid(chunkSampler(worldX, worldY - 1, worldZ));
+                int x1 = x + 1;
+                int y1 = y + 1;
+                int z1 = z + 1;
+                byte vertexMask = 0;
+                if (smoothedVertices[VoxelHammerClassifier.GetVertexIndex(x,  y,  z)] != 0) vertexMask |= 1 << 0;
+                if (smoothedVertices[VoxelHammerClassifier.GetVertexIndex(x1, y,  z)] != 0) vertexMask |= 1 << 1;
+                if (smoothedVertices[VoxelHammerClassifier.GetVertexIndex(x1, y,  z1)] != 0) vertexMask |= 1 << 2;
+                if (smoothedVertices[VoxelHammerClassifier.GetVertexIndex(x,  y,  z1)] != 0) vertexMask |= 1 << 3;
+                if (smoothedVertices[VoxelHammerClassifier.GetVertexIndex(x,  y1, z)] != 0) vertexMask |= 1 << 4;
+                if (smoothedVertices[VoxelHammerClassifier.GetVertexIndex(x1, y1, z)] != 0) vertexMask |= 1 << 5;
+                if (smoothedVertices[VoxelHammerClassifier.GetVertexIndex(x1, y1, z1)] != 0) vertexMask |= 1 << 6;
+                if (smoothedVertices[VoxelHammerClassifier.GetVertexIndex(x,  y1, z1)] != 0) vertexMask |= 1 << 7;
 
-                if (aboveSolid == belowSolid)
-                    continue;
-
-                // Capture one fixed local occupancy stencil, then apply the reusable
-                // baked rules. Terrain owns voxel density; this class owns shape metadata.
-                VoxelNeighborhood3x3x3 neighborhood =
-                    VoxelNeighborhood3x3x3.Capture(
-                        worldX, worldY, worldZ, chunkSampler);
-                VoxelHammerState state = VoxelHammerClassifier.Classify(neighborhood);
+                VoxelHammerState state =
+                    VoxelHammerClassifier.ResolveHammerState(vertexMask);
                 if (state != VoxelHammerState.FullBlock)
                     chunk.SetHammerState(x, y, z, state);
             }
+
             VoxelWorldDiagnostics.RecordShapeClassificationMs(
                 VoxelWorldDiagnostics.ElapsedMilliseconds(shapeClassificationTimer));
             }

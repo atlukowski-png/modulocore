@@ -1,43 +1,37 @@
 # Procedural Surface Smoothing Rules
 
-## Surface classification
+## Two-pass lattice-vertex classification
 
-Only a solid voxel with exactly one exposed vertical face is classified:
+Generated hammer states are assigned after voxel density is complete. The old centered 3x3x3 surface classifier is replaced by two simple passes over shared lattice vertices.
 
-- Floor: the center voxel is solid, the cell above is air, and the cell below is solid.
-- Cave ceiling: the center voxel is solid, the cell below is air, and the cell above is solid.
-- Interior cells and cells with both vertical sides exposed remain FullBlock.
+### Pass 1 — mark vertices for smoothing
 
-The manager captures the complete 3x3x3 neighborhood centered on each candidate surface voxel. The 27 solid/air values are packed into one uint. The standalone `VoxelHammerClassifier` applies deterministic rules to that snapshot; it has no dependency on PerlinTerrainGenerator, biome values, or surface-height profiles. The result is written into ChunkData's existing hammer-state byte before meshing. The mesher consumes the stored type and never infers a ramp from terrain noise.
+A chunk samples an 18x18x18 occupancy halo: its 16x16x16 cells plus one neighboring voxel on every side. The halo is sampled through the same world-coordinate voxel sampler, so vertices on chunk faces, edges and corners still see their complete neighborhood.
 
-## Half-slab rule
+Every lattice vertex in the chunk's 17x17x17 vertex grid touches exactly eight voxels: the two cells on either side of the vertex along X, Y and Z. Count those eight cells. If **four or more are Air/non-solid**, mark that shared vertex `toBeSmoothed`. Otherwise leave it unchanged.
 
-Inspect all 8 horizontally adjacent columns (cardinals and diagonals) across the three vertical cells in the stencil. If none contains a solid voxel, an exposed floor becomes HalfSlabBottom and an exposed cave ceiling becomes HalfSlabTop. Any local horizontal support keeps the voxel in the corner/ramp rules.
+The flag is calculated once per lattice vertex and reused by every voxel that shares it. This is important: adjacent chunks and adjacent voxels must not independently invent different versions of the same corner.
 
-## Four-corner rule
+### Pass 2 — resolve each voxel through a lookup table
 
-Each of the four corners (SW, SE, NE, NW) has a fixed baked list of the four X/Z columns meeting at that grid vertex. The ordering matches the mesher's original spatial corners exactly:
+Each solid voxel gathers its eight vertex flags in the mesher's fixed corner order:
 
-- SW -> local (0, 0, 0)
-- SE -> local (1, 0, 0)
-- NE -> local (1, 0, 1)
-- NW -> local (0, 0, 1)
+- Bottom ring: SW, SE, NE, NW.
+- Top ring: SW, SE, NE, NW.
 
-**Four-block deformation law:** a corner is deformable only when all four X/Z columns incident to that lattice vertex contain a real solid voxel somewhere in the three sampled Y cells. If fewer than four columns are supported, that corner is held at its original undeformed cube position. It is not deleted from the mesh, and the other three corners can still be evaluated independently. This keeps exterior edges, one-block-wide ridges, diagonal gaps, and chunk-boundary vertices from inventing a sloped point without four incident solid blocks. The support test is symmetric for floors and cave ceilings.
+Those eight booleans form one byte (0–255). The byte indexes a fixed 256-entry lookup table. The result is written to the voxel's existing `VoxelHammerState` byte.
 
-For each of those four columns, the 3x3x3 stencil provides a relative integer surface level:
+The initial table is deliberately conservative and contains 24 smoothing patterns:
 
-- Floors: below-only = 0, same-level = 1, above = 2. Empty columns are neutral at 1.
-- Cave ceilings: below = -1, same-level = 0, above = 1. Empty columns are neutral at 0.
+- One flagged vertex on the top or bottom ring.
+- Two adjacent flagged vertices on the same ring.
+- Three connected flagged vertices on the same ring.
 
-The four samples must span no more than one voxel (max - min <= 1). The shared vertex is not an average:
+A flagged top vertex becomes a half-height corner in a packed floor state. A flagged bottom vertex becomes a half-height corner in a packed ceiling state. Unflagged corners stay at their original height.
 
-- Floor corner = the **minimum** of the four levels.
-- Cave-ceiling corner = the **maximum** of the four levels.
+All other masks resolve to `FullBlock`. That includes a completely flagged flat face (which should remain flat), opposite/diagonal-only pairs (which could create a saddle), and masks that request smoothing on both the top and bottom rings of one voxel. These conservative fallbacks can be expanded later by adding explicit lookup entries after visual tests.
 
-This is the common intersection height needed by all cells sharing that grid vertex. The selected level is encoded as 0 or 2 (base or top). Generated occupancy rules do not invent half-height (1) vertices; those are reserved for manually authored hammer states. If the four columns span two or more voxels, the corner is invalid and that voxel remains FullBlock. Empty columns are neutral, so they do not create an artificial midpoint.
-
-All four corners must be valid for the voxel to receive a packed corner shape. This keeps the rule local, deterministic, and independent of terrain-noise or biome information.
+This classifier uses only solid/air occupancy. It does not inspect Perlin values, biome identity, surface heights, or terrain-layer metadata.
 
 ## Geometry and persistence
 
@@ -49,22 +43,21 @@ Manual H/middle-mouse hammer cycling stops at manual state 26. Hammering a gener
 
 ## Rule validation cases
 
-The classifier's fixed local rule contract covers these occupancy cases:
+The vertex classifier's deterministic cases are:
 
-- Flat exposed floor and flat cave ceiling -> FullBlock geometry (no packed shape state).
-- Isolated exposed floor / ceiling with no horizontal support in the stencil -> bottom / top half slab.
-- A one-voxel neighboring step on one diagonal -> a packed corner only when all four blocks incident to its lattice vertex are present; otherwise the unsupported vertex remains at its original cube position.
-- A one-voxel cardinal step -> a packed edge ramp only at vertices with four incident supporting blocks; exposed edge vertices stay undeformed.
-- A one-, two-, or three-block junction -> every vertex with fewer than four incident supporting columns remains at its original position; no synthetic support is inferred.
-- A four-block interior junction -> the shared corner is computed from the same four world columns and the minimum floor / maximum ceiling rule, independently of which of the four blocks evaluates it.
-- A raised voxel surrounded by lower columns -> the candidate corner profile would put all four floor corners on the bottom ring. This zero-volume shape is rejected and the voxel remains a FullBlock, preserving the vertical cliff face. The mirrored cave-ceiling case (all four corners on the top ring) is rejected the same way.
-- A mixed lower-and-upper corner spanning two voxels at one shared vertex -> FullBlock fallback for that voxel. This is intentional: a single-cell shape cannot reach outside the current cell without creating a stretched or phantom vertex.
-- An empty adjacent column -> neutral sample; it does not create a ramp into open air.
-- The same occupancy pattern is independent of terrain biome and noise source because the classifier consumes only the captured 27-bit mask.
+- Eight solid neighbors -> vertex stays unchanged.
+- Three air neighbors -> vertex stays unchanged.
+- Exactly four air neighbors -> vertex is marked `toBeSmoothed`.
+- Five through eight air neighbors -> vertex is marked `toBeSmoothed`.
+- One flagged top vertex -> one-corner packed floor state.
+- Two adjacent flagged top vertices -> packed edge ramp.
+- Three connected flagged top vertices -> packed corner/edge slope.
+- The mirrored bottom-ring patterns -> equivalent packed cave-ceiling states.
+- Four flagged vertices on one ring -> FullBlock, preserving a flat exposed plane.
+- Two opposite flags, or flags on both top and bottom rings -> FullBlock until a specific safe shape is added to the lookup.
+- Shared vertices at chunk boundaries use the one-cell halo and the same world-coordinate occupancy samples as the neighboring chunk.
 
-The high-slope and diagonal rules were checked with mirrored floor and ceiling fixtures. The four-block deformation law additionally requires full support at each individual vertex: 0-3 incident columns leave that vertex on the original cube ring; exactly 4 columns permit the min/max height rule; flat, diagonal, cardinal, and cliff-edge patterns are checked in both floor and ceiling orientation. A two-voxel mixed corner still falls back to FullBlock. These deterministic occupancy checks do not claim Unity mesh, collider, or Play Mode validation.
-
-These are deterministic rule expectations, not a claim that Unity compilation, mesh-collider behavior, or Play Mode visual tests have been run.
+The lookup table has 256 entries and intentionally resolves unsupported masks to FullBlock. Offline checks should verify table length, output-state ranges, ring symmetry and exact air-count threshold. These checks do not claim Unity mesh, collider, compile, or Play Mode validation.
 
 ## Ramp walkability
 
