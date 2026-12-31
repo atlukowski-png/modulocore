@@ -1792,6 +1792,7 @@ namespace Reclaim.VoxelWorld
             {
                 if (_desiredDistantTiles.Contains(pair.Key))
                     pair.Value.FallbackVisible =
+                        pair.Value.FallbackVisible &&
                         pair.Value.MeshFilter != null &&
                         pair.Value.MeshFilter.sharedMesh != null;
             }
