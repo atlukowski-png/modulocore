@@ -1625,8 +1625,14 @@ namespace Reclaim.VoxelWorld
                 int highCorners =
                     (sw == 2 ? 1 : 0) + (se == 2 ? 1 : 0) +
                     (ne == 2 ? 1 : 0) + (nw == 2 ? 1 : 0);
-                if (highCorners == 1)
-                    return face == (VoxelHammerStateEncoding.IsPackedCeiling(state) ? 2 : 3);
+                if (VoxelHammerStateEncoding.IsPackedFloor(state) && highCorners == 1)
+                    return face == 3;
+
+                int lowCorners =
+                    (sw == 0 ? 1 : 0) + (se == 0 ? 1 : 0) +
+                    (ne == 0 ? 1 : 0) + (nw == 0 ? 1 : 0);
+                if (VoxelHammerStateEncoding.IsPackedCeiling(state) && lowCorners == 1)
+                    return face == 2;
             }
 
             switch (state)
@@ -1638,11 +1644,12 @@ namespace Reclaim.VoxelWorld
                 case VoxelHammerState.RampOuterNorthWest:
                     return face == 3;
 
-                // Inverted counterpart: one raised corner on the bottom surface.
-                case VoxelHammerState.RampCeilingInnerNorthEast:
-                case VoxelHammerState.RampCeilingInnerSouthEast:
-                case VoxelHammerState.RampCeilingInnerSouthWest:
-                case VoxelHammerState.RampCeilingInnerNorthWest:
+                // Inverted counterpart: one low corner and three high corners
+                // on the bottom surface.
+                case VoxelHammerState.RampCeilingOuterNorthEast:
+                case VoxelHammerState.RampCeilingOuterSouthEast:
+                case VoxelHammerState.RampCeilingOuterSouthWest:
+                case VoxelHammerState.RampCeilingOuterNorthWest:
                     return face == 2;
 
                 default:
