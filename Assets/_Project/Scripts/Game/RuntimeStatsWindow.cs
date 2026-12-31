@@ -111,7 +111,7 @@ namespace Reclaim.Game
             _lines[15] = $"COLUMN BATCH  Render groups {VoxelWorldDiagnostics.RenderColumnGroups:N0} | vertical chunks consolidated by X/Z | Combine avg/peak {VoxelWorldDiagnostics.AverageColumnCombineMs:F3}/{VoxelWorldDiagnostics.PeakColumnCombineMs:F3} ms";
             _lines[16] = $"BINARY/BURST  {(ChunkMesher.LastBurstJobUsed ? "JOB COMPLETED" : "SCALAR FALLBACK")} | Burst setting {(ChunkMesher.LastBurstCompilerEnabled ? "ON" : "OFF")} | Rows {ChunkMesher.LastBurstTaskCount:N0} | Job span {ChunkMesher.LastBurstJobMilliseconds:F3} ms | Visible cells {ChunkMesher.LastBinaryVisibleFaces:N0}";
             _lines[17] = _worldManager != null
-                ? $"LOD DISTANCE  Full { _worldManager.FullDetailRadiusChunks } chunks | Visible { _worldManager.RenderRadiusChunks } chunks | Distant tiles { _worldManager.DistantTileCount:N0 }"
+                ? $"LOD DISTANCE  Full { _worldManager.FullDetailRadiusChunks } chunks | Visible { _worldManager.RenderRadiusChunks } chunks | Distant tiles { _worldManager.DistantTileCount:N0}"
                 : "LOD DISTANCE  World manager not available";
         }
 
