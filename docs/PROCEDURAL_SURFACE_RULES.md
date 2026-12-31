@@ -10,130 +10,34 @@ Only a solid voxel with exactly one exposed vertical face is classified:
 
 The manager captures the complete 3x3x3 neighborhood centered on each candidate surface voxel. The 27 solid/air values are packed into one uint. The standalone `VoxelHammerClassifier` applies deterministic rules to that snapshot; it has no dependency on PerlinTerrainGenerator, biome values, or surface-height profiles. The result is written into ChunkData's existing hammer-state byte before meshing. The mesher consumes the stored type and never infers a ramp from terrain noise.
 
-## Eight-vertex deformation mask
+## Half-slab rule
 
-The 3x3x3 stencil is evaluated against all eight geometric vertices of the center voxel. For each vertex, inspect the eight voxel cells sharing that exact world-space point (the 2x2x2 cell neighborhood around the vertex). Count cells for which `VoxelConstants.IsSolid` is true; Air and Water do not count.
+Inspect all 8 horizontally adjacent columns (cardinals and diagonals) across the three vertical cells in the stencil. If none contains a solid voxel, an exposed floor becomes HalfSlabBottom and an exposed cave ceiling becomes HalfSlabTop. Any local horizontal support keeps the voxel in the corner/ramp rules.
 
-- Fewer than four shared solid voxels -> set this vertex's bit (deform it).
-- Four or more shared solid voxels -> leave this vertex unchanged.
+## Four-corner rule
 
-The base support threshold remains four. Diagonal wall overextension is handled by the targeted 2x2 pattern checker below, so unrelated edges keep the original stable classifications.
+Each of the four corners (SW, SE, NE, NW) has a fixed baked list of the four X/Z columns meeting at that grid vertex. The ordering matches the mesher's original spatial corners exactly:
 
-The eight bits use the exact `ChunkMesher.CreateShapeCorners` order:
+- SW -> local (0, 0, 0)
+- SE -> local (1, 0, 0)
+- NE -> local (1, 0, 1)
+- NW -> local (0, 0, 1)
 
-| Bit | Vertex |
-|---:|---|
-| 0 | Bottom SW |
-| 1 | Bottom SE |
-| 2 | Bottom NE |
-| 3 | Bottom NW |
-| 4 | Top SW |
-| 5 | Top SE |
-| 6 | Top NE |
-| 7 | Top NW |
+**Four-block deformation law:** a corner is deformable only when all four X/Z columns incident to that lattice vertex contain a real solid voxel somewhere in the three sampled Y cells. If fewer than four columns are supported, that corner is held at its original undeformed cube position. It is not deleted from the mesh, and the other three corners can still be evaluated independently. This keeps exterior edges, one-block-wide ridges, diagonal gaps, and chunk-boundary vertices from inventing a sloped point without four incident solid blocks. The support test is symmetric for floors and cave ceilings.
 
-The resulting byte is the complete input key for the baked 256-entry `BakedHammerStateByVertexMask` lookup. Each table entry packs two results: floor hammer state in its low byte and ceiling hammer state in its high byte. The classifier chooses the result matching the exposed vertical face. A floor uses its top four vertex bits and leaves the bottom ring anchored; a cave ceiling uses its bottom four vertex bits and leaves the top ring anchored. All eight support checks still run and contribute to the raw 8-bit key. The runtime classifier does not average corner heights or infer a shape from Perlin values.
+For each of those four columns, the 3x3x3 stencil provides a relative integer surface level:
 
-### Baked mask-to-shape rules
+- Floors: below-only = 0, same-level = 1, above = 2. Empty columns are neutral at 1.
+- Cave ceilings: below = -1, same-level = 0, above = 1. Empty columns are neutral at 0.
 
-- Mask `0x00` -> FullBlock.
-- One, two-adjacent, or three bits on the **top ring only** -> existing floor inner-corner, cardinal-ramp, or outer-corner hammer types.
-- Four bits on the top ring (`0xF0`) -> HalfSlabBottom.
-- Opposite diagonal pairs on the top ring -> the corresponding packed floor-corner shape.
-- One, two-adjacent, or three bits on the **bottom ring only** -> mirrored cave-ceiling hammer types.
-- Four bits on the bottom ring (`0x0F`) -> HalfSlabTop.
-- Opposite diagonal pairs on the bottom ring -> the corresponding packed ceiling-corner shape.
-- The opposite ring is the support/base ring for the current surface orientation and is kept anchored by the selected shape.
+The four samples must span no more than one voxel (max - min <= 1). The shared vertex is not an average:
 
-The table contains 256 entries, one for every possible 8-bit mask. Each entry stores both floor and ceiling outputs. Every one of the 16 possible active-ring patterns has a result: flat, inner-corner, cardinal-ramp, opposite-diagonal packed-corner, outer-corner, or half-slab. This replaces the previous independent four-column level sampling, min/max corner calculation, and support-neutral rules.
+- Floor corner = the **minimum** of the four levels.
+- Cave-ceiling corner = the **maximum** of the four levels.
 
-### Edge cases
+This is the common intersection height needed by all cells sharing that grid vertex. The selected level is encoded as 0 or 2 (base or top). Generated occupancy rules do not invent half-height (1) vertices; those are reserved for manually authored hammer states. If the four columns span two or more voxels, the corner is invalid and that voxel remains FullBlock. Empty columns are neutral, so they do not create an artificial midpoint.
 
-- The center voxel must be solid.
-- Voxels with both vertical neighbors solid or both vertical neighbors empty are not floor/ceiling candidates and remain FullBlock.
-- A floor candidate may only return a top-ring shape; a ceiling candidate may only return a bottom-ring shape.
-- Water does not count as support because it is non-solid for voxel meshing.
-- The 3x3x3 capture samples global voxel coordinates across chunk boundaries, so all cells sharing a world-space vertex see the same occupancy.
-- The raw mask may mark vertices on both rings. This is expected at thin or isolated surfaces: the orientation-specific lookup deforms only the exposed ring and keeps the opposite ring anchored.
-
-## Shape transition overrides
-
-The base 8-bit vertex-mask lookup remains unchanged. After base states are classified, a deterministic transition pass scans a one-cell X/Z margin and one lower Y row so a matched pattern can cross chunk boundaries.
-
-The first override recognizes an ascending three-cell corner sequence in either floor or cave-ceiling orientation:
-
-- **A (anchor):** an inner/L corner whose special corner lies on the cardinal edge facing B.
-- **B (lower support):** an ordinary FullBlock voxel immediately beside A; it is solid and directly below C. Already-shaped or cave-surface voxels do not match this rule.
-- **C (upper ramp):** the voxel directly above B, classified as a cardinal ramp rising in the A-to-B direction.
-
-When the complete pattern matches, all three shapes change together:
-
-- A -> cardinal ramp whose high edge points away from B.
-- B -> inner/L corner at the shared A/B corner.
-- C -> outer/point triangle at the corresponding corner.
-
-The rule is mirrored for cave ceilings. Ramp direction, corner orientation, and shared-edge position must all agree. If overlapping rules propose different states for the same voxel, that voxel keeps its base lookup result. Future edge cases can be added as separate deterministic pattern rules in `VoxelHammerTransitionRules` without changing the base lookup.
-
-## 45-degree diagonal over-extension checker
-
-The base vertex-support threshold remains **four**. A second pattern checker handles the specific 45-degree diagonal wall case without globally increasing deformation.
-
-It scans each 2x2 X/Z footprint on an exposed floor or ceiling. All four cells must be exposed surfaces with the same orientation. It recognizes either of two alternating layouts:
-
-- SW and NE are inner/L corners pointing toward the shared center vertex; SE and NW are ordinary FullBlocks.
-- SE and NW are inner/L corners pointing toward the shared center vertex; SW and NE are ordinary FullBlocks.
-
-For a match, the two existing L corners become corresponding outer/point triangles, and the two FullBlocks on the opposite diagonal become inner/L corners pointing toward the center. This pushes the transition one cell farther into the diagonal wall. Other arrangements do not match and retain the base 4-support result. The rule mirrors for cave ceilings.
-
-The checker runs after the existing cardinal three-cell rule and the base mask lookup. It scans a one-cell X/Z margin so the 2x2 footprint can cross chunk boundaries. It records proposals through the same conflict-aware override buffer; overlapping contradictory proposals are left unchanged rather than choosing an arbitrary orientation.
-
-## Two-cardinal-ramp convergence checker
-
-A further localized transition handles two perpendicular cardinal ramps whose high edges face the same solid FullBlock junction:
-
-- The center must be a solid FullBlock; it does not itself need to pass the exposed-floor/ceiling candidate test.
-- Two perpendicular neighbors must be cardinal ramps whose high directions point toward the center.
-- Both ramps must have the same floor/ceiling orientation. Their states establish whether the replacement shapes are floor or cave-ceiling variants.
-- The center FullBlock becomes an inner/L corner at the shared vertex.
-- Both cardinal ramps become outer/point corners at that same shared vertex.
-
-Parallel or opposite-facing ramps, mismatched ceiling/floor orientations, and non-ramp neighbors do not match. The rule is mirrored for cave ceilings and runs after the base mask lookup alongside the other localized transition rules. Chunk-margin scanning and conflict-aware proposals prevent chunk seams and ambiguous overlaps from choosing arbitrary shapes. Each multi-voxel pattern is recorded as one atomic group, preventing an overlap from leaving a lone point corner or ramp behind.
-
-**Saved-chunk note:** transition rules currently run during fresh chunk generation, before an existing chunk snapshot is restored. A previously saved chunk therefore restores its older hammer bytes over the new checker result; this fix is visible on newly generated chunks, while an old saved chunk must be regenerated without its previous snapshot to show it.
-
-## Mixed cardinal-ramp / inner-corner convergence checker
-
-This checker handles one cardinal ramp and one inner/L corner whose high/rising directions converge on the same solid FullBlock junction. It explicitly tests both binary neighbor orderings for every perpendicular compass pair:
-
-- **Ramp on the first side, L on the second side:** the ramp direction must point into the center, and the L's special corner must be the exact shared world-space vertex.
-- **L on the first side, ramp on the second side:** the same checks apply with the sides reversed.
-
-The two directions must be perpendicular. The center must be a solid FullBlock, but it does not need to qualify as an exposed floor or ceiling itself. The ramp and L must agree on floor-versus-ceiling orientation.
-
-On a match, the center becomes the inner/L corner at the shared vertex, while both the ramp and the existing L become their matching outer/point-corner forms. The checker is mirrored for cave ceilings and is applied through the manager's three-cell atomic transition group. The mixed checker has priority over generic edge-rule proposals but remains atomic. If any member conflicts with a different priority-2 pattern, none of its three replacements are committed.
-
-## FullBlock-centred 3x3x3 occupancy transition
-
-This rule matches the supplied literal occupancy stencil, not neighboring hammer-shape enums. The center voxel must be solid and its base hammer state must be FullBlock.
-
-Stencil convention: columns are X=-1..+1 (west to east), rows are Z=-1..+1 (south to north), and layers are listed Y=-1, Y=0, Y=+1. Values:
-
-- `0` = must be air/non-solid.
-- `1` = must be solid.
-- `2` = wildcard; either solid or air.
-
-```text
-Y = -1        Y = 0         Y = +1
-1 1 2         1 1 1         2 2 2
-1 1 1         1 1 1         0 2 2
-2 1 1         0 1 1         2 0 2
-```
-
-All four horizontal rotations and their reflected forms are tested. The stencil is also vertically mirrored for cave ceilings. The unique middle-layer air cell identifies the diagonal; the two cardinal cells bordering that diagonal become outer/point corners, and the center FullBlock becomes the corresponding inner/L corner.
-
-Extra guard: in the floor version, the voxel directly above the center must be air or a point triangle. In the ceiling mirror, the voxel directly below the center must be air or a point triangle. The point test recognizes legacy outer-corner hammer states and packed corner states with one extreme corner and three corners at the opposite extreme. The two side target voxels are selected from occupancy and do not need to be recognized as ramp/L enums.
-
-The three-cell replacement is atomic and uses priority 3, above the earlier generic and ramp/L transition proposals. If multiple wildcard-compatible transforms imply different diagonals/orientations, the pattern is rejected as ambiguous. The base four-support threshold and baked 256-entry lookup remain unchanged.
+All four corners must be valid for the voxel to receive a packed corner shape. This keeps the rule local, deterministic, and independent of terrain-noise or biome information.
 
 ## Geometry and persistence
 
@@ -145,19 +49,22 @@ Manual H/middle-mouse hammer cycling stops at manual state 26. Hammering a gener
 
 ## Rule validation cases
 
-The 3x3x3 stencil was tested with representative floor and ceiling neighborhoods using the four-of-eight support threshold. The tested mask-to-shape outcomes are:
+The classifier's fixed local rule contract covers these occupancy cases:
 
-| Neighborhood | 8-bit mask | Floor result | Ceiling result |
-|---|---:|---|---|
-| Flat platform | `0x00` | FullBlock | FullBlock |
-| Isolated surface voxel | `0xFF` | HalfSlabBottom | HalfSlabTop |
-| One diagonal support missing | `0x10` (floor) / `0x01` (ceiling) | Inner corner | Mirrored inner corner |
-| One cardinal support missing | `0x60` (floor) / `0x06` (ceiling) | Cardinal ramp | Mirrored cardinal ramp |
-| Opposite diagonal supports missing | `0x50` (floor) / `0x05` (ceiling) | Packed diagonal corners | Packed diagonal corners |
+- Flat exposed floor and flat cave ceiling -> FullBlock geometry (no packed shape state).
+- Isolated exposed floor / ceiling with no horizontal support in the stencil -> bottom / top half slab.
+- A one-voxel neighboring step on one diagonal -> a packed corner only when all four blocks incident to its lattice vertex are present; otherwise the unsupported vertex remains at its original cube position.
+- A one-voxel cardinal step -> a packed edge ramp only at vertices with four incident supporting blocks; exposed edge vertices stay undeformed.
+- A one-, two-, or three-block junction -> every vertex with fewer than four incident supporting columns remains at its original position; no synthetic support is inferred.
+- A four-block interior junction -> the shared corner is computed from the same four world columns and the minimum floor / maximum ceiling rule, independently of which of the four blocks evaluates it.
+- A raised voxel surrounded by lower columns -> the candidate corner profile would put all four floor corners on the bottom ring. This zero-volume shape is rejected and the voxel remains a FullBlock, preserving the vertical cliff face. The mirrored cave-ceiling case (all four corners on the top ring) is rejected the same way.
+- A mixed lower-and-upper corner spanning two voxels at one shared vertex -> FullBlock fallback for that voxel. This is intentional: a single-cell shape cannot reach outside the current cell without creating a stretched or phantom vertex.
+- An empty adjacent column -> neutral sample; it does not create a ramp into open air.
+- The same occupancy pattern is independent of terrain biome and noise source because the classifier consumes only the captured 27-bit mask.
 
-All eight vertex checks run for every eligible voxel. The base threshold is four solid neighbors out of eight; exactly-four support vertices remain anchored. A floor lookup uses the top-ring deformation pattern and keeps the bottom ring anchored; a ceiling lookup uses the bottom-ring pattern and keeps the top ring anchored. This is why an isolated surface can safely become a half-slab even if the support count is also low around vertices on its anchored ring.
+The high-slope and diagonal rules were checked with mirrored floor and ceiling fixtures. The four-block deformation law additionally requires full support at each individual vertex: 0-3 incident columns leave that vertex on the original cube ring; exactly 4 columns permit the min/max height rule; flat, diagonal, cardinal, and cliff-edge patterns are checked in both floor and ceiling orientation. A two-voxel mixed corner still falls back to FullBlock. These deterministic occupancy checks do not claim Unity mesh, collider, or Play Mode validation.
 
-The table contains both floor and ceiling results for all 256 possible raw masks. The entries were checked against the 26 existing manual shape layouts: all 26 shapes have matching deformation masks; the two opposite-diagonal patterns use the existing packed-corner encoding. Every output byte is within the existing state range 0-188. These are deterministic source-side neighborhood and lookup checks, not a Unity 6.7 compile, rendered-mesh, collider, or Play Mode test.
+These are deterministic rule expectations, not a claim that Unity compilation, mesh-collider behavior, or Play Mode visual tests have been run.
 
 ## Ramp walkability
 

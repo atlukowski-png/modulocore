@@ -25,7 +25,7 @@ A separate deterministic 3D cave field carves winding tunnel paths below the pri
 - Spawn exclusion: a 60-voxel horizontal radius.
 - Caves carve existing NaturalStone/DeepRock terrain to Air; no voxel IDs or save formats change.
 
-This is a deliberately basic spaghetti network, not a full cave biome or simulated erosion system. The existing small seeded chamber is retained. Newly exposed cave floors and ceilings flow through the same post-fill hammer classifier and transition rules as outdoor terrain.
+This is a deliberately basic spaghetti network, not a full cave biome or simulated erosion system. The existing small seeded chamber is retained. Newly exposed cave floors and ceilings flow through the same post-fill hammer classifier as outdoor terrain.
 
 ## Erosion / weathering pass
 
