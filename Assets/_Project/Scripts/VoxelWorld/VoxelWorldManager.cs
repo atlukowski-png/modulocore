@@ -20,9 +20,12 @@ namespace Reclaim.VoxelWorld
         [SerializeField] private int lowestChunkY = -3;
         [SerializeField] private int highestChunkY = 2;
 
-        [Header("Chunk streaming (11x11 minimum render area)")]
-        [SerializeField, Min(5)] private int loadRadius = 5;
-        [SerializeField, Min(1)] private int unloadRadius = 6;
+        [Header("Chunk streaming and detail distance (measured in 16-voxel chunks)")]
+        [SerializeField, Min(5)] private int fullDetailRadiusChunks = 5;
+        [SerializeField, Min(6)] private int lod1OuterRadiusChunks = 15;
+        [SerializeField, Min(16)] private int lod2OuterRadiusChunks = 25;
+        [SerializeField, Min(45)] private int loadRadius = 45;
+        [SerializeField, Min(1)] private int unloadRadius = 46;
         [SerializeField, Min(1)] private int initialLoadRadius = 1;
         [SerializeField, Min(1)] private int collisionRadiusChunks = 2;
         [Header("Chunk work pacing")]
@@ -159,7 +162,12 @@ namespace Reclaim.VoxelWorld
             if (highestChunkY < lowestChunkY)
                 highestChunkY = lowestChunkY;
 
-            loadRadius = Mathf.Max(5, loadRadius);
+            fullDetailRadiusChunks = Mathf.Max(5, fullDetailRadiusChunks);
+            lod1OuterRadiusChunks = Mathf.Max(
+                fullDetailRadiusChunks + 10, lod1OuterRadiusChunks);
+            lod2OuterRadiusChunks = Mathf.Max(
+                lod1OuterRadiusChunks + 10, lod2OuterRadiusChunks);
+            loadRadius = Mathf.Max(lod2OuterRadiusChunks + 20, loadRadius);
             unloadRadius = Mathf.Max(loadRadius + 1, unloadRadius);
             initialLoadRadius = Mathf.Clamp(initialLoadRadius, 1, loadRadius);
             collisionRadiusChunks = Mathf.Max(1, collisionRadiusChunks);
@@ -346,14 +354,6 @@ namespace Reclaim.VoxelWorld
 
             Vector3Int local = WorldToLocalCoordinate(worldPosition, chunkCoordinate);
             return chunk.GetHammerState(local.x, local.y, local.z);
-        }
-
-        private VoxelHammerState GetRenderedHammerState(Vector3Int worldPosition)
-        {
-            Vector3Int chunkCoordinate = WorldToChunkCoordinate(worldPosition);
-            return GetChunkLodLevel(chunkCoordinate) > 0
-                ? VoxelHammerState.FullBlock
-                : GetHammerState(worldPosition);
         }
 
         /// <summary>
@@ -614,12 +614,11 @@ namespace Reclaim.VoxelWorld
             int dz = Mathf.Abs(coordinate.z - _streamCenter.z);
             int distance = Mathf.Max(dx, dz);
 
-            // Chunks with player colliders always retain full-detail geometry.
-            if (distance <= collisionRadiusChunks)
+            if (distance <= fullDetailRadiusChunks)
                 return 0;
-            if (distance <= collisionRadiusChunks + 1)
+            if (distance <= lod1OuterRadiusChunks)
                 return 1;
-            if (distance <= collisionRadiusChunks + 2)
+            if (distance <= lod2OuterRadiusChunks)
                 return 2;
             return 3;
         }
@@ -1027,7 +1026,7 @@ namespace Reclaim.VoxelWorld
             Mesh newMesh = _factoryLayerViewActive
                 ? ChunkMesher.BuildLayerSlice(chunk, _factoryLayerViewY)
                 : ChunkMesher.Build(
-                    chunk, GetVoxel, GetRenderedHammerState,
+                    chunk, GetVoxel, GetHammerState,
                     _terrainTextureArrayMaterial != null, lodLevel);
             Mesh newWaterMesh = _factoryLayerViewActive || !chunk.HasWater
                 ? null : ChunkMesher.BuildWater(chunk, GetVoxel);

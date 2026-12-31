@@ -19,7 +19,7 @@ CODE MAP — OPEN ONLY WHAT MATCHES THE TASK
 - Runtime performance diagnostics window (F3), ProfilerRecorder counters, and per-frame voxel-world timing: Assets/_Project/Scripts/Game/RuntimeStatsWindow.cs and Assets/_Project/Scripts/VoxelWorld/VoxelWorldDiagnostics.cs
 - Greedy meshing for visible axis-aligned full-block faces, with per-shape fallback for ramps/corners: Assets/_Project/Scripts/VoxelWorld/ChunkMesher.cs
 - Chunk generation and dirty mesh rebuild pacing: VoxelWorldManager.cs uses a priority-sorted load queue with configurable load/rebuild intervals and one shared minimum spacing gate.
-- Distance-based terrain LOD: an 11x11 minimum horizontal render area, full-detail/collidable chunks inside the collision radius, then LOD1 hammer flattening, LOD2 terrain material grouping, and LOD3 terrain material unification. Voxel occupancy is unchanged so adjacent chunk borders remain aligned: VoxelWorldManager.cs and ChunkMesher.cs.
+- Distance-based terrain LOD: full-detail 11x11 chunk center (Chebyshev radius 5), LOD1 through radius 15 using aligned 2x2x2 macro voxels, LOD2 through radius 25 using 4x4x4 macro voxels, and LOD3 through radius 45 using 8x8x8 macro voxels. The distant mesher greedily merges exposed macro faces and samples original per-face voxel materials; do not recolor or unify the material palette. Collision remains local to the player: VoxelWorldManager.cs and ChunkMesher.cs.
 - Full active-scene rebuild window (timestamped backup + runtime bootstrap): Assets/Editor/ProjectReclaimSceneBuilder.cs
 - Player inventory data, item catalog, stacks, and inventory persistence: Assets/_Project/Scripts/Game/PlayerInventory.cs
 - Runtime isometric item thumbnails rendered from miniature 3D models: Assets/_Project/Scripts/Game/ItemIconAtlas.cs

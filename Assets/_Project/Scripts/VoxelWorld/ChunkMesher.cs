@@ -304,6 +304,11 @@ namespace Reclaim.VoxelWorld
             if (chunk.IsEmpty)
                 return null;
 
+            if (lodLevel > 0)
+                return BuildCoarse(
+                    chunk, sampleWorldVoxel, useSingleTextureArrayMaterial,
+                    1 << lodLevel, lodLevel);
+
             ResetGreedyMetrics();
             Array.Clear(GreedyVoxelKeys, 0, GreedyVoxelKeys.Length);
             Array.Clear(GreedyBlockKinds, 0, GreedyBlockKinds.Length);
@@ -327,8 +332,7 @@ namespace Reclaim.VoxelWorld
             {
                 int index = x + z * VoxelConstants.ChunkSize +
                             y * VoxelConstants.ChunkSize * VoxelConstants.ChunkSize;
-                VoxelType voxel = ApplyLodMaterialReduction(
-                    chunk.Get(x, y, z), lodLevel);
+                VoxelType voxel = chunk.Get(x, y, z);
                 if (!VoxelConstants.IsSolid(voxel))
                 {
                     fullySolidFullBlockChunk = false;
@@ -343,9 +347,7 @@ namespace Reclaim.VoxelWorld
                     continue;
                 }
 
-                VoxelHammerState state = lodLevel == 0
-                    ? chunk.GetHammerState(x, y, z)
-                    : VoxelHammerState.FullBlock;
+                VoxelHammerState state = chunk.GetHammerState(x, y, z);
                 byte key = (byte)(GetMaterialIndex(voxel) + 1);
                 GreedyVoxelKeys[index] = key;
                 if (state == VoxelHammerState.FullBlock)
@@ -436,6 +438,412 @@ namespace Reclaim.VoxelWorld
             return mesh;
         }
 
+
+
+        private const int MaximumCoarseCellsPerChunk = 8 * 8 * 8;
+        private const byte NoCoarseMaterial = byte.MaxValue;
+        private static readonly byte[] CoarseSolidScratch =
+            new byte[MaximumCoarseCellsPerChunk];
+        private static readonly byte[] CoarseFaceMaterialScratch =
+            new byte[6 * MaximumCoarseCellsPerChunk];
+        private static readonly int[] CoarseMaterialCounts =
+            new int[VoxelMaterialCatalog.Count];
+        private static readonly Vector3[] CoarseFacePolygonScratch =
+            new Vector3[4];
+
+        /// <summary>
+        /// Builds a seam-aligned macro-voxel mesh for distant terrain. LOD1, LOD2
+        /// and LOD3 represent source voxels as 2x2x2, 4x4x4 and 8x8x8 blocks.
+        /// Every macro face keeps the material type sampled from its source voxels;
+        /// this reduces geometry without remapping the terrain's material palette.
+        /// </summary>
+        private static Mesh BuildCoarse(
+            ChunkData chunk,
+            Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            bool useSingleTextureArrayMaterial,
+            int blockSize,
+            int lodLevel)
+        {
+            int dimension = VoxelConstants.ChunkSize / blockSize;
+            int cellCount = dimension * dimension * dimension;
+            Vector3Int chunkOrigin = chunk.WorldOrigin;
+
+            ResetGreedyMetrics();
+            LastUsedSolidChunkFastPath = false;
+            Array.Clear(CoarseSolidScratch, 0, cellCount);
+            for (int i = 0; i < 6 * cellCount; i++)
+                CoarseFaceMaterialScratch[i] = NoCoarseMaterial;
+            TerrainBuffers.Clear();
+
+            for (int by = 0; by < dimension; by++)
+            for (int bz = 0; bz < dimension; bz++)
+            for (int bx = 0; bx < dimension; bx++)
+            {
+                int localX = bx * blockSize;
+                int localY = by * blockSize;
+                int localZ = bz * blockSize;
+                if (!HasCoarseBlockSupport(
+                        chunk, localX, localY, localZ, blockSize))
+                    continue;
+
+                int index = GetCoarseIndex(bx, by, bz, dimension);
+                CoarseSolidScratch[index] = 1;
+                for (int face = 0; face < 6; face++)
+                {
+                    int material = GetCoarseFaceMaterial(
+                        chunk, localX, localY, localZ, blockSize, face);
+                    if ((uint)material < (uint)VoxelMaterialCatalog.Count)
+                        CoarseFaceMaterialScratch[
+                            face * MaximumCoarseCellsPerChunk + index] = (byte)material;
+                }
+            }
+
+            for (int face = 0; face < 6; face++)
+            {
+                Array.Clear(GreedyMaterialRows, 0, GreedyMaterialRows.Length);
+                for (int slice = 0; slice < dimension; slice++)
+                for (int v = 0; v < dimension; v++)
+                for (int u = 0; u < dimension; u++)
+                {
+                    int bx, by, bz;
+                    GetCoarseFaceCell(face, slice, u, v, out bx, out by, out bz);
+                    int index = GetCoarseIndex(bx, by, bz, dimension);
+                    if (CoarseSolidScratch[index] == 0)
+                        continue;
+
+                    Vector3Int direction = FaceDirections[face];
+                    int neighborX = bx + direction.x;
+                    int neighborY = by + direction.y;
+                    int neighborZ = bz + direction.z;
+                    bool neighborSolid;
+                    if ((uint)neighborX < (uint)dimension &&
+                        (uint)neighborY < (uint)dimension &&
+                        (uint)neighborZ < (uint)dimension)
+                    {
+                        neighborSolid = CoarseSolidScratch[
+                            GetCoarseIndex(neighborX, neighborY, neighborZ, dimension)] != 0;
+                    }
+                    else
+                    {
+                        Vector3Int neighborOrigin = chunkOrigin +
+                            new Vector3Int(
+                                bx * blockSize, by * blockSize, bz * blockSize) +
+                            direction * blockSize;
+                        neighborSolid = HasCoarseBlockSupport(
+                            chunk, sampleWorldVoxel, neighborOrigin, blockSize);
+                    }
+
+                    if (neighborSolid)
+                        continue;
+
+                    byte material = CoarseFaceMaterialScratch[
+                        face * MaximumCoarseCellsPerChunk + index];
+                    if (material >= VoxelMaterialCatalog.Count)
+                        continue;
+
+                    GreedyMaterialRows[
+                        material * VoxelConstants.ChunkSize + v] |= (ushort)(1u << u);
+                    LastGreedySourceFaces++;
+                }
+
+                for (int material = 0; material < VoxelMaterialCatalog.Count; material++)
+                {
+                    int rowBase = material * VoxelConstants.ChunkSize;
+                    for (int v = 0; v < dimension; v++)
+                    {
+                        ushort rowBits = GreedyMaterialRows[rowBase + v];
+                        while (rowBits != 0)
+                        {
+                            int u = TrailingZeroCount16(rowBits);
+                            int width = 0;
+                            ushort shifted = (ushort)(rowBits >> u);
+                            while (u + width < dimension &&
+                                   (shifted & (1u << width)) != 0)
+                                width++;
+
+                            ushort widthMask =
+                                (ushort)(((1u << width) - 1u) << u);
+                            int height = 1;
+                            while (v + height < dimension &&
+                                   (GreedyMaterialRows[rowBase + v + height] &
+                                    widthMask) == widthMask)
+                                height++;
+
+                            for (int row = 0; row < height; row++)
+                            {
+                                int rowIndex = rowBase + v + row;
+                                GreedyMaterialRows[rowIndex] =
+                                    (ushort)(GreedyMaterialRows[rowIndex] & ~widthMask);
+                            }
+
+                            BuildCoarseFacePolygon(
+                                face, slice, u, v, width, height,
+                                blockSize, CoarseFacePolygonScratch);
+                            AddPlanarQuad(
+                                TerrainBuffers.Vertices,
+                                TerrainBuffers.Uvs,
+                                TerrainBuffers.Normals,
+                                TerrainBuffers.Tangents,
+                                TerrainBuffers.TrianglesByMaterial[material],
+                                Vector3.zero,
+                                CoarseFacePolygonScratch,
+                                0);
+                            LastGreedyQuads++;
+                            rowBits = GreedyMaterialRows[rowBase + v];
+                        }
+                    }
+                }
+            }
+
+            LastGreedyVerticesSaved =
+                4 * (LastGreedySourceFaces - LastGreedyQuads);
+            LastGreedyTrianglesSaved =
+                2 * (LastGreedySourceFaces - LastGreedyQuads);
+
+            int subMeshCount = TerrainBuffers.TrianglesByMaterial.Length;
+            if (useSingleTextureArrayMaterial)
+            {
+                BuildSingleMaterialIndexBuffer(
+                    TerrainBuffers.Vertices.Count,
+                    TerrainBuffers.TrianglesByMaterial,
+                    TerrainBuffers.MaterialParameters,
+                    TerrainBuffers.CombinedTriangles);
+                subMeshCount = 1;
+            }
+
+            var mesh = new Mesh
+            {
+                name = "ChunkMesh_LOD" + lodLevel + "_Block" + blockSize + "_" +
+                       chunk.Coordinate.x + "_" + chunk.Coordinate.y + "_" +
+                       chunk.Coordinate.z,
+                indexFormat = TerrainBuffers.Vertices.Count > 65535
+                    ? IndexFormat.UInt32 : IndexFormat.UInt16,
+                subMeshCount = subMeshCount
+            };
+            mesh.SetVertices(TerrainBuffers.Vertices);
+            mesh.SetUVs(0, TerrainBuffers.Uvs);
+            mesh.SetNormals(TerrainBuffers.Normals);
+            mesh.SetTangents(TerrainBuffers.Tangents);
+            if (useSingleTextureArrayMaterial)
+            {
+                mesh.SetUVs(1, TerrainBuffers.MaterialParameters);
+                mesh.SetTriangles(TerrainBuffers.CombinedTriangles, 0, false);
+            }
+            else
+            {
+                for (int i = 0; i < TerrainBuffers.TrianglesByMaterial.Length; i++)
+                    mesh.SetTriangles(TerrainBuffers.TrianglesByMaterial[i], i, false);
+            }
+            mesh.RecalculateBounds();
+            return mesh;
+        }
+
+        private static int GetCoarseIndex(int x, int y, int z, int dimension) =>
+            x + z * dimension + y * dimension * dimension;
+
+        private static void GetCoarseFaceCell(
+            int face, int slice, int u, int v,
+            out int x, out int y, out int z)
+        {
+            if (face <= 1)
+            {
+                x = slice; y = v; z = u;
+            }
+            else if (face <= 3)
+            {
+                x = u; y = slice; z = v;
+            }
+            else
+            {
+                x = u; y = v; z = slice;
+            }
+        }
+
+        private static bool HasCoarseBlockSupport(
+            ChunkData chunk, int localX, int localY, int localZ, int blockSize)
+        {
+            int supportedColumns = 0;
+            int requiredColumns = (blockSize * blockSize + 1) / 2;
+            for (int z = 0; z < blockSize; z++)
+            for (int x = 0; x < blockSize; x++)
+            {
+                bool hasSolid = false;
+                for (int y = 0; y < blockSize; y++)
+                {
+                    if (!IsLodRenderableSolid(
+                            chunk.Get(localX + x, localY + y, localZ + z)))
+                        continue;
+                    hasSolid = true;
+                    break;
+                }
+                if (hasSolid)
+                    supportedColumns++;
+            }
+            return supportedColumns >= requiredColumns;
+        }
+
+        private static bool HasCoarseBlockSupport(
+            ChunkData chunk,
+            Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            Vector3Int blockOrigin,
+            int blockSize)
+        {
+            Vector3Int chunkOrigin = chunk.WorldOrigin;
+            int supportedColumns = 0;
+            int requiredColumns = (blockSize * blockSize + 1) / 2;
+            for (int z = 0; z < blockSize; z++)
+            for (int x = 0; x < blockSize; x++)
+            {
+                bool hasSolid = false;
+                for (int y = 0; y < blockSize; y++)
+                {
+                    Vector3Int world = blockOrigin + new Vector3Int(x, y, z);
+                    int localX = world.x - chunkOrigin.x;
+                    int localY = world.y - chunkOrigin.y;
+                    int localZ = world.z - chunkOrigin.z;
+                    VoxelType type =
+                        (uint)localX < VoxelConstants.ChunkSize &&
+                        (uint)localY < VoxelConstants.ChunkSize &&
+                        (uint)localZ < VoxelConstants.ChunkSize
+                            ? chunk.Get(localX, localY, localZ)
+                            : sampleWorldVoxel(world);
+                    if (!IsLodRenderableSolid(type))
+                        continue;
+                    hasSolid = true;
+                    break;
+                }
+                if (hasSolid)
+                    supportedColumns++;
+            }
+            return supportedColumns >= requiredColumns;
+        }
+
+        private static bool IsLodRenderableSolid(VoxelType type) =>
+            VoxelConstants.IsSolid(type) && !IsStandaloneFactoryModel(type);
+
+        private static int GetCoarseFaceMaterial(
+            ChunkData chunk, int x0, int y0, int z0, int blockSize, int face)
+        {
+            Array.Clear(CoarseMaterialCounts, 0, CoarseMaterialCounts.Length);
+            if (face == 2 || face == 3)
+            {
+                bool takeTop = face == 2;
+                for (int z = 0; z < blockSize; z++)
+                for (int x = 0; x < blockSize; x++)
+                {
+                    for (int offset = 0; offset < blockSize; offset++)
+                    {
+                        int y = takeTop
+                            ? y0 + blockSize - 1 - offset
+                            : y0 + offset;
+                        VoxelType type = chunk.Get(x0 + x, y, z0 + z);
+                        if (!IsLodRenderableSolid(type))
+                            continue;
+                        CountCoarseMaterial(type);
+                        break;
+                    }
+                }
+            }
+            else if (face == 0 || face == 1)
+            {
+                int x = face == 0 ? x0 + blockSize - 1 : x0;
+                for (int y = 0; y < blockSize; y++)
+                for (int z = 0; z < blockSize; z++)
+                    CountCoarseMaterial(chunk.Get(x, y0 + y, z0 + z));
+            }
+            else
+            {
+                int z = face == 4 ? z0 + blockSize - 1 : z0;
+                for (int y = 0; y < blockSize; y++)
+                for (int x = 0; x < blockSize; x++)
+                    CountCoarseMaterial(chunk.Get(x0 + x, y0 + y, z));
+            }
+
+            int bestMaterial = GetMostCommonCoarseMaterial();
+            if (bestMaterial >= 0)
+                return bestMaterial;
+
+            Array.Clear(CoarseMaterialCounts, 0, CoarseMaterialCounts.Length);
+            for (int y = 0; y < blockSize; y++)
+            for (int z = 0; z < blockSize; z++)
+            for (int x = 0; x < blockSize; x++)
+                CountCoarseMaterial(chunk.Get(x0 + x, y0 + y, z0 + z));
+            return GetMostCommonCoarseMaterial();
+        }
+
+        private static void CountCoarseMaterial(VoxelType type)
+        {
+            if (!IsLodRenderableSolid(type))
+                return;
+            int material = GetMaterialIndex(type);
+            if ((uint)material < (uint)CoarseMaterialCounts.Length)
+                CoarseMaterialCounts[material]++;
+        }
+
+        private static int GetMostCommonCoarseMaterial()
+        {
+            int bestMaterial = -1;
+            int bestCount = 0;
+            for (int i = 0; i < CoarseMaterialCounts.Length; i++)
+            {
+                if (CoarseMaterialCounts[i] <= bestCount)
+                    continue;
+                bestCount = CoarseMaterialCounts[i];
+                bestMaterial = i;
+            }
+            return bestMaterial;
+        }
+
+        private static void BuildCoarseFacePolygon(
+            int face, int slice, int u, int v, int width, int height,
+            int blockSize, Vector3[] polygon)
+        {
+            float planeLow = slice * blockSize;
+            float planeHigh = (slice + 1) * blockSize;
+            float uLow = u * blockSize;
+            float uHigh = (u + width) * blockSize;
+            float vLow = v * blockSize;
+            float vHigh = (v + height) * blockSize;
+            switch (face)
+            {
+                case 0: // East
+                    polygon[0] = new Vector3(planeHigh, vLow, uLow);
+                    polygon[1] = new Vector3(planeHigh, vHigh, uLow);
+                    polygon[2] = new Vector3(planeHigh, vHigh, uHigh);
+                    polygon[3] = new Vector3(planeHigh, vLow, uHigh);
+                    break;
+                case 1: // West
+                    polygon[0] = new Vector3(planeLow, vLow, uHigh);
+                    polygon[1] = new Vector3(planeLow, vHigh, uHigh);
+                    polygon[2] = new Vector3(planeLow, vHigh, uLow);
+                    polygon[3] = new Vector3(planeLow, vLow, uLow);
+                    break;
+                case 2: // Top
+                    polygon[0] = new Vector3(uLow, planeHigh, vHigh);
+                    polygon[1] = new Vector3(uHigh, planeHigh, vHigh);
+                    polygon[2] = new Vector3(uHigh, planeHigh, vLow);
+                    polygon[3] = new Vector3(uLow, planeHigh, vLow);
+                    break;
+                case 3: // Bottom
+                    polygon[0] = new Vector3(uLow, planeLow, vLow);
+                    polygon[1] = new Vector3(uHigh, planeLow, vLow);
+                    polygon[2] = new Vector3(uHigh, planeLow, vHigh);
+                    polygon[3] = new Vector3(uLow, planeLow, vHigh);
+                    break;
+                case 4: // North
+                    polygon[0] = new Vector3(uHigh, vLow, planeHigh);
+                    polygon[1] = new Vector3(uHigh, vHigh, planeHigh);
+                    polygon[2] = new Vector3(uLow, vHigh, planeHigh);
+                    polygon[3] = new Vector3(uLow, vLow, planeHigh);
+                    break;
+                default: // South
+                    polygon[0] = new Vector3(uLow, vLow, planeLow);
+                    polygon[1] = new Vector3(uLow, vHigh, planeLow);
+                    polygon[2] = new Vector3(uHigh, vHigh, planeLow);
+                    polygon[3] = new Vector3(uHigh, vLow, planeLow);
+                    break;
+            }
+        }
 
         /// <summary>
         /// Combines all terrain material index lists into one index buffer. Each emitted
@@ -1658,28 +2066,6 @@ namespace Reclaim.VoxelWorld
                 default:
                     return false;
             }
-        }
-
-        private static VoxelType ApplyLodMaterialReduction(
-            VoxelType type, int lodLevel)
-        {
-            if (lodLevel >= 3 && VoxelConstants.IsTerrainForming(type))
-                return VoxelType.NaturalStone;
-
-            if (lodLevel >= 2)
-            {
-                switch (type)
-                {
-                    case VoxelType.DeepRock:
-                        return VoxelType.NaturalStone;
-                    case VoxelType.Grass:
-                        return VoxelType.Dirt;
-                    case VoxelType.Gravel:
-                        return VoxelType.Sand;
-                }
-            }
-
-            return type;
         }
 
         private static int GetMaterialIndex(VoxelType type)
