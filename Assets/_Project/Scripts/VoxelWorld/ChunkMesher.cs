@@ -500,96 +500,103 @@ namespace Reclaim.VoxelWorld
 
             for (int face = 0; face < 6; face++)
             {
-                Array.Clear(GreedyMaterialRows, 0, GreedyMaterialRows.Length);
                 for (int slice = 0; slice < dimension; slice++)
-                for (int v = 0; v < dimension; v++)
-                for (int u = 0; u < dimension; u++)
                 {
-                    int bx, by, bz;
-                    GetCoarseFaceCell(face, slice, u, v, out bx, out by, out bz);
-                    int index = GetCoarseIndex(bx, by, bz, dimension);
-                    if (CoarseSolidScratch[index] == 0)
-                        continue;
+                    // Each slice has an independent 2D greedy mask. Keeping the mask
+                    // and quad emission inside this loop preserves the slice coordinate
+                    // and prevents faces on different depth planes being merged.
+                    Array.Clear(GreedyMaterialRows, 0, GreedyMaterialRows.Length);
 
-                    Vector3Int direction = FaceDirections[face];
-                    int neighborX = bx + direction.x;
-                    int neighborY = by + direction.y;
-                    int neighborZ = bz + direction.z;
-                    bool neighborSolid;
-                    if ((uint)neighborX < (uint)dimension &&
-                        (uint)neighborY < (uint)dimension &&
-                        (uint)neighborZ < (uint)dimension)
-                    {
-                        neighborSolid = CoarseSolidScratch[
-                            GetCoarseIndex(neighborX, neighborY, neighborZ, dimension)] != 0;
-                    }
-                    else
-                    {
-                        Vector3Int neighborOrigin = chunkOrigin +
-                            new Vector3Int(
-                                bx * blockSize, by * blockSize, bz * blockSize) +
-                            direction * blockSize;
-                        neighborSolid = HasCoarseBlockSupport(
-                            chunk, sampleWorldVoxel, neighborOrigin, blockSize);
-                    }
-
-                    if (neighborSolid)
-                        continue;
-
-                    byte material = CoarseFaceMaterialScratch[
-                        face * MaximumCoarseCellsPerChunk + index];
-                    if (material >= VoxelMaterialCatalog.Count)
-                        continue;
-
-                    GreedyMaterialRows[
-                        material * VoxelConstants.ChunkSize + v] |= (ushort)(1u << u);
-                    LastGreedySourceFaces++;
-                }
-
-                for (int material = 0; material < VoxelMaterialCatalog.Count; material++)
-                {
-                    int rowBase = material * VoxelConstants.ChunkSize;
                     for (int v = 0; v < dimension; v++)
+                    for (int u = 0; u < dimension; u++)
                     {
-                        ushort rowBits = GreedyMaterialRows[rowBase + v];
-                        while (rowBits != 0)
+                        int bx, by, bz;
+                        GetCoarseFaceCell(face, slice, u, v, out bx, out by, out bz);
+                        int index = GetCoarseIndex(bx, by, bz, dimension);
+                        if (CoarseSolidScratch[index] == 0)
+                            continue;
+
+                        Vector3Int direction = FaceDirections[face];
+                        int neighborX = bx + direction.x;
+                        int neighborY = by + direction.y;
+                        int neighborZ = bz + direction.z;
+                        bool neighborSolid;
+                        if ((uint)neighborX < (uint)dimension &&
+                            (uint)neighborY < (uint)dimension &&
+                            (uint)neighborZ < (uint)dimension)
                         {
-                            int u = TrailingZeroCount16(rowBits);
-                            int width = 0;
-                            ushort shifted = (ushort)(rowBits >> u);
-                            while (u + width < dimension &&
-                                   (shifted & (1u << width)) != 0)
-                                width++;
+                            neighborSolid = CoarseSolidScratch[
+                                GetCoarseIndex(neighborX, neighborY, neighborZ, dimension)] != 0;
+                        }
+                        else
+                        {
+                            Vector3Int neighborOrigin = chunkOrigin +
+                                new Vector3Int(
+                                    bx * blockSize, by * blockSize, bz * blockSize) +
+                                direction * blockSize;
+                            neighborSolid = HasCoarseBlockSupport(
+                                chunk, sampleWorldVoxel, neighborOrigin, blockSize);
+                        }
 
-                            ushort widthMask =
-                                (ushort)(((1u << width) - 1u) << u);
-                            int height = 1;
-                            while (v + height < dimension &&
-                                   (GreedyMaterialRows[rowBase + v + height] &
-                                    widthMask) == widthMask)
-                                height++;
+                        if (neighborSolid)
+                            continue;
 
-                            for (int row = 0; row < height; row++)
+                        byte material = CoarseFaceMaterialScratch[
+                            face * MaximumCoarseCellsPerChunk + index];
+                        if (material >= VoxelMaterialCatalog.Count)
+                            continue;
+
+                        GreedyMaterialRows[
+                            material * VoxelConstants.ChunkSize + v] |= (ushort)(1u << u);
+                        LastGreedySourceFaces++;
+                    }
+
+                    // Greedily emit rectangles for this face slice and material.
+                    for (int material = 0; material < VoxelMaterialCatalog.Count; material++)
+                    {
+                        int rowBase = material * VoxelConstants.ChunkSize;
+                        for (int v = 0; v < dimension; v++)
+                        {
+                            ushort rowBits = GreedyMaterialRows[rowBase + v];
+                            while (rowBits != 0)
                             {
-                                int rowIndex = rowBase + v + row;
-                                GreedyMaterialRows[rowIndex] =
-                                    (ushort)(GreedyMaterialRows[rowIndex] & ~widthMask);
-                            }
+                                int u = TrailingZeroCount16(rowBits);
+                                int width = 0;
+                                ushort shifted = (ushort)(rowBits >> u);
+                                while (u + width < dimension &&
+                                       (shifted & (1u << width)) != 0)
+                                    width++;
 
-                            BuildCoarseFacePolygon(
-                                face, slice, u, v, width, height,
-                                blockSize, CoarseFacePolygonScratch);
-                            AddPlanarQuad(
-                                TerrainBuffers.Vertices,
-                                TerrainBuffers.Uvs,
-                                TerrainBuffers.Normals,
-                                TerrainBuffers.Tangents,
-                                TerrainBuffers.TrianglesByMaterial[material],
-                                Vector3.zero,
-                                CoarseFacePolygonScratch,
-                                0);
-                            LastGreedyQuads++;
-                            rowBits = GreedyMaterialRows[rowBase + v];
+                                ushort widthMask =
+                                    (ushort)(((1u << width) - 1u) << u);
+                                int height = 1;
+                                while (v + height < dimension &&
+                                       (GreedyMaterialRows[rowBase + v + height] &
+                                        widthMask) == widthMask)
+                                    height++;
+
+                                for (int row = 0; row < height; row++)
+                                {
+                                    int rowIndex = rowBase + v + row;
+                                    GreedyMaterialRows[rowIndex] =
+                                        (ushort)(GreedyMaterialRows[rowIndex] & ~widthMask);
+                                }
+
+                                BuildCoarseFacePolygon(
+                                    face, slice, u, v, width, height,
+                                    blockSize, CoarseFacePolygonScratch);
+                                AddPlanarQuad(
+                                    TerrainBuffers.Vertices,
+                                    TerrainBuffers.Uvs,
+                                    TerrainBuffers.Normals,
+                                    TerrainBuffers.Tangents,
+                                    TerrainBuffers.TrianglesByMaterial[material],
+                                    Vector3.zero,
+                                    CoarseFacePolygonScratch,
+                                    0);
+                                LastGreedyQuads++;
+                                rowBits = GreedyMaterialRows[rowBase + v];
+                            }
                         }
                     }
                 }
