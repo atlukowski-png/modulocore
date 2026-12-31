@@ -1388,7 +1388,8 @@ namespace Reclaim.VoxelWorld
             // The exposed top/underside uses the four shared corner heights from generation.
             for (int face = 0; face < FaceDirections.Length; face++)
             {
-                if (face == exposedSurfaceFace)
+                if (face == exposedSurfaceFace ||
+                    ShouldSkipOppositeCapFace(state, face))
                     continue;
 
                 AddBoundaryFace(vertices, uvs, normals, tangents, triangles,
@@ -1607,6 +1608,46 @@ namespace Reclaim.VoxelWorld
                 return true;
 
             return TryGetCornerShape(state, out _, out bool cornerCeiling, out _) && cornerCeiling;
+        }
+
+        /// <summary>
+        /// A one-high / three-low corner wedge is a four-triangle shape. Its
+        /// opposite flat cap is not part of the wedge and must not contribute a
+        /// fifth, partially exposed support triangle.
+        /// </summary>
+        private static bool ShouldSkipOppositeCapFace(VoxelHammerState state, int face)
+        {
+            if (VoxelHammerStateEncoding.IsPackedFloor(state) ||
+                VoxelHammerStateEncoding.IsPackedCeiling(state))
+            {
+                VoxelHammerStateEncoding.Decode(state,
+                    out int sw, out int se, out int ne, out int nw);
+                int highCorners =
+                    (sw == 2 ? 1 : 0) + (se == 2 ? 1 : 0) +
+                    (ne == 2 ? 1 : 0) + (nw == 2 ? 1 : 0);
+                if (highCorners == 1)
+                    return face == (VoxelHammerStateEncoding.IsPackedCeiling(state) ? 2 : 3);
+            }
+
+            switch (state)
+            {
+                // Floor-facing outer corners: one top corner, three bottom corners.
+                case VoxelHammerState.RampOuterNorthEast:
+                case VoxelHammerState.RampOuterSouthEast:
+                case VoxelHammerState.RampOuterSouthWest:
+                case VoxelHammerState.RampOuterNorthWest:
+                    return face == 3;
+
+                // Inverted counterpart: one raised corner on the bottom surface.
+                case VoxelHammerState.RampCeilingInnerNorthEast:
+                case VoxelHammerState.RampCeilingInnerSouthEast:
+                case VoxelHammerState.RampCeilingInnerSouthWest:
+                case VoxelHammerState.RampCeilingInnerNorthWest:
+                    return face == 2;
+
+                default:
+                    return false;
+            }
         }
 
         private static Vector3[] GetFaceFromCorners(Vector3[] corners, int face)
@@ -1950,6 +1991,32 @@ namespace Reclaim.VoxelWorld
 
         private static readonly byte[][] PackedCornerTriangulationFlagsByShape =
             BuildPackedCornerTriangulationFlags();
+
+        static ChunkMesher()
+        {
+            RebuildManualCornerTriangulationFlags(VoxelHammerState.RampOuterNorthEast);
+            RebuildManualCornerTriangulationFlags(VoxelHammerState.RampOuterSouthEast);
+            RebuildManualCornerTriangulationFlags(VoxelHammerState.RampOuterSouthWest);
+            RebuildManualCornerTriangulationFlags(VoxelHammerState.RampOuterNorthWest);
+            RebuildManualCornerTriangulationFlags(VoxelHammerState.RampCeilingOuterNorthEast);
+            RebuildManualCornerTriangulationFlags(VoxelHammerState.RampCeilingOuterSouthEast);
+            RebuildManualCornerTriangulationFlags(VoxelHammerState.RampCeilingOuterSouthWest);
+            RebuildManualCornerTriangulationFlags(VoxelHammerState.RampCeilingOuterNorthWest);
+        }
+
+        private static void RebuildManualCornerTriangulationFlags(VoxelHammerState state)
+        {
+            int shape = (byte)state;
+            ushort packedFlags = 0;
+            for (int face = 0; face < FaceDirections.Length; face++)
+            {
+                byte faceFlags = CalculateQuadTriangulationFlags(
+                    ShapeFaceCache[shape][face]);
+                packedFlags |= (ushort)(faceFlags << (face * 2));
+            }
+
+            QuadTriangulationFlagsByShape[shape] = packedFlags;
+        }
 
         private static byte[][] BuildPackedCornerTriangulationFlags()
         {
