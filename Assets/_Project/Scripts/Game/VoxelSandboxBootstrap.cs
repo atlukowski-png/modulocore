@@ -99,7 +99,8 @@ namespace Reclaim.Game
             Camera playerCamera = cameraObject.AddComponent<Camera>();
             playerCamera.fieldOfView = 78f;
             playerCamera.nearClipPlane = 0.05f;
-            playerCamera.farClipPlane = 500f;
+            playerCamera.farClipPlane = Mathf.Max(
+                500f, world.RecommendedFarClipDistance);
             // The isometric inventory preview uses a dedicated layer that must never
             // be drawn into the first-person world camera.
             playerCamera.cullingMask &= ~(1 << 31);

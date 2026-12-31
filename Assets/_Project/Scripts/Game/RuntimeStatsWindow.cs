@@ -24,7 +24,7 @@ namespace Reclaim.Game
         private GUIStyle _headerStyle;
         private GUIStyle _bodyStyle;
         private GUIStyle _footerStyle;
-        private readonly string[] _lines = new string[17];
+        private readonly string[] _lines = new string[18];
 
         private ProfilerRecorder _mainThread;
         private ProfilerRecorder _renderThread;
@@ -37,6 +37,7 @@ namespace Reclaim.Game
         private ProfilerRecorder _setPassCalls;
         private ProfilerRecorder _triangles;
         private ProfilerRecorder _vertices;
+        private VoxelWorldManager _worldManager;
 
         private void OnEnable()
         {
@@ -51,6 +52,7 @@ namespace Reclaim.Game
             _setPassCalls = StartRecorder(ProfilerCategory.Render, "SetPass Calls Count");
             _triangles = StartRecorder(ProfilerCategory.Render, "Triangles Count");
             _vertices = StartRecorder(ProfilerCategory.Render, "Vertices Count");
+            _worldManager = FindFirstObjectByType<VoxelWorldManager>();
             RefreshLines();
         }
 
@@ -108,6 +110,9 @@ namespace Reclaim.Game
             _lines[14] = $"DRAW MODE   Terrain texture-array material {(VoxelWorldDiagnostics.SingleMaterialTerrainRendering ? "ACTIVE: 1 material / 1 submesh per chunk" : "OFF: legacy material submeshes")} | Water remains separate";
             _lines[15] = $"COLUMN BATCH  Render groups {VoxelWorldDiagnostics.RenderColumnGroups:N0} | vertical chunks consolidated by X/Z | Combine avg/peak {VoxelWorldDiagnostics.AverageColumnCombineMs:F3}/{VoxelWorldDiagnostics.PeakColumnCombineMs:F3} ms";
             _lines[16] = $"BINARY/BURST  {(ChunkMesher.LastBurstJobUsed ? "JOB COMPLETED" : "SCALAR FALLBACK")} | Burst setting {(ChunkMesher.LastBurstCompilerEnabled ? "ON" : "OFF")} | Rows {ChunkMesher.LastBurstTaskCount:N0} | Job span {ChunkMesher.LastBurstJobMilliseconds:F3} ms | Visible cells {ChunkMesher.LastBinaryVisibleFaces:N0}";
+            _lines[17] = _worldManager != null
+                ? $"LOD DISTANCE  Full { _worldManager.FullDetailRadiusChunks } chunks | Visible { _worldManager.RenderRadiusChunks } chunks | Distant tiles { _worldManager.DistantTileCount:N0 }"
+                : "LOD DISTANCE  World manager not available";
         }
 
         private static string FormatTime(ProfilerRecorder recorder)

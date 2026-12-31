@@ -2068,7 +2068,7 @@ namespace Reclaim.VoxelWorld
             }
         }
 
-        private static int GetMaterialIndex(VoxelType type)
+        internal static int GetMaterialIndex(VoxelType type)
         {
             switch (type)
             {

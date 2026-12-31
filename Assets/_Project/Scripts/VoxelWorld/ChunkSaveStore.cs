@@ -31,6 +31,11 @@ namespace Reclaim.VoxelWorld
             Directory.CreateDirectory(_worldDirectory);
         }
 
+        public bool HasChunk(Vector3Int coordinate)
+        {
+            return File.Exists(GetChunkPath(coordinate));
+        }
+
         public bool TryLoadChunk(Vector3Int coordinate, out byte[] voxelData)
         {
             voxelData = null;
