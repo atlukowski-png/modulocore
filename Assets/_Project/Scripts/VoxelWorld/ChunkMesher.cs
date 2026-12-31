@@ -280,6 +280,24 @@ namespace Reclaim.VoxelWorld
             Func<Vector3Int, VoxelHammerState> sampleWorldHammerState,
             bool useSingleTextureArrayMaterial)
         {
+            return Build(
+                chunk, sampleWorldVoxel, sampleWorldHammerState,
+                useSingleTextureArrayMaterial, 0);
+        }
+
+        /// <summary>
+        /// LOD1 flattens hammer-shaped terrain, LOD2 groups common terrain materials,
+        /// and LOD3 unifies terrain-forming materials. Voxel occupancy stays unchanged,
+        /// so adjacent chunks keep matching borders.
+        /// </summary>
+        public static Mesh Build(
+            ChunkData chunk,
+            Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState,
+            bool useSingleTextureArrayMaterial,
+            int lodLevel)
+        {
+            lodLevel = Mathf.Clamp(lodLevel, 0, 3);
             if (chunk == null) throw new ArgumentNullException(nameof(chunk));
             if (sampleWorldVoxel == null) throw new ArgumentNullException(nameof(sampleWorldVoxel));
             if (sampleWorldHammerState == null) throw new ArgumentNullException(nameof(sampleWorldHammerState));
@@ -309,14 +327,14 @@ namespace Reclaim.VoxelWorld
             {
                 int index = x + z * VoxelConstants.ChunkSize +
                             y * VoxelConstants.ChunkSize * VoxelConstants.ChunkSize;
-                VoxelType voxel = chunk.Get(x, y, z);
+                VoxelType voxel = ApplyLodMaterialReduction(
+                    chunk.Get(x, y, z), lodLevel);
                 if (!VoxelConstants.IsSolid(voxel))
                 {
                     fullySolidFullBlockChunk = false;
                     continue;
                 }
 
-                VoxelHammerState state = chunk.GetHammerState(x, y, z);
                 if (IsStandaloneFactoryModel(voxel))
                 {
                     // Not emitted here, but preserved as a solid neighbor occluder.
@@ -325,6 +343,9 @@ namespace Reclaim.VoxelWorld
                     continue;
                 }
 
+                VoxelHammerState state = lodLevel == 0
+                    ? chunk.GetHammerState(x, y, z)
+                    : VoxelHammerState.FullBlock;
                 byte key = (byte)(GetMaterialIndex(voxel) + 1);
                 GreedyVoxelKeys[index] = key;
                 if (state == VoxelHammerState.FullBlock)
@@ -392,7 +413,8 @@ namespace Reclaim.VoxelWorld
             var mesh = new Mesh
             {
                 name = "ChunkMesh_" + chunk.Coordinate.x + "_" +
-                       chunk.Coordinate.y + "_" + chunk.Coordinate.z,
+                       chunk.Coordinate.y + "_" + chunk.Coordinate.z +
+                       (lodLevel > 0 ? "_LOD" + lodLevel : string.Empty),
                 indexFormat = vertices.Count > 65535 ? IndexFormat.UInt32 : IndexFormat.UInt16,
                 subMeshCount = subMeshCount
             };
@@ -1636,6 +1658,28 @@ namespace Reclaim.VoxelWorld
                 default:
                     return false;
             }
+        }
+
+        private static VoxelType ApplyLodMaterialReduction(
+            VoxelType type, int lodLevel)
+        {
+            if (lodLevel >= 3 && VoxelConstants.IsTerrainForming(type))
+                return VoxelType.NaturalStone;
+
+            if (lodLevel >= 2)
+            {
+                switch (type)
+                {
+                    case VoxelType.DeepRock:
+                        return VoxelType.NaturalStone;
+                    case VoxelType.Grass:
+                        return VoxelType.Dirt;
+                    case VoxelType.Gravel:
+                        return VoxelType.Sand;
+                }
+            }
+
+            return type;
         }
 
         private static int GetMaterialIndex(VoxelType type)
