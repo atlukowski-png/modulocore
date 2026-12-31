@@ -1226,19 +1226,8 @@ namespace Reclaim.VoxelWorld
                 if (!VoxelConstants.IsSolid(chunk.Get(x, y, z)))
                     continue;
 
-                int x1 = x + 1;
-                int y1 = y + 1;
-                int z1 = z + 1;
-                byte vertexMask = 0;
-                if (smoothedVertices[VoxelHammerClassifier.GetVertexIndex(x,  y,  z)] != 0) vertexMask |= 1 << 0;
-                if (smoothedVertices[VoxelHammerClassifier.GetVertexIndex(x1, y,  z)] != 0) vertexMask |= 1 << 1;
-                if (smoothedVertices[VoxelHammerClassifier.GetVertexIndex(x1, y,  z1)] != 0) vertexMask |= 1 << 2;
-                if (smoothedVertices[VoxelHammerClassifier.GetVertexIndex(x,  y,  z1)] != 0) vertexMask |= 1 << 3;
-                if (smoothedVertices[VoxelHammerClassifier.GetVertexIndex(x,  y1, z)] != 0) vertexMask |= 1 << 4;
-                if (smoothedVertices[VoxelHammerClassifier.GetVertexIndex(x1, y1, z)] != 0) vertexMask |= 1 << 5;
-                if (smoothedVertices[VoxelHammerClassifier.GetVertexIndex(x1, y1, z1)] != 0) vertexMask |= 1 << 6;
-                if (smoothedVertices[VoxelHammerClassifier.GetVertexIndex(x,  y1, z1)] != 0) vertexMask |= 1 << 7;
-
+                byte vertexMask = VoxelHammerClassifier.GetVoxelVertexMask(
+                    smoothedVertices, x, y, z);
                 VoxelHammerState state =
                     VoxelHammerClassifier.ResolveHammerState(vertexMask);
                 if (state != VoxelHammerState.FullBlock)

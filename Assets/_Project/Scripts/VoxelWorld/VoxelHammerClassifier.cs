@@ -92,6 +92,27 @@ namespace Reclaim.VoxelWorld
             }
         }
 
+        /// <summary>
+        /// Gather the voxel's eight shared vertex flags in mesh-corner order:
+        /// bottom SW, SE, NE, NW followed by top SW, SE, NE, NW.
+        /// </summary>
+        public static byte GetVoxelVertexMask(byte[] smoothingFlags, int x, int y, int z)
+        {
+            int x1 = x + 1;
+            int y1 = y + 1;
+            int z1 = z + 1;
+            byte mask = 0;
+            if (smoothingFlags[GetVertexIndex(x,  y,  z)] != 0) mask |= 1 << 0;
+            if (smoothingFlags[GetVertexIndex(x1, y,  z)] != 0) mask |= 1 << 1;
+            if (smoothingFlags[GetVertexIndex(x1, y,  z1)] != 0) mask |= 1 << 2;
+            if (smoothingFlags[GetVertexIndex(x,  y,  z1)] != 0) mask |= 1 << 3;
+            if (smoothingFlags[GetVertexIndex(x,  y1, z)] != 0) mask |= 1 << 4;
+            if (smoothingFlags[GetVertexIndex(x1, y1, z)] != 0) mask |= 1 << 5;
+            if (smoothingFlags[GetVertexIndex(x1, y1, z1)] != 0) mask |= 1 << 6;
+            if (smoothingFlags[GetVertexIndex(x,  y1, z1)] != 0) mask |= 1 << 7;
+            return mask;
+        }
+
         /// <summary>PASS 2. Convert the eight vertex flags into their baked hammer state.</summary>
         public static VoxelHammerState ResolveHammerState(byte vertexMask) =>
             (VoxelHammerState)VertexMaskToHammerState[vertexMask];
