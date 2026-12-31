@@ -35,6 +35,25 @@ namespace Reclaim.VoxelWorld
         private static readonly List<int> CombinedTriangles = new List<int>(24576);
         private static readonly List<int>[] TrianglesByMaterial = CreateTriangleLists();
 
+        internal readonly struct SurfaceOverride
+        {
+            internal readonly int WorldX;
+            internal readonly int WorldZ;
+            internal readonly int BaseSurfaceY;
+            internal readonly int SurfaceY;
+            internal readonly int MaterialIndex;
+
+            internal SurfaceOverride(
+                int worldX, int worldZ, int baseSurfaceY, int surfaceY, int materialIndex)
+            {
+                WorldX = worldX;
+                WorldZ = worldZ;
+                BaseSurfaceY = baseSurfaceY;
+                SurfaceY = surfaceY;
+                MaterialIndex = materialIndex;
+            }
+        }
+
         internal sealed class BuildJob
         {
             internal readonly int OriginX, OriginZ, TileSizeVoxels, CellSizeVoxels;
@@ -42,6 +61,7 @@ namespace Reclaim.VoxelWorld
             internal readonly int NearChunkRadius, RenderRadiusChunks;
             internal readonly Func<int, int, ColumnProfile> SampleProfile;
             internal readonly Func<int, int, int, ColumnProfile, VoxelType> SampleVoxel;
+            internal readonly SurfaceOverride[] SurfaceOverrides;
             internal readonly bool UseSingleTextureArrayMaterial;
             internal readonly int Dimension, Stride, SamplePointCount, CellCount, TotalWorkItems;
             internal int Phase, Cursor, CompletedWorkItems;
@@ -55,15 +75,16 @@ namespace Reclaim.VoxelWorld
                 Vector2Int center, int near, int render,
                 Func<int, int, ColumnProfile> profile,
                 Func<int, int, int, ColumnProfile, VoxelType> voxel,
-                bool singleMaterial, int dimension)
+                SurfaceOverride[] surfaceOverrides, bool singleMaterial, int dimension)
             {
                 OriginX=ox; OriginZ=oz; TileSizeVoxels=tileSize; CellSizeVoxels=cellSize;
                 StreamCenterChunk=center; NearChunkRadius=near; RenderRadiusChunks=render;
                 SampleProfile=profile; SampleVoxel=voxel;
+                SurfaceOverrides=surfaceOverrides ?? new SurfaceOverride[0];
                 UseSingleTextureArrayMaterial=singleMaterial;
                 Dimension=dimension; Stride=dimension+1;
                 SamplePointCount=Stride*Stride; CellCount=dimension*dimension;
-                TotalWorkItems=SamplePointCount+CellCount*2;
+                TotalWorkItems=SamplePointCount+CellCount*2+SurfaceOverrides.Length;
             }
         }
 
@@ -75,7 +96,7 @@ namespace Reclaim.VoxelWorld
             Vector2Int center, int nearRadius, int renderRadius,
             Func<int, int, ColumnProfile> sampleProfile,
             Func<int, int, int, ColumnProfile, VoxelType> sampleVoxel,
-            bool singleMaterial)
+            SurfaceOverride[] surfaceOverrides, bool singleMaterial)
         {
             if (_activeBuildJob != null)
                 throw new InvalidOperationException(
@@ -96,7 +117,7 @@ namespace Reclaim.VoxelWorld
             _activeBuildJob = new BuildJob(
                 originX,originZ,tileSizeVoxels,cellSizeVoxels,
                 center,nearRadius,renderRadius,sampleProfile,sampleVoxel,
-                singleMaterial,dimension);
+                surfaceOverrides,singleMaterial,dimension);
             return _activeBuildJob;
         }
 
@@ -147,6 +168,19 @@ namespace Reclaim.VoxelWorld
                     job.Cursor++;
                     if(job.Cursor>=job.CellCount){job.Phase=3;job.Cursor=0;}
                 }
+                else if(job.Phase==3)
+                {
+                    if(job.Cursor<job.SurfaceOverrides.Length)
+                    {
+                        BuildSurfaceOverride(job,job.Cursor);
+                        job.Cursor++;
+                        processed++;
+                        job.CompletedWorkItems++;
+                        continue;
+                    }
+                    job.Phase=4;
+                    job.Cursor=0;
+                }
                 else
                 {
                     job.Result=CreateMesh(job);
@@ -158,6 +192,64 @@ namespace Reclaim.VoxelWorld
                 job.CompletedWorkItems++;
             }
             return job.IsComplete;
+        }
+
+
+        private static void BuildSurfaceOverride(BuildJob job, int index)
+        {
+            SurfaceOverride edit = job.SurfaceOverrides[index];
+            if (edit.SurfaceY <= edit.BaseSurfaceY)
+                return;
+
+            float x0 = edit.WorldX - job.OriginX;
+            float x1 = x0 + 1f;
+            float z0 = edit.WorldZ - job.OriginZ;
+            float z1 = z0 + 1f;
+            float lowerY = edit.BaseSurfaceY + 1f;
+            float upperY = edit.SurfaceY + 1f;
+            if (upperY <= lowerY)
+                return;
+
+            float u0 = edit.WorldX * 0.25f;
+            float u1 = (edit.WorldX + 1) * 0.25f;
+            float v0 = edit.WorldZ * 0.25f;
+            float v1 = (edit.WorldZ + 1) * 0.25f;
+            int material = edit.MaterialIndex;
+
+            AddQuad(
+                new Vector3(x0, lowerY, z1), new Vector3(x0, upperY, z1),
+                new Vector3(x0, upperY, z0), new Vector3(x0, lowerY, z0),
+                new Vector2(v1, lowerY * 0.25f), new Vector2(v1, upperY * 0.25f),
+                new Vector2(v0, upperY * 0.25f), new Vector2(v0, lowerY * 0.25f),
+                Vector3.left, Vector3.forward, material, job.UseSingleTextureArrayMaterial);
+
+            AddQuad(
+                new Vector3(x1, lowerY, z0), new Vector3(x1, upperY, z0),
+                new Vector3(x1, upperY, z1), new Vector3(x1, lowerY, z1),
+                new Vector2(-v0, lowerY * 0.25f), new Vector2(-v0, upperY * 0.25f),
+                new Vector2(-v1, upperY * 0.25f), new Vector2(-v1, lowerY * 0.25f),
+                Vector3.right, Vector3.back, material, job.UseSingleTextureArrayMaterial);
+
+            AddQuad(
+                new Vector3(x0, lowerY, z0), new Vector3(x0, upperY, z0),
+                new Vector3(x1, upperY, z0), new Vector3(x1, lowerY, z0),
+                new Vector2(-u0, lowerY * 0.25f), new Vector2(-u0, upperY * 0.25f),
+                new Vector2(-u1, upperY * 0.25f), new Vector2(-u1, lowerY * 0.25f),
+                Vector3.back, Vector3.left, material, job.UseSingleTextureArrayMaterial);
+
+            AddQuad(
+                new Vector3(x1, lowerY, z1), new Vector3(x1, upperY, z1),
+                new Vector3(x0, upperY, z1), new Vector3(x0, lowerY, z1),
+                new Vector2(u1, lowerY * 0.25f), new Vector2(u1, upperY * 0.25f),
+                new Vector2(u0, upperY * 0.25f), new Vector2(u0, lowerY * 0.25f),
+                Vector3.forward, Vector3.right, material, job.UseSingleTextureArrayMaterial);
+
+            AddQuad(
+                new Vector3(x0, upperY, z0), new Vector3(x0, upperY, z1),
+                new Vector3(x1, upperY, z1), new Vector3(x1, upperY, z0),
+                new Vector2(u0, v0), new Vector2(u0, v1),
+                new Vector2(u1, v1), new Vector2(u1, v0),
+                Vector3.up, Vector3.right, material, job.UseSingleTextureArrayMaterial);
         }
 
         private static void BuildSurfaceCell(BuildJob job,int x,int z)

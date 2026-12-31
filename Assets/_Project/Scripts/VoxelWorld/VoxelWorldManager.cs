@@ -83,6 +83,13 @@ namespace Reclaim.VoxelWorld
         private Vector2Int _activeDistantTileBuildCenter;
         private bool _activeDistantTileBuildIsPriority;
         private readonly List<Vector3Int> _distantTilesToRemoveScratch = new List<Vector3Int>(128);
+        private readonly HashSet<Vector3Int> _deferredChunkUnloads = new HashSet<Vector3Int>();
+        private readonly List<Vector3Int> _deferredChunkUnloadsScratch = new List<Vector3Int>(128);
+        private readonly HashSet<Vector3Int> _dirtyDistantTiles = new HashSet<Vector3Int>();
+        private readonly List<DistantTerrainMesher.SurfaceOverride> _distantSurfaceOverridesScratch =
+            new List<DistantTerrainMesher.SurfaceOverride>(64);
+        private readonly Dictionary<Vector2Int, DistantSurfaceOverrideData> _distantSurfaceOverrides =
+            new Dictionary<Vector2Int, DistantSurfaceOverrideData>();
         private readonly HashSet<Vector2Int> _dirtyColumns = new HashSet<Vector2Int>();
         private readonly List<Vector3Int> _renderCoordinatesScratch = new List<Vector3Int>(1024);
         private readonly List<Vector2Int> _columnCoordinatesScratch = new List<Vector2Int>(256);
@@ -146,6 +153,21 @@ namespace Reclaim.VoxelWorld
             public MeshFilter MeshFilter;
             public MeshRenderer MeshRenderer;
             public int LodLevel;
+            public Vector2Int BuildCenter;
+        }
+
+        private readonly struct DistantSurfaceOverrideData
+        {
+            public readonly int BaseSurfaceY;
+            public readonly int SurfaceY;
+            public readonly VoxelType Type;
+
+            public DistantSurfaceOverrideData(int baseSurfaceY, int surfaceY, VoxelType type)
+            {
+                BaseSurfaceY = baseSurfaceY;
+                SurfaceY = surfaceY;
+                Type = type;
+            }
         }
 
         public bool IsReady { get; private set; }
@@ -163,6 +185,8 @@ namespace Reclaim.VoxelWorld
         public int RenderRadiusChunks => renderRadiusChunks;
         public int DistantTileQueueCount =>
             _priorityDistantTileQueue.Count + _distantTileQueue.Count;
+        public int DeferredChunkUnloadCount => _deferredChunkUnloads.Count;
+        public int DirtyDistantTileCount => _dirtyDistantTiles.Count;
         public int PriorityDistantTileQueueCount => _priorityDistantTileQueue.Count;
         public bool IsDistantTileBuildActive => _activeDistantTileBuild != null;
         public float DistantTileBuildProgress =>
@@ -319,6 +343,7 @@ namespace Reclaim.VoxelWorld
                 VoxelWorldDiagnostics.RecordDirtyRebuildMs(chunkWorkMs);
             ProcessDirtyColumnRenderRebuilds(maxColumnRenderRebuildsPerFrame);
             ProcessDistantTileQueue();
+            ProcessDeferredChunkUnloads(4);
 
             IsPriorityNeighborhoodReady = IsPriorityNeighborhoodLoaded(_streamCenter);
             if (!IsReady && IsPriorityNeighborhoodReady)
@@ -608,6 +633,8 @@ namespace Reclaim.VoxelWorld
             if (local.y == VoxelConstants.ChunkSize - 1) MarkChunkDirty(chunkCoordinate + Vector3Int.up);
             if (local.z == 0) MarkChunkDirty(chunkCoordinate + new Vector3Int(0, 0, -1));
             if (local.z == VoxelConstants.ChunkSize - 1) MarkChunkDirty(chunkCoordinate + new Vector3Int(0, 0, 1));
+            RefreshDistantSurfaceOverride(worldPosition.x, worldPosition.z);
+            MarkDistantTileDirtyForChunk(chunkCoordinate);
             VoxelChanged?.Invoke(worldPosition, previousType, type);
             return true;
         }
@@ -675,6 +702,9 @@ namespace Reclaim.VoxelWorld
             _streamCenter = new Vector3Int(center.x, 0, center.z);
             IsPriorityNeighborhoodReady = false;
             _desiredChunks.Clear();
+            _deferredChunkUnloads.RemoveWhere(
+                coordinate => Mathf.Abs(coordinate.x - _streamCenter.x) <= unloadRadius &&
+                              Mathf.Abs(coordinate.z - _streamCenter.z) <= unloadRadius);
             _priorityLoadQueue.Clear();
             _loadQueue.Clear();
             PruneKnownEmptyChunks();
@@ -704,13 +734,13 @@ namespace Reclaim.VoxelWorld
                     _loadQueue.Enqueue(coordinate);
             }
 
-            UnloadDistantChunks();
             PruneSurfaceHeightCache();
             RefreshChunkLodAssignments();
-            RefreshColumnRenderVisibility();
-            UpdateChunkCollisionRange();
             if (_streamingTarget != null)
                 RefreshDistantTerrainAssignments();
+            RefreshColumnRenderVisibility();
+            UpdateChunkCollisionRange();
+            UnloadDistantChunks();
             VoxelWorldDiagnostics.RecordRefreshStreamingMs(
                 VoxelWorldDiagnostics.ElapsedMilliseconds(refreshTimer));
         }
@@ -1182,6 +1212,14 @@ namespace Reclaim.VoxelWorld
                 VoxelWorldDiagnostics.ElapsedMilliseconds(chunkGenerationTimer));
             _knownEmptyChunkCoordinates.Remove(coordinate);
             _chunks.Add(coordinate, chunk);
+            if (hasSavedData)
+            {
+                Vector3Int savedOrigin = chunk.WorldOrigin;
+                for (int z = 0; z < VoxelConstants.ChunkSize; z++)
+                for (int x = 0; x < VoxelConstants.ChunkSize; x++)
+                    RefreshDistantSurfaceOverride(
+                        savedOrigin.x + x, savedOrigin.z + z);
+            }
             if (!chunk.IsEmpty)
             {
                 ChunkRenderData render = CreateChunkRenderData(coordinate);
@@ -1201,21 +1239,85 @@ namespace Reclaim.VoxelWorld
 
         private void UnloadDistantChunks()
         {
-            List<Vector3Int> toUnload = _chunksToUnloadScratch;
-            toUnload.Clear();
             foreach (Vector3Int coordinate in _chunks.Keys)
             {
-                if (Mathf.Abs(coordinate.x - _streamCenter.x) > unloadRadius ||
-                    Mathf.Abs(coordinate.z - _streamCenter.z) > unloadRadius)
-                    toUnload.Add(coordinate);
+                if (Mathf.Abs(coordinate.x - _streamCenter.x) <= unloadRadius &&
+                    Mathf.Abs(coordinate.z - _streamCenter.z) <= unloadRadius)
+                {
+                    _deferredChunkUnloads.Remove(coordinate);
+                    continue;
+                }
+
+                _deferredChunkUnloads.Add(coordinate);
+            }
+        }
+
+        private void ProcessDeferredChunkUnloads(int budget)
+        {
+            if (_deferredChunkUnloads.Count == 0 || budget <= 0)
+                return;
+
+            _deferredChunkUnloadsScratch.Clear();
+            foreach (Vector3Int coordinate in _deferredChunkUnloads)
+                _deferredChunkUnloadsScratch.Add(coordinate);
+
+            int processed = 0;
+            for (int i = 0; i < _deferredChunkUnloadsScratch.Count && processed < budget; i++)
+            {
+                Vector3Int coordinate = _deferredChunkUnloadsScratch[i];
+                if (!_chunks.ContainsKey(coordinate))
+                {
+                    _deferredChunkUnloads.Remove(coordinate);
+                    continue;
+                }
+
+                int dx = Mathf.Abs(coordinate.x - _streamCenter.x);
+                int dz = Mathf.Abs(coordinate.z - _streamCenter.z);
+                int distance = Mathf.Max(dx, dz);
+                if (distance <= unloadRadius)
+                {
+                    _deferredChunkUnloads.Remove(coordinate);
+                    continue;
+                }
+
+                bool safelyOutsideView = distance > renderRadiusChunks + 1;
+                bool hasLodReplacement = distance > unloadRadius + 1 &&
+                    IsChunkCoveredByReadyDistantTile(coordinate);
+                if (!safelyOutsideView && !hasLodReplacement)
+                    continue;
+
+                _deferredChunkUnloads.Remove(coordinate);
+                UnloadChunk(coordinate);
+                processed++;
+            }
+        }
+
+        private bool IsChunkCoveredByReadyDistantTile(Vector3Int chunkCoordinate)
+        {
+            foreach (Vector3Int key in _desiredDistantTiles)
+            {
+                if (chunkCoordinate.x < key.x ||
+                    chunkCoordinate.x >= key.x + key.y ||
+                    chunkCoordinate.z < key.z ||
+                    chunkCoordinate.z >= key.z + key.y)
+                    continue;
+
+                if (!_distantTerrainTiles.TryGetValue(key, out DistantTileRenderData tile) ||
+                    tile.BuildCenter != new Vector2Int(_streamCenter.x, _streamCenter.z) ||
+                    tile.MeshFilter == null ||
+                    tile.MeshFilter.sharedMesh == null ||
+                    tile.MeshFilter.sharedMesh.vertexCount == 0)
+                    return false;
+
+                return true;
             }
 
-            foreach (Vector3Int coordinate in toUnload)
-                UnloadChunk(coordinate);
+            return false;
         }
 
         private void UnloadChunk(Vector3Int coordinate)
         {
+            _deferredChunkUnloads.Remove(coordinate);
             if (!_chunks.TryGetValue(coordinate, out ChunkData chunk))
                 return;
 
@@ -1735,6 +1837,7 @@ namespace Reclaim.VoxelWorld
                 TileTouchesNearBoundary(key, _previousDistantAssignmentCenter);
             bool needsNearRefresh =
                 touchesCurrentNearBoundary || touchesPreviousNearBoundary;
+            bool hasEditChanges = _dirtyDistantTiles.Contains(key);
 
             bool missingOrDifferentLod =
                 !_distantTerrainTiles.TryGetValue(
@@ -1749,9 +1852,9 @@ namespace Reclaim.VoxelWorld
                 _activeDistantTileKey == key &&
                 _activeDistantTileBuildIsPriority &&
                 _activeDistantTileBuildCenter == new Vector2Int(_streamCenter.x,_streamCenter.z);
-            if (needsNearRefresh && !alreadyBuildingThisBoundary)
+            if ((needsNearRefresh || hasEditChanges) && !alreadyBuildingThisBoundary)
                 _priorityMissingDistantTilesScratch.Add(key);
-            else if (!needsNearRefresh && missingOrDifferentLod)
+            else if (!needsNearRefresh && !hasEditChanges && missingOrDifferentLod)
                 _missingDistantTilesScratch.Add(key);
         }
 
@@ -1818,8 +1921,14 @@ namespace Reclaim.VoxelWorld
 
         private void ProcessDistantTileQueue()
         {
+            Vector2Int currentBuildCenter = new Vector2Int(_streamCenter.x, _streamCenter.z);
+            bool activeNearBoundaryIsStale =
+                _activeDistantTileBuild != null &&
+                _activeDistantTileBuildCenter != currentBuildCenter &&
+                TileTouchesNearBoundary(_activeDistantTileKey, currentBuildCenter);
             if (_activeDistantTileBuild != null &&
                 (!_desiredDistantTiles.Contains(_activeDistantTileKey) ||
+                 activeNearBoundaryIsStale ||
                  (!_activeDistantTileBuildIsPriority &&
                   _priorityDistantTileQueue.Count > 0)))
             {
@@ -1853,10 +1962,12 @@ namespace Reclaim.VoxelWorld
             if (!completed) return;
 
             Mesh mesh = job.Result;
+            Vector2Int completedBuildCenter = _activeDistantTileBuildCenter;
             _activeDistantTileBuild = null;
             _activeDistantTileBuildIsPriority = false;
             if (_desiredDistantTiles.Contains(key))
-                ApplyDistantTileMesh(key, mesh, GetDistantTileLodLevel(key));
+                ApplyDistantTileMesh(
+                    key, mesh, GetDistantTileLodLevel(key), completedBuildCenter);
             else if (mesh != null)
                 Destroy(mesh);
         }
@@ -1876,10 +1987,30 @@ namespace Reclaim.VoxelWorld
                 int originX = key.x * VoxelConstants.ChunkSize;
                 int originZ = key.z * VoxelConstants.ChunkSize;
                 Vector2Int center = new Vector2Int(_streamCenter.x,_streamCenter.z);
+                _distantSurfaceOverridesScratch.Clear();
+                int tileMaxX = originX + size;
+                int tileMaxZ = originZ + size;
+                foreach (KeyValuePair<Vector2Int, DistantSurfaceOverrideData> edit
+                    in _distantSurfaceOverrides)
+                {
+                    if (edit.Key.x < originX || edit.Key.x >= tileMaxX ||
+                        edit.Key.y < originZ || edit.Key.y >= tileMaxZ ||
+                        edit.Value.SurfaceY <= edit.Value.BaseSurfaceY)
+                        continue;
+
+                    _distantSurfaceOverridesScratch.Add(
+                        new DistantTerrainMesher.SurfaceOverride(
+                            edit.Key.x, edit.Key.y,
+                            edit.Value.BaseSurfaceY, edit.Value.SurfaceY,
+                            ChunkMesher.GetMaterialIndex(edit.Value.Type)));
+                }
+
+                DistantTerrainMesher.SurfaceOverride[] editSnapshot =
+                    _distantSurfaceOverridesScratch.ToArray();
                 DistantTerrainMesher.BuildJob job = DistantTerrainMesher.BeginBuild(
                     originX,originZ,size,1<<lod,center,unloadRadius,
                     renderRadiusChunks,SampleDistantColumnProfile,SampleDistantVoxel,
-                    _terrainTextureArrayMaterial != null);
+                    editSnapshot, _terrainTextureArrayMaterial != null);
                 if(job==null)continue;
 
                 _activeDistantTileBuild=job;
@@ -1890,7 +2021,8 @@ namespace Reclaim.VoxelWorld
             }
         }
 
-        private void ApplyDistantTileMesh(Vector3Int key,Mesh mesh,int lod)
+        private void ApplyDistantTileMesh(
+            Vector3Int key, Mesh mesh, int lod, Vector2Int buildCenter)
         {
             int originX=key.x*VoxelConstants.ChunkSize;
             int originZ=key.z*VoxelConstants.ChunkSize;
@@ -1904,7 +2036,8 @@ namespace Reclaim.VoxelWorld
                     Root=root,
                     MeshFilter=root.AddComponent<MeshFilter>(),
                     MeshRenderer=root.AddComponent<MeshRenderer>(),
-                    LodLevel=lod
+                    LodLevel=lod,
+                    BuildCenter=buildCenter
                 };
                 tile.MeshRenderer.shadowCastingMode=
                     UnityEngine.Rendering.ShadowCastingMode.Off;
@@ -1915,6 +2048,8 @@ namespace Reclaim.VoxelWorld
             Mesh previous=tile.MeshFilter.sharedMesh;
             tile.MeshFilter.sharedMesh=mesh;
             tile.LodLevel=lod;
+            tile.BuildCenter=buildCenter;
+            _dirtyDistantTiles.Remove(key);
             if(_terrainTextureArrayMaterial!=null)
                 tile.MeshRenderer.sharedMaterial=_terrainTextureArrayMaterial;
             else
@@ -1943,17 +2078,119 @@ namespace Reclaim.VoxelWorld
 
         private ColumnProfile SampleDistantColumnProfile(int worldX, int worldZ)
         {
-            return _terrain != null
-                ? _terrain.GetColumnProfile(worldX, worldZ)
-                : default;
+            if (_terrain == null)
+                return default;
+
+            ColumnProfile profile = _terrain.GetColumnProfile(worldX, worldZ);
+            if (!_distantSurfaceOverrides.TryGetValue(
+                    new Vector2Int(worldX, worldZ), out DistantSurfaceOverrideData edit))
+                return profile;
+
+            return new ColumnProfile(
+                profile.Biome, edit.SurfaceY, edit.SurfaceY,
+                0f, 0f, 0f, 0f, 0f, false, false);
         }
 
         private VoxelType SampleDistantVoxel(
             int worldX, int worldY, int worldZ, ColumnProfile profile)
         {
-            return _terrain != null
-                ? _terrain.SampleAtColumnProfile(worldX, worldY, worldZ, profile)
-                : VoxelType.Air;
+            if (_terrain == null)
+                return VoxelType.Air;
+
+            if (_distantSurfaceOverrides.TryGetValue(
+                    new Vector2Int(worldX, worldZ), out DistantSurfaceOverrideData edit) &&
+                worldY == edit.SurfaceY)
+                return edit.Type;
+
+            Vector3Int worldPosition = new Vector3Int(worldX, worldY, worldZ);
+            Vector3Int chunkCoordinate = WorldToChunkCoordinate(worldPosition);
+            if (_chunks.TryGetValue(chunkCoordinate, out ChunkData chunk))
+            {
+                Vector3Int local = WorldToLocalCoordinate(worldPosition, chunkCoordinate);
+                return chunk.Get(local.x, local.y, local.z);
+            }
+
+            return _terrain.SampleAtColumnProfile(worldX, worldY, worldZ, profile);
+        }
+
+        private void RefreshDistantSurfaceOverride(int worldX, int worldZ)
+        {
+            if (_terrain == null)
+                return;
+
+            ColumnProfile baseProfile = _terrain.GetColumnProfile(worldX, worldZ);
+            int minimumY = lowestChunkY * VoxelConstants.ChunkSize;
+            int maximumY = highestChunkY * VoxelConstants.ChunkSize +
+                           VoxelConstants.ChunkSize - 1;
+            int surfaceY = int.MinValue;
+            VoxelType surfaceType = VoxelType.Air;
+
+            for (int y = maximumY; y >= minimumY; y--)
+            {
+                Vector3Int worldPosition = new Vector3Int(worldX, y, worldZ);
+                Vector3Int chunkCoordinate = WorldToChunkCoordinate(worldPosition);
+                VoxelType type;
+                if (_chunks.TryGetValue(chunkCoordinate, out ChunkData chunk))
+                {
+                    Vector3Int local = WorldToLocalCoordinate(worldPosition, chunkCoordinate);
+                    type = chunk.Get(local.x, local.y, local.z);
+                }
+                else
+                {
+                    type = _terrain.SampleAtColumnProfile(
+                        worldX, y, worldZ, baseProfile);
+                }
+
+                if (!VoxelConstants.IsSolid(type))
+                    continue;
+
+                surfaceY = y;
+                surfaceType = type;
+                break;
+            }
+
+            Vector2Int key = new Vector2Int(worldX, worldZ);
+            if (surfaceY == int.MinValue)
+            {
+                _distantSurfaceOverrides.Remove(key);
+                return;
+            }
+
+            VoxelType generatedType = _terrain.SampleAtColumnProfile(
+                worldX, baseProfile.HighestSolidHeight, worldZ, baseProfile);
+            if (surfaceY == baseProfile.HighestSolidHeight &&
+                surfaceType == generatedType)
+                _distantSurfaceOverrides.Remove(key);
+            else
+                _distantSurfaceOverrides[key] = new DistantSurfaceOverrideData(
+                    baseProfile.HighestSolidHeight, surfaceY, surfaceType);
+        }
+
+        private void MarkDistantTileDirtyForChunk(Vector3Int chunkCoordinate)
+        {
+            int distance = Mathf.Max(
+                Mathf.Abs(chunkCoordinate.x - _streamCenter.x),
+                Mathf.Abs(chunkCoordinate.z - _streamCenter.z));
+            if (distance <= unloadRadius)
+                return;
+
+            foreach (Vector3Int key in _desiredDistantTiles)
+            {
+                if (chunkCoordinate.x < key.x ||
+                    chunkCoordinate.x >= key.x + key.y ||
+                    chunkCoordinate.z < key.z ||
+                    chunkCoordinate.z >= key.z + key.y)
+                    continue;
+
+                _dirtyDistantTiles.Add(key);
+                if (_activeDistantTileBuild != null &&
+                    _activeDistantTileKey == key)
+                    CancelActiveDistantTileBuild();
+
+                if (!QueueContainsDistantTile(_priorityDistantTileQueue, key))
+                    _priorityDistantTileQueue.Enqueue(key);
+                break;
+            }
         }
 
         private void DestroyDistantTile(Vector3Int key)
