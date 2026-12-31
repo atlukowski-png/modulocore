@@ -83,6 +83,8 @@ namespace Reclaim.VoxelWorld
         private readonly HashSet<Vector3Int> _desiredChunks = new HashSet<Vector3Int>();
         // The player's 3x3 horizontal neighborhood is isolated from the background
         // queue so distant streaming and unrelated rebuilds cannot get ahead of it.
+        // Background streaming queue; player-neighborhood loads use the priority queue below.
+        private readonly Queue<Vector3Int> _loadQueue = new Queue<Vector3Int>();
         private readonly Queue<Vector3Int> _priorityLoadQueue = new Queue<Vector3Int>();
         private readonly HashSet<Vector3Int> _knownEmptyChunkCoordinates =
             new HashSet<Vector3Int>();
