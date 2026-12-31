@@ -18,6 +18,13 @@ namespace Reclaim.VoxelWorld
         // Deep enough to bridge terrace/cliff height differences between adjacent LOD tiles.
         private const int BoundarySkirtDepth = 128;
 
+        private struct ClipVertex
+        {
+            internal Vector3 Position;
+        }
+
+        private static readonly ClipVertex[] ClipScratchA = new ClipVertex[12];
+        private static readonly ClipVertex[] ClipScratchB = new ClipVertex[12];
         private static readonly int[] HeightScratch = new int[MaximumGridPoints];
         private static readonly byte[] VoxelTopMaterialScratch =
             new byte[MaximumGridDimension * MaximumGridDimension];
@@ -201,6 +208,16 @@ namespace Reclaim.VoxelWorld
             if (edit.SurfaceY <= edit.BaseSurfaceY)
                 return;
 
+            int editChunkX = Mathf.FloorToInt(
+                edit.WorldX / (float)VoxelConstants.ChunkSize);
+            int editChunkZ = Mathf.FloorToInt(
+                edit.WorldZ / (float)VoxelConstants.ChunkSize);
+            int editDistance = Mathf.Max(
+                Mathf.Abs(editChunkX - job.StreamCenterChunk.x),
+                Mathf.Abs(editChunkZ - job.StreamCenterChunk.y));
+            if (editDistance <= job.NearChunkRadius)
+                return;
+
             float x0 = edit.WorldX - job.OriginX;
             float x1 = x0 + 1f;
             float z0 = edit.WorldZ - job.OriginZ;
@@ -262,15 +279,12 @@ namespace Reclaim.VoxelWorld
             int distance=Mathf.Max(
                 Mathf.Abs(chunkX-job.StreamCenterChunk.x),
                 Mathf.Abs(chunkZ-job.StreamCenterChunk.y));
-            if(distance<=job.NearChunkRadius||distance>job.RenderRadiusChunks)return;
+            if(distance>job.RenderRadiusChunks)return;
 
             ColumnProfile profile=job.SampleProfile(cx,cz);
             VoxelType type=job.SampleVoxel(cx,profile.HighestSolidHeight,cz,profile);
             if(!VoxelConstants.IsSolid(type))type=VoxelType.NaturalStone;
             int material=ChunkMesher.GetMaterialIndex(type);
-            int index=x+z*job.Dimension;
-            VoxelTopVisibleScratch[index]=true;
-            VoxelTopMaterialScratch[index]=(byte)material;
 
             int p00=x+z*job.Stride,p01=p00+job.Stride,p10=p00+1,p11=p01+1;
             float x0=x*cell,x1=(x+1)*cell,z0=z*cell,z1=(z+1)*cell;
@@ -284,12 +298,153 @@ namespace Reclaim.VoxelWorld
             if(tangent.sqrMagnitude<0.5f)
                 tangent=Vector3.ProjectOnPlane(Vector3.forward,normal).normalized;
 
-            AddQuad(a,b,c,d,
-                new Vector2(wx0*0.25f,wz0*0.25f),
-                new Vector2(wx0*0.25f,(wz0+cell)*0.25f),
-                new Vector2((wx0+cell)*0.25f,(wz0+cell)*0.25f),
-                new Vector2((wx0+cell)*0.25f,wz0*0.25f),
-                normal,tangent,material,job.UseSingleTextureArrayMaterial);
+            // Clip the actual surface triangles against the exact full-detail square.
+            // Center-only rejection let large coarse cells spill back across loaded chunks.
+            float nearMinX=(job.StreamCenterChunk.x-job.NearChunkRadius)*
+                VoxelConstants.ChunkSize-job.OriginX;
+            float nearMaxX=(job.StreamCenterChunk.x+job.NearChunkRadius+1)*
+                VoxelConstants.ChunkSize-job.OriginX;
+            float nearMinZ=(job.StreamCenterChunk.y-job.NearChunkRadius)*
+                VoxelConstants.ChunkSize-job.OriginZ;
+            float nearMaxZ=(job.StreamCenterChunk.y+job.NearChunkRadius+1)*
+                VoxelConstants.ChunkSize-job.OriginZ;
+
+            bool emitted=AddClippedSurfaceTriangle(
+                job,a,b,c,normal,tangent,material,
+                nearMinX,nearMaxX,nearMinZ,nearMaxZ);
+            emitted|=AddClippedSurfaceTriangle(
+                job,a,c,d,normal,tangent,material,
+                nearMinX,nearMaxX,nearMinZ,nearMaxZ);
+
+            int index=x+z*job.Dimension;
+            VoxelTopVisibleScratch[index]=emitted;
+            if(emitted)
+                VoxelTopMaterialScratch[index]=(byte)material;
+        }
+
+        private static bool AddClippedSurfaceTriangle(
+            BuildJob job, Vector3 a, Vector3 b, Vector3 c,
+            Vector3 normal, Vector3 tangent, int material,
+            float nearMinX, float nearMaxX, float nearMinZ, float nearMaxZ)
+        {
+            bool emitted=false;
+            ClipVertex[] input=ClipScratchA;
+            ClipVertex[] output=ClipScratchB;
+
+            // Disjoint regions outside the near-detail square:
+            // west, east, then south/north limited to the square's X interval.
+            input[0].Position=a; input[1].Position=b; input[2].Position=c;
+            int count=ClipToPlane(input,3,output,0,nearMinX,false);
+            emitted|=EmitClippedPolygon(job,output,count,normal,tangent,material);
+
+            input[0].Position=a; input[1].Position=b; input[2].Position=c;
+            count=ClipToPlane(input,3,output,0,nearMaxX,true);
+            emitted|=EmitClippedPolygon(job,output,count,normal,tangent,material);
+
+            input[0].Position=a; input[1].Position=b; input[2].Position=c;
+            count=ClipToPlane(input,3,output,0,nearMinX,true);
+            count=ClipToPlane(output,count,input,0,nearMaxX,false);
+            count=ClipToPlane(input,count,output,2,nearMinZ,false);
+            emitted|=EmitClippedPolygon(job,output,count,normal,tangent,material);
+
+            input[0].Position=a; input[1].Position=b; input[2].Position=c;
+            count=ClipToPlane(input,3,output,0,nearMinX,true);
+            count=ClipToPlane(output,count,input,0,nearMaxX,false);
+            count=ClipToPlane(input,count,output,2,nearMaxZ,true);
+            emitted|=EmitClippedPolygon(job,output,count,normal,tangent,material);
+            return emitted;
+        }
+
+        private static int ClipToPlane(
+            ClipVertex[] input, int inputCount, ClipVertex[] output,
+            int axis, float boundary, bool keepGreater)
+        {
+            if(inputCount<=0)return 0;
+            int outputCount=0;
+            Vector3 previous=input[inputCount-1].Position;
+            float previousValue=GetClipAxis(previous,axis);
+            bool previousInside=keepGreater
+                ? previousValue>=boundary : previousValue<=boundary;
+
+            for(int i=0;i<inputCount;i++)
+            {
+                Vector3 current=input[i].Position;
+                float currentValue=GetClipAxis(current,axis);
+                bool currentInside=keepGreater
+                    ? currentValue>=boundary : currentValue<=boundary;
+
+                if(currentInside!=previousInside)
+                {
+                    float denominator=currentValue-previousValue;
+                    if(Mathf.Abs(denominator)>0.000001f)
+                    {
+                        float t=(boundary-previousValue)/denominator;
+                        output[outputCount++].Position=Vector3.LerpUnclamped(
+                            previous,current,t);
+                    }
+                }
+
+                if(currentInside)
+                    output[outputCount++].Position=current;
+
+                previous=current;
+                previousValue=currentValue;
+                previousInside=currentInside;
+            }
+
+            return outputCount;
+        }
+
+        private static float GetClipAxis(Vector3 point,int axis) =>
+            axis==0 ? point.x : point.z;
+
+        private static bool EmitClippedPolygon(
+            BuildJob job, ClipVertex[] polygon, int count,
+            Vector3 normal, Vector3 tangent, int material)
+        {
+            if(count<3)return false;
+            Vector3 first=polygon[0].Position;
+            for(int i=1;i<count-1;i++)
+            {
+                Vector3 second=polygon[i].Position;
+                Vector3 third=polygon[i+1].Position;
+                AddTriangle(
+                    first,second,third,
+                    new Vector2((job.OriginX+first.x)*0.25f,
+                                (job.OriginZ+first.z)*0.25f),
+                    new Vector2((job.OriginX+second.x)*0.25f,
+                                (job.OriginZ+second.z)*0.25f),
+                    new Vector2((job.OriginX+third.x)*0.25f,
+                                (job.OriginZ+third.z)*0.25f),
+                    normal,tangent,material,job.UseSingleTextureArrayMaterial);
+            }
+            return true;
+        }
+
+        private static void AddTriangle(
+            Vector3 a, Vector3 b, Vector3 c,
+            Vector2 uvA, Vector2 uvB, Vector2 uvC,
+            Vector3 normal, Vector3 tangent,
+            int materialIndex, bool useSingleTextureArrayMaterial)
+        {
+            Vector4 tangent4=new Vector4(tangent.x,tangent.y,tangent.z,1f);
+            Vector4 materialPayload=VoxelMaterialCatalog.GetVertexPayload(materialIndex);
+            int first=Vertices.Count;
+            Vertices.Add(a);Vertices.Add(b);Vertices.Add(c);
+            Uvs.Add(uvA);Uvs.Add(uvB);Uvs.Add(uvC);
+            for(int i=0;i<3;i++)
+            {
+                Normals.Add(normal);
+                Tangents.Add(tangent4);
+                if(useSingleTextureArrayMaterial)
+                    MaterialParameters.Add(materialPayload);
+            }
+
+            List<int> triangles=useSingleTextureArrayMaterial
+                ? CombinedTriangles : TrianglesByMaterial[materialIndex];
+            triangles.Add(first);
+            triangles.Add(first+1);
+            triangles.Add(first+2);
         }
 
         private static void BuildBoundarySkirtCell(BuildJob job,int x,int z)
