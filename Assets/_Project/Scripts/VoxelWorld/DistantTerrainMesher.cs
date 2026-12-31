@@ -15,7 +15,6 @@ namespace Reclaim.VoxelWorld
         private const int MaximumGridDimension = 128;
         private const int MaximumGridPoints = (MaximumGridDimension + 1) * (MaximumGridDimension + 1);
 
-        private static readonly ColumnProfile[] ProfileScratch = new ColumnProfile[MaximumGridPoints];
         private static readonly int[] HeightScratch = new int[MaximumGridPoints];
         private static readonly List<Vector3> Vertices = new List<Vector3>(16384);
         private static readonly List<Vector2> Uvs = new List<Vector2>(16384);
@@ -51,10 +50,8 @@ namespace Reclaim.VoxelWorld
             {
                 int worldX = originX + x * cellSizeVoxels;
                 int worldZ = originZ + z * cellSizeVoxels;
-                ColumnProfile profile = sampleProfile(worldX, worldZ);
                 int index = x + z * stride;
-                ProfileScratch[index] = profile;
-                HeightScratch[index] = profile.HighestSolidHeight + 1;
+                HeightScratch[index] = sampleProfile(worldX, worldZ).HighestSolidHeight + 1;
             }
 
             Vertices.Clear();
@@ -118,7 +115,7 @@ namespace Reclaim.VoxelWorld
                 AddQuad(
                     a, b, c, d,
                     new Vector2(worldX0 * 0.25f, worldZ0 * 0.25f),
-                    new Vector2(worldX0 * 0.25f, worldZ1(worldZ0, cellSizeVoxels) * 0.25f),
+                    new Vector2(worldX0 * 0.25f, (worldZ0 + cellSizeVoxels) * 0.25f),
                     new Vector2((worldX0 + cellSizeVoxels) * 0.25f,
                         (worldZ0 + cellSizeVoxels) * 0.25f),
                     new Vector2((worldX0 + cellSizeVoxels) * 0.25f, worldZ0 * 0.25f),
@@ -201,6 +198,5 @@ namespace Reclaim.VoxelWorld
             return lists;
         }
 
-        private static int worldZ1(int worldZ0, int cellSize) => worldZ0 + cellSize;
     }
 }
