@@ -83,6 +83,7 @@ namespace Reclaim.VoxelWorld
         private Vector2Int _activeDistantTileBuildCenter;
         private bool _activeDistantTileBuildIsPriority;
         private readonly List<Vector3Int> _distantTilesToRemoveScratch = new List<Vector3Int>(128);
+        private readonly HashSet<Vector3Int> _distantTilesToRetireSetScratch = new HashSet<Vector3Int>();
         private readonly HashSet<Vector3Int> _deferredChunkUnloads = new HashSet<Vector3Int>();
         private readonly List<Vector3Int> _deferredChunkUnloadsScratch = new List<Vector3Int>(128);
         private readonly HashSet<Vector3Int> _dirtyDistantTiles = new HashSet<Vector3Int>();
@@ -146,6 +147,8 @@ namespace Reclaim.VoxelWorld
         private bool _factoryLayerViewActive;
         private int _factoryLayerViewY;
         private bool _suspendColumnRebuilds;
+        private bool _distantTileVisibilityDirty;
+        private int _pendingDistantTileHandoffs;
 
         private sealed class DistantTileRenderData
         {
@@ -154,6 +157,7 @@ namespace Reclaim.VoxelWorld
             public MeshRenderer MeshRenderer;
             public int LodLevel;
             public Vector2Int BuildCenter;
+            public bool BuildReady;
         }
 
         private readonly struct DistantSurfaceOverrideData
@@ -187,6 +191,7 @@ namespace Reclaim.VoxelWorld
             _priorityDistantTileQueue.Count + _distantTileQueue.Count;
         public int DeferredChunkUnloadCount => _deferredChunkUnloads.Count;
         public int DirtyDistantTileCount => _dirtyDistantTiles.Count;
+        public int PendingDistantTileHandoffCount => _pendingDistantTileHandoffs;
         public int PriorityDistantTileQueueCount => _priorityDistantTileQueue.Count;
         public bool IsDistantTileBuildActive => _activeDistantTileBuild != null;
         public float DistantTileBuildProgress =>
@@ -343,6 +348,11 @@ namespace Reclaim.VoxelWorld
                 VoxelWorldDiagnostics.RecordDirtyRebuildMs(chunkWorkMs);
             ProcessDirtyColumnRenderRebuilds(maxColumnRenderRebuildsPerFrame);
             ProcessDistantTileQueue();
+            if (_distantTileVisibilityDirty)
+            {
+                _distantTileVisibilityDirty = false;
+                RefreshDistantTileVisibility();
+            }
             ProcessDeferredChunkUnloads(4);
 
             IsPriorityNeighborhoodReady = IsPriorityNeighborhoodLoaded(_streamCenter);
@@ -1801,14 +1811,9 @@ namespace Reclaim.VoxelWorld
                     DistantRootTileSizeChunks);
             }
 
-            _distantTilesToRemoveScratch.Clear();
-            foreach (Vector3Int key in _distantTerrainTiles.Keys)
-            {
-                if (!_desiredDistantTiles.Contains(key))
-                    _distantTilesToRemoveScratch.Add(key);
-            }
-            for (int i = 0; i < _distantTilesToRemoveScratch.Count; i++)
-                DestroyDistantTile(_distantTilesToRemoveScratch[i]);
+            // Keep the previous LOD tree visible as a fallback. The visibility pass
+            // retires obsolete tiles only after every overlapping replacement is ready.
+            _distantTileVisibilityDirty = true;
 
             _priorityMissingDistantTilesScratch.Sort(CompareDistantTilePriority);
             for (int i = 0; i < _priorityMissingDistantTilesScratch.Count; i++)
@@ -1822,6 +1827,7 @@ namespace Reclaim.VoxelWorld
             _lastDistantAssignmentCenter = currentCenter;
             _hasLastDistantAssignmentCenter = true;
             _distantAssignmentCenterChanged = false;
+            _distantTileVisibilityDirty = true;
         }
 
         /// <summary>
@@ -2082,7 +2088,9 @@ namespace Reclaim.VoxelWorld
             tile.MeshFilter.sharedMesh=mesh;
             tile.LodLevel=lod;
             tile.BuildCenter=buildCenter;
+            tile.BuildReady=true;
             _dirtyDistantTiles.Remove(key);
+            _distantTileVisibilityDirty=true;
             if(_terrainTextureArrayMaterial!=null)
                 tile.MeshRenderer.sharedMaterial=_terrainTextureArrayMaterial;
             else
@@ -2237,16 +2245,112 @@ namespace Reclaim.VoxelWorld
             _distantTerrainTiles.Remove(key);
         }
 
+        private bool IsDistantTileReadyForCurrentAssignment(Vector3Int key)
+        {
+            if (!_desiredDistantTiles.Contains(key) ||
+                _dirtyDistantTiles.Contains(key) ||
+                !_distantTerrainTiles.TryGetValue(key, out DistantTileRenderData tile) ||
+                !tile.BuildReady ||
+                tile.LodLevel != GetDistantTileLodLevel(key))
+                return false;
+
+            Vector2Int currentCenter = new Vector2Int(_streamCenter.x, _streamCenter.z);
+            return tile.BuildCenter == currentCenter ||
+                   (!TileTouchesNearBoundary(key, tile.BuildCenter) &&
+                    !TileTouchesNearBoundary(key, currentCenter));
+        }
+
+        private static bool DistantTilesOverlapXZ(Vector3Int a, Vector3Int b)
+        {
+            return a.x < b.x + b.y && a.x + a.y > b.x &&
+                   a.z < b.z + b.y && a.z + a.y > b.z;
+        }
+
         private void RefreshDistantTileVisibility()
         {
-            foreach (DistantTileRenderData tile in _distantTerrainTiles.Values)
+            _distantTilesToRemoveScratch.Clear();
+            _distantTilesToRetireSetScratch.Clear();
+            _pendingDistantTileHandoffs = 0;
+
+            // An obsolete tile stays as fallback until every desired tile replacing
+            // any part of its footprint has finished building.
+            foreach (KeyValuePair<Vector3Int, DistantTileRenderData> pair
+                in _distantTerrainTiles)
             {
-                if (tile.MeshRenderer != null)
-                    tile.MeshRenderer.enabled =
-                        !_factoryLayerViewActive &&
-                        tile.MeshFilter != null &&
-                        tile.MeshFilter.sharedMesh != null;
+                Vector3Int oldKey = pair.Key;
+                if (_desiredDistantTiles.Contains(oldKey))
+                    continue;
+
+                bool hasReplacement = false;
+                bool allReplacementsReady = true;
+                foreach (Vector3Int desiredKey in _desiredDistantTiles)
+                {
+                    if (!DistantTilesOverlapXZ(oldKey, desiredKey))
+                        continue;
+
+                    hasReplacement = true;
+                    if (!IsDistantTileReadyForCurrentAssignment(desiredKey))
+                        allReplacementsReady = false;
+                }
+
+                if (!hasReplacement || allReplacementsReady)
+                {
+                    _distantTilesToRemoveScratch.Add(oldKey);
+                    _distantTilesToRetireSetScratch.Add(oldKey);
+                }
+                else
+                {
+                    _pendingDistantTileHandoffs++;
+                }
             }
+
+            // Hide retiring fallbacks first. New tiles remain hidden while any
+            // still-pending fallback overlaps them, avoiding mixed-LOD z-fighting.
+            for (int i = 0; i < _distantTilesToRemoveScratch.Count; i++)
+            {
+                if (_distantTerrainTiles.TryGetValue(
+                        _distantTilesToRemoveScratch[i], out DistantTileRenderData retiring) &&
+                    retiring.MeshRenderer != null)
+                    retiring.MeshRenderer.enabled = false;
+            }
+
+            foreach (KeyValuePair<Vector3Int, DistantTileRenderData> pair
+                in _distantTerrainTiles)
+            {
+                Vector3Int key = pair.Key;
+                DistantTileRenderData tile = pair.Value;
+                if (tile.MeshRenderer == null)
+                    continue;
+
+                if (!_desiredDistantTiles.Contains(key))
+                {
+                    bool retiring = _distantTilesToRetireSetScratch.Contains(key);
+                    tile.MeshRenderer.enabled =
+                        !retiring && !_factoryLayerViewActive &&
+                        tile.MeshFilter != null && tile.MeshFilter.sharedMesh != null;
+                    continue;
+                }
+
+                bool blockedByFallback = false;
+                foreach (Vector3Int oldKey in _distantTerrainTiles.Keys)
+                {
+                    if (_desiredDistantTiles.Contains(oldKey) ||
+                        _distantTilesToRetireSetScratch.Contains(oldKey) ||
+                        !DistantTilesOverlapXZ(key, oldKey))
+                        continue;
+
+                    blockedByFallback = true;
+                    break;
+                }
+
+                tile.MeshRenderer.enabled =
+                    !blockedByFallback && !_factoryLayerViewActive &&
+                    tile.MeshFilter != null && tile.MeshFilter.sharedMesh != null;
+            }
+
+            // Enable replacements and disable old geometry in the same frame.
+            for (int i = 0; i < _distantTilesToRemoveScratch.Count; i++)
+                DestroyDistantTile(_distantTilesToRemoveScratch[i]);
         }
 
         private void UpdateChunkCollisionRange()
