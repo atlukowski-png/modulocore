@@ -58,11 +58,10 @@ namespace Reclaim.VoxelWorld
         RampCeilingOuterSouthWest = 25,
         RampCeilingOuterNorthWest = 26,
 
-        // Packed generated surface corner layouts. Each state stores four
-        // endpoint codes in SW, SE, NE, NW order. New generated states use only
-        // 0 or 2, which select the original bottom/top cube-corner positions.
-        // Code 1 is retained only to read older snapshots and is normalized
-        // before a packed state is stored or rendered.
+        // Packed generated surface corner layouts. Each state stores four ternary
+        // corner heights (0=base, 1=half, 2=top) in SW, SE, NE, NW order.
+        // The surface side is encoded by the range; floor and ceiling variants
+        // remain one byte per voxel and therefore keep chunk-save v2 compatible.
         PackedFloorCornerStart = 27,
         PackedCeilingCornerStart = 108,
         Count = 189
@@ -114,36 +113,6 @@ namespace Reclaim.VoxelWorld
             northEast = packed % 3;
             packed /= 3;
             northWest = packed % 3;
-        }
-
-        /// <summary>
-        /// Converts packed states from the former half-height encoding to the
-        /// eight-original-corner encoding. Floor midpoint codes move to the
-        /// lower endpoint; ceiling midpoint codes move to the upper endpoint.
-        /// </summary>
-        public static VoxelHammerState ToVertexOnly(VoxelHammerState state)
-        {
-            if (IsPackedFloor(state))
-            {
-                Decode(state, out int sw, out int se, out int ne, out int nw);
-                return PackFloor(
-                    sw == 2 ? 2 : 0,
-                    se == 2 ? 2 : 0,
-                    ne == 2 ? 2 : 0,
-                    nw == 2 ? 2 : 0);
-            }
-
-            if (IsPackedCeiling(state))
-            {
-                Decode(state, out int sw, out int se, out int ne, out int nw);
-                return PackCeiling(
-                    sw == 0 ? 0 : 2,
-                    se == 0 ? 0 : 2,
-                    ne == 0 ? 0 : 2,
-                    nw == 0 ? 0 : 2);
-            }
-
-            return state;
         }
 
         private static int Encode(int southWest, int southEast, int northEast, int northWest)

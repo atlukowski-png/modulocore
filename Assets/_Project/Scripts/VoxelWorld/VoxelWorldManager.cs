@@ -107,10 +107,6 @@ namespace Reclaim.VoxelWorld
         // unrelated dirty chunks spread across the wider loaded area.
         private readonly HashSet<Vector3Int> _priorityDirtyChunks = new HashSet<Vector3Int>();
         private readonly HashSet<Vector3Int> _modifiedChunks = new HashSet<Vector3Int>();
-        // Saved chunks are excluded from the temporary procedural hammer-pattern marker.
-        private readonly HashSet<Vector3Int> _chunksWithSavedData = new HashSet<Vector3Int>();
-        // Pattern-specific shared lattice vertices that must be collapsed in all touching voxels.
-        private readonly HashSet<Vector3Int> _forcedRemovalVertices = new HashSet<Vector3Int>();
         private readonly HashSet<Vector3Int> _desiredChunks = new HashSet<Vector3Int>();
         // The player's 3x3 horizontal neighborhood is isolated from the background
         // queue so distant streaming and unrelated rebuilds cannot get ahead of it.
@@ -1220,7 +1216,6 @@ namespace Reclaim.VoxelWorld
             byte[] smoothedVertices = _vertexSmoothScratch;
             VoxelHammerClassifier.BuildVertexSmoothingFlags(
                 occupancy, smoothedVertices);
-            ApplyForcedVertexRemovalOverrides(coordinate, smoothedVertices);
 
             // PASS 2: gather the eight shared vertex flags for each solid voxel and
             // resolve the resulting byte through the baked 256-entry hammer lookup.
@@ -1258,24 +1253,6 @@ namespace Reclaim.VoxelWorld
             _chunks.Add(coordinate, chunk);
             if (hasSavedData)
             {
-                _chunksWithSavedData.Add(coordinate);
-            }
-            else
-            {
-                _chunksWithSavedData.Remove(coordinate);
-                if (!chunk.IsEmpty)
-                {
-                    int removedVertices = ApplyNearbyDiagonalRampVertexRemovalPatterns(coordinate);
-                    if (removedVertices > 0)
-                    {
-                        Debug.Log(
-                            $"Project Reclaim: removed {removedVertices} shared center vertex/vertices from diagonal-ramp 2x2 pattern(s) near chunk {coordinate}.",
-                            this);
-                    }
-                }
-            }
-            if (hasSavedData)
-            {
                 Vector3Int savedOrigin = chunk.WorldOrigin;
                 for (int z = 0; z < VoxelConstants.ChunkSize; z++)
                 for (int x = 0; x < VoxelConstants.ChunkSize; x++)
@@ -1298,286 +1275,6 @@ namespace Reclaim.VoxelWorld
             MarkChunkDirty(coordinate + new Vector3Int(0, 0, -1));
             MarkChunkDirty(coordinate + new Vector3Int(0, 0, 1));
         }
-
-        /// <summary>
-        /// Finds horizontal 2x2 patterns containing one Air cell, two diagonal ramps,
-        /// and one FullBlock. The shared center vertex is forced to collapse: upper
-        /// for floor-facing ramps, lower for inverted ceiling-facing ramps.
-        /// Windows crossing chunk faces/corners are included.
-        /// </summary>
-        private int ApplyNearbyDiagonalRampVertexRemovalPatterns(Vector3Int loadedCoordinate)
-        {
-            if (_chunksWithSavedData.Contains(loadedCoordinate) ||
-                !_chunks.ContainsKey(loadedCoordinate))
-                return 0;
-
-            Vector3Int origin = loadedCoordinate * VoxelConstants.ChunkSize;
-            int firstX = origin.x - 1;
-            int lastX = origin.x + VoxelConstants.ChunkSize - 1;
-            int firstZ = origin.z - 1;
-            int lastZ = origin.z + VoxelConstants.ChunkSize - 1;
-            int firstY = origin.y;
-            int lastY = origin.y + VoxelConstants.ChunkSize - 1;
-            int removedCount = 0;
-
-            for (int worldY = firstY; worldY <= lastY; worldY++)
-            for (int worldZ = firstZ; worldZ <= lastZ; worldZ++)
-            for (int worldX = firstX; worldX <= lastX; worldX++)
-            {
-                if (!TryGetProceduralPatternCell(
-                        new Vector3Int(worldX, worldY, worldZ),
-                        out ChunkData chunk00, out Vector3Int coordinate00, out Vector3Int local00) ||
-                    !TryGetProceduralPatternCell(
-                        new Vector3Int(worldX + 1, worldY, worldZ),
-                        out ChunkData chunk10, out Vector3Int coordinate10, out Vector3Int local10) ||
-                    !TryGetProceduralPatternCell(
-                        new Vector3Int(worldX, worldY, worldZ + 1),
-                        out ChunkData chunk01, out Vector3Int coordinate01, out Vector3Int local01) ||
-                    !TryGetProceduralPatternCell(
-                        new Vector3Int(worldX + 1, worldY, worldZ + 1),
-                        out ChunkData chunk11, out Vector3Int coordinate11, out Vector3Int local11))
-                    continue;
-
-                bool ramp00 = IsDiagonalPatternRamp(chunk00, local00, out bool ceiling00);
-                bool ramp10 = IsDiagonalPatternRamp(chunk10, local10, out bool ceiling10);
-                bool ramp01 = IsDiagonalPatternRamp(chunk01, local01, out bool ceiling01);
-                bool ramp11 = IsDiagonalPatternRamp(chunk11, local11, out bool ceiling11);
-
-                int rampCount = (ramp00 ? 1 : 0) + (ramp10 ? 1 : 0) +
-                                (ramp01 ? 1 : 0) + (ramp11 ? 1 : 0);
-                bool floorDiagonal =
-                    (ramp00 && ramp11 && !ceiling00 && !ceiling11) ||
-                    (ramp10 && ramp01 && !ceiling10 && !ceiling01);
-                bool ceilingDiagonal =
-                    (ramp00 && ramp11 && ceiling00 && ceiling11) ||
-                    (ramp10 && ramp01 && ceiling10 && ceiling01);
-                if (rampCount != 2 || (!floorDiagonal && !ceilingDiagonal))
-                    continue;
-
-                bool air00 = chunk00.Get(local00.x, local00.y, local00.z) == VoxelType.Air;
-                bool air10 = chunk10.Get(local10.x, local10.y, local10.z) == VoxelType.Air;
-                bool air01 = chunk01.Get(local01.x, local01.y, local01.z) == VoxelType.Air;
-                bool air11 = chunk11.Get(local11.x, local11.y, local11.z) == VoxelType.Air;
-                int airCount = (air00 ? 1 : 0) + (air10 ? 1 : 0) +
-                               (air01 ? 1 : 0) + (air11 ? 1 : 0);
-                int fullCount =
-                    (IsFullTerrainBlock(chunk00, local00) ? 1 : 0) +
-                    (IsFullTerrainBlock(chunk10, local10) ? 1 : 0) +
-                    (IsFullTerrainBlock(chunk01, local01) ? 1 : 0) +
-                    (IsFullTerrainBlock(chunk11, local11) ? 1 : 0);
-                if (airCount != 1 || fullCount != 1)
-                    continue;
-
-                // The shared X/Z center is the upper ring for ordinary ramps and
-                // the lower ring for inverted/ceiling ramps.
-                Vector3Int centerVertex = new Vector3Int(
-                    worldX + 1,
-                    worldY + (ceilingDiagonal ? 0 : 1),
-                    worldZ + 1);
-                if (!_forcedRemovalVertices.Add(centerVertex))
-                    continue;
-
-                ReclassifyPatternVoxelsAtForcedVertex(
-                    centerVertex,
-                    new Vector3Int(worldX, worldY, worldZ),
-                    chunk00, coordinate00, local00,
-                    new Vector3Int(worldX + 1, worldY, worldZ),
-                    chunk10, coordinate10, local10,
-                    new Vector3Int(worldX, worldY, worldZ + 1),
-                    chunk01, coordinate01, local01,
-                    new Vector3Int(worldX + 1, worldY, worldZ + 1),
-                    chunk11, coordinate11, local11,
-                    loadedCoordinate);
-                removedCount++;
-            }
-
-            return removedCount;
-        }
-
-        private void ApplyForcedVertexRemovalOverrides(
-            Vector3Int chunkCoordinate, byte[] smoothingFlags)
-        {
-            Vector3Int origin = chunkCoordinate * VoxelConstants.ChunkSize;
-            for (int y = 0; y <= VoxelConstants.ChunkSize; y++)
-            for (int z = 0; z <= VoxelConstants.ChunkSize; z++)
-            for (int x = 0; x <= VoxelConstants.ChunkSize; x++)
-            {
-                Vector3Int worldVertex = origin + new Vector3Int(x, y, z);
-                if (_forcedRemovalVertices.Contains(worldVertex))
-                    smoothingFlags[VoxelHammerClassifier.GetVertexIndex(x, y, z)] = 1;
-            }
-        }
-
-        private void ReclassifyPatternVoxelsAtForcedVertex(
-            Vector3Int forcedVertex,
-            Vector3Int world00, ChunkData chunk00, Vector3Int coordinate00, Vector3Int local00,
-            Vector3Int world10, ChunkData chunk10, Vector3Int coordinate10, Vector3Int local10,
-            Vector3Int world01, ChunkData chunk01, Vector3Int coordinate01, Vector3Int local01,
-            Vector3Int world11, ChunkData chunk11, Vector3Int coordinate11, Vector3Int local11,
-            Vector3Int currentlyLoadingChunk)
-        {
-            // The pattern is a horizontal 2x2. Reclassify only its four cells;
-            // the Air cell is skipped by ReclassifyPatternVoxel and stays Air.
-            if (!_forcedRemovalVertices.Contains(forcedVertex))
-                return;
-
-            ReclassifyPatternVoxel(
-                world00, chunk00, coordinate00, local00, currentlyLoadingChunk);
-            ReclassifyPatternVoxel(
-                world10, chunk10, coordinate10, local10, currentlyLoadingChunk);
-            ReclassifyPatternVoxel(
-                world01, chunk01, coordinate01, local01, currentlyLoadingChunk);
-            ReclassifyPatternVoxel(
-                world11, chunk11, coordinate11, local11, currentlyLoadingChunk);
-        }
-
-        private void ReclassifyPatternVoxel(
-            Vector3Int worldCell,
-            ChunkData chunk,
-            Vector3Int chunkCoordinate,
-            Vector3Int local,
-            Vector3Int currentlyLoadingChunk)
-        {
-            VoxelType voxel = chunk.Get(local.x, local.y, local.z);
-            if (!VoxelConstants.IsSolid(voxel))
-                return;
-
-            // Apply the normal 256-entry classifier with the shared center vertex
-            // included in this voxel's eight-bit mask.
-            byte vertexMask = GetWorldVoxelVertexMask(worldCell);
-            VoxelHammerState resolved = VoxelHammerClassifier.ResolveHammerState(vertexMask);
-            if (chunk.SetHammerState(local.x, local.y, local.z, resolved) &&
-                chunkCoordinate != currentlyLoadingChunk)
-                MarkChunkDirty(chunkCoordinate);
-        }
-
-        private byte GetWorldVoxelVertexMask(Vector3Int worldCell)
-        {
-            byte mask = 0;
-            if (IsWorldVertexToBeSmoothed(worldCell)) mask |= 1 << 0;
-            if (IsWorldVertexToBeSmoothed(worldCell + new Vector3Int(1, 0, 0))) mask |= 1 << 1;
-            if (IsWorldVertexToBeSmoothed(worldCell + new Vector3Int(1, 0, 1))) mask |= 1 << 2;
-            if (IsWorldVertexToBeSmoothed(worldCell + new Vector3Int(0, 0, 1))) mask |= 1 << 3;
-            if (IsWorldVertexToBeSmoothed(worldCell + new Vector3Int(0, 1, 0))) mask |= 1 << 4;
-            if (IsWorldVertexToBeSmoothed(worldCell + new Vector3Int(1, 1, 0))) mask |= 1 << 5;
-            if (IsWorldVertexToBeSmoothed(worldCell + new Vector3Int(1, 1, 1))) mask |= 1 << 6;
-            if (IsWorldVertexToBeSmoothed(worldCell + new Vector3Int(0, 1, 1))) mask |= 1 << 7;
-            return mask;
-        }
-
-        private bool IsWorldVertexToBeSmoothed(Vector3Int worldVertex)
-        {
-            if (_forcedRemovalVertices.Contains(worldVertex))
-                return true;
-
-            int solidCount = 0;
-            for (int dy = -1; dy <= 0; dy++)
-            for (int dz = -1; dz <= 0; dz++)
-            for (int dx = -1; dx <= 0; dx++)
-            {
-                VoxelType sample = SampleVoxelForHammerClassification(
-                    worldVertex + new Vector3Int(dx, dy, dz));
-                if (VoxelConstants.IsSolid(sample))
-                    solidCount++;
-            }
-
-            return solidCount <= 3;
-        }
-
-        private VoxelType SampleVoxelForHammerClassification(Vector3Int worldPosition)
-        {
-            Vector3Int coordinate = WorldToChunkCoordinate(worldPosition);
-            if (_chunks.TryGetValue(coordinate, out ChunkData chunk))
-            {
-                Vector3Int local = WorldToLocalCoordinate(worldPosition, coordinate);
-                return chunk.Get(local.x, local.y, local.z);
-            }
-
-            ColumnProfile profile = GetCachedColumnProfile(worldPosition.x, worldPosition.z);
-            return _terrain.SampleAtColumnProfile(
-                worldPosition.x, worldPosition.y, worldPosition.z, profile);
-        }
-
-        private bool TryGetProceduralPatternCell(
-            Vector3Int worldPosition,
-            out ChunkData chunk,
-            out Vector3Int chunkCoordinate,
-            out Vector3Int local)
-        {
-            chunkCoordinate = WorldToChunkCoordinate(worldPosition);
-            local = WorldToLocalCoordinate(worldPosition, chunkCoordinate);
-
-            if (_chunksWithSavedData.Contains(chunkCoordinate))
-            {
-                chunk = null;
-                return false;
-            }
-
-            return _chunks.TryGetValue(chunkCoordinate, out chunk);
-        }
-
-        private static bool IsDiagonalPatternRamp(
-            ChunkData chunk, Vector3Int local, out bool ceiling)
-        {
-            ceiling = false;
-            if (!VoxelConstants.IsTerrainForming(
-                    chunk.Get(local.x, local.y, local.z)))
-                return false;
-
-            VoxelHammerState state = chunk.GetHammerState(local.x, local.y, local.z);
-            if (VoxelHammerStateEncoding.IsPackedFloor(state))
-                return true;
-            if (VoxelHammerStateEncoding.IsPackedCeiling(state))
-            {
-                ceiling = true;
-                return true;
-            }
-
-            switch (state)
-            {
-                case VoxelHammerState.RampNorth:
-                case VoxelHammerState.RampEast:
-                case VoxelHammerState.RampSouth:
-                case VoxelHammerState.RampWest:
-                case VoxelHammerState.RampInnerNorthEast:
-                case VoxelHammerState.RampInnerSouthEast:
-                case VoxelHammerState.RampInnerSouthWest:
-                case VoxelHammerState.RampInnerNorthWest:
-                case VoxelHammerState.RampOuterNorthEast:
-                case VoxelHammerState.RampOuterSouthEast:
-                case VoxelHammerState.RampOuterSouthWest:
-                case VoxelHammerState.RampOuterNorthWest:
-                    return true;
-
-                case VoxelHammerState.RampCeilingNorth:
-                case VoxelHammerState.RampCeilingEast:
-                case VoxelHammerState.RampCeilingSouth:
-                case VoxelHammerState.RampCeilingWest:
-                case VoxelHammerState.RampCeilingInnerNorthEast:
-                case VoxelHammerState.RampCeilingInnerSouthEast:
-                case VoxelHammerState.RampCeilingInnerSouthWest:
-                case VoxelHammerState.RampCeilingInnerNorthWest:
-                case VoxelHammerState.RampCeilingOuterNorthEast:
-                case VoxelHammerState.RampCeilingOuterSouthEast:
-                case VoxelHammerState.RampCeilingOuterSouthWest:
-                case VoxelHammerState.RampCeilingOuterNorthWest:
-                    ceiling = true;
-                    return true;
-
-                default:
-                    return false;
-            }
-        }
-
-        private static bool IsFullTerrainBlock(ChunkData chunk, Vector3Int local)
-        {
-            return VoxelConstants.IsTerrainForming(
-                       chunk.Get(local.x, local.y, local.z)) &&
-                   chunk.GetHammerState(local.x, local.y, local.z) ==
-                       VoxelHammerState.FullBlock;
-        }
-
-
 
         private void UnloadDistantChunks()
         {
@@ -1703,7 +1400,6 @@ namespace Reclaim.VoxelWorld
                 DestroyChunkRenderData(coordinate, render);
 
             _chunks.Remove(coordinate);
-            _chunksWithSavedData.Remove(coordinate);
             _dirtyChunks.Remove(coordinate);
             _priorityDirtyChunks.Remove(coordinate);
 

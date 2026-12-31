@@ -69,7 +69,7 @@ namespace Reclaim.VoxelWorld
             int index = VoxelConstants.GetIndex(x, y, z);
             byte rawState = (byte)state;
             byte value = rawState < (byte)VoxelHammerState.Count
-                ? (byte)VoxelHammerStateEncoding.ToVertexOnly(state)
+                ? rawState
                 : (byte)VoxelHammerState.FullBlock;
             if (_hammerStates[index] == value)
                 return false;
@@ -119,14 +119,7 @@ namespace Reclaim.VoxelWorld
                 if (_hammerStates[i] >= (byte)VoxelHammerState.Count ||
                     _voxels[i] == (byte)VoxelType.Air ||
                     _voxels[i] == (byte)VoxelType.Water)
-                {
                     _hammerStates[i] = (byte)VoxelHammerState.FullBlock;
-                }
-                else
-                {
-                    _hammerStates[i] = (byte)VoxelHammerStateEncoding.ToVertexOnly(
-                        (VoxelHammerState)_hammerStates[i]);
-                }
             }
             RecountVoxelCounts();
         }
