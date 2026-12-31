@@ -114,7 +114,7 @@ namespace Reclaim.Game
                 ? $"LOD TREE  {_worldManager.FullDetailRadiusChunks * 2 + 1}x{_worldManager.FullDetailRadiusChunks * 2 + 1} full | L1 +10 L2 +10 L3 +20 L4 +20 L5 +30 L6 edge | Regions {_worldManager.DistantTileCount:N0} NearQ {_worldManager.PriorityDistantTileQueueCount:N0} FarQ {_worldManager.DistantTileQueueCount - _worldManager.PriorityDistantTileQueueCount:N0} | Active {(_worldManager.IsDistantTileBuildActive ? _worldManager.DistantTileBuildProgress.ToString("P0") : "no")} | Work {_worldManager.LastDistantTileBuildMilliseconds:F2}ms"
                 : "LOD TREE  World manager not available";
             _lines[18] = _worldManager != null
-                ? $"PRIORITY    3x3 {(_worldManager.IsPriorityNeighborhoodReady ? "READY" : "loading")} | Pending priority chunks {_worldManager.PriorityChunkQueueCount:N0}"
+                ? $"PRIORITY    3x3 {(_worldManager.IsPriorityNeighborhoodReady ? "READY" : "loading")} | ChunkQ {_worldManager.PriorityChunkQueueCount:N0} | LOD dirty {_worldManager.DirtyDistantTileCount:N0} | Held {_worldManager.DeferredChunkUnloadCount:N0}"
                 : "PRIORITY    World manager not available";
         }
 

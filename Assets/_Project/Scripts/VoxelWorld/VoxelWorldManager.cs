@@ -1303,10 +1303,15 @@ namespace Reclaim.VoxelWorld
                     continue;
 
                 if (!_distantTerrainTiles.TryGetValue(key, out DistantTileRenderData tile) ||
-                    tile.BuildCenter != new Vector2Int(_streamCenter.x, _streamCenter.z) ||
                     tile.MeshFilter == null ||
                     tile.MeshFilter.sharedMesh == null ||
                     tile.MeshFilter.sharedMesh.vertexCount == 0)
+                    return false;
+
+                Vector2Int currentCenter = new Vector2Int(_streamCenter.x, _streamCenter.z);
+                if (tile.BuildCenter != currentCenter &&
+                    (TileTouchesNearBoundary(key, tile.BuildCenter) ||
+                     TileTouchesNearBoundary(key, currentCenter)))
                     return false;
 
                 return true;
@@ -1835,14 +1840,19 @@ namespace Reclaim.VoxelWorld
             bool touchesPreviousNearBoundary =
                 _distantAssignmentCenterChanged &&
                 TileTouchesNearBoundary(key, _previousDistantAssignmentCenter);
+            bool hasExistingTile = _distantTerrainTiles.TryGetValue(
+                key, out DistantTileRenderData existing);
+            bool staleCutoutFromOlderCenter =
+                hasExistingTile &&
+                existing.BuildCenter != new Vector2Int(_streamCenter.x, _streamCenter.z) &&
+                TileTouchesNearBoundary(key, existing.BuildCenter);
             bool needsNearRefresh =
-                touchesCurrentNearBoundary || touchesPreviousNearBoundary;
+                touchesCurrentNearBoundary ||
+                touchesPreviousNearBoundary ||
+                staleCutoutFromOlderCenter;
             bool hasEditChanges = _dirtyDistantTiles.Contains(key);
 
-            bool missingOrDifferentLod =
-                !_distantTerrainTiles.TryGetValue(
-                    key, out DistantTileRenderData existing) ||
-                existing.LodLevel != lod;
+            bool missingOrDifferentLod = !hasExistingTile || existing.LodLevel != lod;
 
             // The mesher clips cells against the player-centered near radius.
             // Any tile that crossed or borders that moving cutout must be rebuilt,

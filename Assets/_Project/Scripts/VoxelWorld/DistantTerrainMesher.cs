@@ -206,7 +206,7 @@ namespace Reclaim.VoxelWorld
             float z0 = edit.WorldZ - job.OriginZ;
             float z1 = z0 + 1f;
             float lowerY = edit.BaseSurfaceY + 1f;
-            float upperY = edit.SurfaceY + 1f;
+            float upperY = edit.SurfaceY + 1.01f;
             if (upperY <= lowerY)
                 return;
 
