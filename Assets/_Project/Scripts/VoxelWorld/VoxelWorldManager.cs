@@ -84,6 +84,14 @@ namespace Reclaim.VoxelWorld
         private bool _activeDistantTileBuildIsPriority;
         private readonly List<Vector3Int> _distantTilesToRemoveScratch = new List<Vector3Int>(128);
         private readonly HashSet<Vector3Int> _distantTilesToRetireSetScratch = new HashSet<Vector3Int>();
+        // Distant LOD visibility uses 16-chunk microcells to resolve tile overlap locally
+        // instead of comparing every old tile against every desired tile.
+        private readonly Dictionary<Vector2Int, Vector3Int> _desiredDistantTileByMicroCell =
+            new Dictionary<Vector2Int, Vector3Int>(512);
+        private readonly Dictionary<Vector2Int, int> _pendingFallbackCountByMicroCell =
+            new Dictionary<Vector2Int, int>(512);
+        private readonly HashSet<Vector3Int> _checkedDesiredDistantTilesScratch =
+            new HashSet<Vector3Int>();
         private readonly HashSet<Vector3Int> _deferredChunkUnloads = new HashSet<Vector3Int>();
         private readonly List<Vector3Int> _deferredChunkUnloadsScratch = new List<Vector3Int>(128);
         private readonly HashSet<Vector3Int> _dirtyDistantTiles = new HashSet<Vector3Int>();
@@ -710,6 +718,7 @@ namespace Reclaim.VoxelWorld
         private void RefreshStreaming(Vector3Int center, int radius)
         {
             long refreshTimer = VoxelWorldDiagnostics.StartTimer();
+            Vector3Int previousStreamCenter = _streamCenter;
             _streamCenter = new Vector3Int(center.x, 0, center.z);
             IsPriorityNeighborhoodReady = false;
             _desiredChunks.Clear();
@@ -750,7 +759,7 @@ namespace Reclaim.VoxelWorld
             if (_streamingTarget != null)
                 RefreshDistantTerrainAssignments();
             RefreshColumnRenderVisibility();
-            UpdateChunkCollisionRange();
+            UpdateChunkCollisionRange(previousStreamCenter, _streamCenter);
             UnloadDistantChunks();
             VoxelWorldDiagnostics.RecordRefreshStreamingMs(
                 VoxelWorldDiagnostics.ElapsedMilliseconds(refreshTimer));
@@ -2274,17 +2283,60 @@ namespace Reclaim.VoxelWorld
                     !TileTouchesNearBoundary(key, currentCenter));
         }
 
-        private static bool DistantTilesOverlapXZ(Vector3Int a, Vector3Int b)
+        private static void AddDistantTileMicroCells(
+            Dictionary<Vector2Int, Vector3Int> coverage, Vector3Int tile)
         {
-            return a.x < b.x + b.y && a.x + a.y > b.x &&
-                   a.z < b.z + b.y && a.z + a.y > b.z;
+            int step = DistantMinimumTileSizeChunks;
+            int maxX = tile.x + tile.y;
+            int maxZ = tile.z + tile.y;
+            for (int z = tile.z; z < maxZ; z += step)
+            for (int x = tile.x; x < maxX; x += step)
+                coverage[new Vector2Int(x, z)] = tile;
+        }
+
+        private void AddPendingFallbackMicroCells(Vector3Int tile)
+        {
+            int step = DistantMinimumTileSizeChunks;
+            int maxX = tile.x + tile.y;
+            int maxZ = tile.z + tile.y;
+            for (int z = tile.z; z < maxZ; z += step)
+            for (int x = tile.x; x < maxX; x += step)
+            {
+                Vector2Int cell = new Vector2Int(x, z);
+                if (_pendingFallbackCountByMicroCell.TryGetValue(cell, out int count))
+                    _pendingFallbackCountByMicroCell[cell] = count + 1;
+                else
+                    _pendingFallbackCountByMicroCell.Add(cell, 1);
+            }
+        }
+
+        private bool HasPendingFallbackOverlap(Vector3Int tile)
+        {
+            int step = DistantMinimumTileSizeChunks;
+            int maxX = tile.x + tile.y;
+            int maxZ = tile.z + tile.y;
+            for (int z = tile.z; z < maxZ; z += step)
+            for (int x = tile.x; x < maxX; x += step)
+            {
+                if (_pendingFallbackCountByMicroCell.ContainsKey(new Vector2Int(x, z)))
+                    return true;
+            }
+            return false;
         }
 
         private void RefreshDistantTileVisibility()
         {
             _distantTilesToRemoveScratch.Clear();
             _distantTilesToRetireSetScratch.Clear();
+            _desiredDistantTileByMicroCell.Clear();
+            _pendingFallbackCountByMicroCell.Clear();
             _pendingDistantTileHandoffs = 0;
+
+            // Quadtree tiles are aligned powers of two, so each tile is an exact
+            // union of 16-chunk microcells. Index the active tree once; overlap
+            // queries then touch only cells covered by the tile being checked.
+            foreach (Vector3Int desiredKey in _desiredDistantTiles)
+                AddDistantTileMicroCells(_desiredDistantTileByMicroCell, desiredKey);
 
             // An obsolete tile stays as fallback until every desired tile replacing
             // any part of its footprint has finished building.
@@ -2297,14 +2349,25 @@ namespace Reclaim.VoxelWorld
 
                 bool hasReplacement = false;
                 bool allReplacementsReady = true;
-                foreach (Vector3Int desiredKey in _desiredDistantTiles)
+                _checkedDesiredDistantTilesScratch.Clear();
+
+                int step = DistantMinimumTileSizeChunks;
+                int maxX = oldKey.x + oldKey.y;
+                int maxZ = oldKey.z + oldKey.y;
+                for (int z = oldKey.z; z < maxZ && allReplacementsReady; z += step)
+                for (int x = oldKey.x; x < maxX; x += step)
                 {
-                    if (!DistantTilesOverlapXZ(oldKey, desiredKey))
+                    if (!_desiredDistantTileByMicroCell.TryGetValue(
+                            new Vector2Int(x, z), out Vector3Int desiredKey))
                         continue;
 
                     hasReplacement = true;
-                    if (!IsDistantTileReadyForCurrentAssignment(desiredKey))
+                    if (_checkedDesiredDistantTilesScratch.Add(desiredKey) &&
+                        !IsDistantTileReadyForCurrentAssignment(desiredKey))
+                    {
                         allReplacementsReady = false;
+                        break;
+                    }
                 }
 
                 if (!hasReplacement || allReplacementsReady)
@@ -2315,6 +2378,7 @@ namespace Reclaim.VoxelWorld
                 else
                 {
                     _pendingDistantTileHandoffs++;
+                    AddPendingFallbackMicroCells(oldKey);
                 }
             }
 
@@ -2348,18 +2412,7 @@ namespace Reclaim.VoxelWorld
                     continue;
                 }
 
-                bool blockedByFallback = false;
-                foreach (Vector3Int oldKey in _distantTerrainTiles.Keys)
-                {
-                    if (_desiredDistantTiles.Contains(oldKey) ||
-                        _distantTilesToRetireSetScratch.Contains(oldKey) ||
-                        !DistantTilesOverlapXZ(key, oldKey))
-                        continue;
-
-                    blockedByFallback = true;
-                    break;
-                }
-
+                bool blockedByFallback = HasPendingFallbackOverlap(key);
                 tile.FallbackVisible =
                     !blockedByFallback &&
                     tile.MeshFilter != null &&
@@ -2375,17 +2428,50 @@ namespace Reclaim.VoxelWorld
             _distantTileVisibilityDirty = false;
         }
 
-        private void UpdateChunkCollisionRange()
+        private void UpdateChunkCollisionRange(
+            Vector3Int previousCenter, Vector3Int currentCenter)
         {
             long rangeTimer = VoxelWorldDiagnostics.StartTimer();
-            foreach (KeyValuePair<Vector3Int, ChunkRenderData> pair in _renderData)
+            int radius = collisionRadiusChunks;
+
+            // Re-evaluate the old collision square so chunks leaving it lose their
+            // colliders. Newly entering columns are handled by the second pass.
+            for (int z = -radius; z <= radius; z++)
+            for (int x = -radius; x <= radius; x++)
+                UpdateChunkCollisionColumn(
+                    previousCenter.x + x, previousCenter.z + z);
+
+            // Only visit the part of the new square that was not already covered by
+            // the old square. This avoids scanning every loaded/rendered chunk on a
+            // one-chunk player move.
+            for (int z = -radius; z <= radius; z++)
+            for (int x = -radius; x <= radius; x++)
             {
-                Mesh mesh = pair.Value.MeshFilter != null
-                    ? pair.Value.MeshFilter.sharedMesh : null;
-                ApplyChunkCollider(pair.Key, pair.Value, mesh);
+                int chunkX = currentCenter.x + x;
+                int chunkZ = currentCenter.z + z;
+                if (Mathf.Abs(chunkX - previousCenter.x) <= radius &&
+                    Mathf.Abs(chunkZ - previousCenter.z) <= radius)
+                    continue;
+
+                UpdateChunkCollisionColumn(chunkX, chunkZ);
             }
+
             VoxelWorldDiagnostics.RecordCollisionRangeMs(
                 VoxelWorldDiagnostics.ElapsedMilliseconds(rangeTimer));
+        }
+
+        private void UpdateChunkCollisionColumn(int chunkX, int chunkZ)
+        {
+            for (int y = highestChunkY; y >= lowestChunkY; y--)
+            {
+                Vector3Int coordinate = new Vector3Int(chunkX, y, chunkZ);
+                if (!_renderData.TryGetValue(coordinate, out ChunkRenderData render))
+                    continue;
+
+                Mesh mesh = render.MeshFilter != null
+                    ? render.MeshFilter.sharedMesh : null;
+                ApplyChunkCollider(coordinate, render, mesh);
+            }
         }
 
         private void MarkChunkDirty(Vector3Int coordinate)
