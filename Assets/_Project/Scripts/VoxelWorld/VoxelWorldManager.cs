@@ -599,6 +599,7 @@ namespace Reclaim.VoxelWorld
             UnloadDistantChunks();
             PruneSurfaceHeightCache();
             RefreshChunkLodAssignments();
+            RefreshColumnRenderVisibility();
             UpdateChunkCollisionRange();
             VoxelWorldDiagnostics.RecordRefreshStreamingMs(
                 VoxelWorldDiagnostics.ElapsedMilliseconds(refreshTimer));
@@ -629,6 +630,40 @@ namespace Reclaim.VoxelWorld
             {
                 if (pair.Value.LodLevel != GetChunkLodLevel(pair.Key))
                     _dirtyChunks.Add(pair.Key);
+            }
+        }
+
+        private bool IsWithinRenderRadius(Vector2Int column) =>
+            Mathf.Abs(column.x - _streamCenter.x) <= loadRadius &&
+            Mathf.Abs(column.y - _streamCenter.z) <= loadRadius;
+
+        private void RefreshColumnRenderVisibility()
+        {
+            foreach (KeyValuePair<Vector2Int, List<Vector3Int>> pair in _columnChunks)
+            {
+                bool visible = IsWithinRenderRadius(pair.Key);
+                bool combined = _columnRenderData.TryGetValue(
+                    pair.Key, out ColumnRenderData columnRender);
+
+                if (combined && columnRender.MeshRenderer != null)
+                    columnRender.MeshRenderer.enabled = visible;
+
+                List<Vector3Int> coordinates = pair.Value;
+                for (int i = 0; i < coordinates.Count; i++)
+                {
+                    if (!_renderData.TryGetValue(
+                            coordinates[i], out ChunkRenderData source))
+                        continue;
+
+                    if (!combined && source.MeshRenderer != null)
+                        source.MeshRenderer.enabled = visible;
+
+                    if (source.WaterMeshRenderer != null)
+                        source.WaterMeshRenderer.enabled =
+                            visible && !_factoryLayerViewActive &&
+                            source.WaterMeshFilter != null &&
+                            source.WaterMeshFilter.sharedMesh != null;
+                }
             }
         }
 
@@ -1025,7 +1060,8 @@ namespace Reclaim.VoxelWorld
                 }
 
                 render.WaterMeshFilter.sharedMesh = newWaterMesh;
-                render.WaterMeshRenderer.enabled = true;
+                render.WaterMeshRenderer.enabled = IsWithinRenderRadius(
+                    new Vector2Int(coordinate.x, coordinate.z));
             }
             else if (render.WaterMeshFilter != null)
             {
@@ -1118,7 +1154,7 @@ namespace Reclaim.VoxelWorld
                     if (_renderData.TryGetValue(coordinates[i], out ChunkRenderData source))
                     {
                         source.MeshRenderer.sharedMaterials = _materials;
-                        source.MeshRenderer.enabled = true;
+                        source.MeshRenderer.enabled = IsWithinRenderRadius(column);
                     }
                 }
 
@@ -1198,7 +1234,7 @@ namespace Reclaim.VoxelWorld
             Mesh previous = columnRender.MeshFilter.sharedMesh;
             columnRender.MeshFilter.sharedMesh = combinedMesh;
             columnRender.MeshRenderer.sharedMaterial = _terrainTextureArrayMaterial;
-            columnRender.MeshRenderer.enabled = true;
+            columnRender.MeshRenderer.enabled = IsWithinRenderRadius(column);
             if (previous != null)
                 Destroy(previous);
 
