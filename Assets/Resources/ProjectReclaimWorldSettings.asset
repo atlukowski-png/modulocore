@@ -12,12 +12,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: a12f85e7167d4d5ba55ae9872c3bc44a, type: 3}
   m_Name: ProjectReclaimWorldSettings
   m_EditorClassIdentifier:
-  fullDetailRadiusChunks: 5
-  lod1OuterRadiusChunks: 15
-  lod2OuterRadiusChunks: 25
-  lod3OuterRadiusChunks: 45
-  lod4OuterRadiusChunks: 64
-  lod5OuterRadiusChunks: 96
+  nearVoxelDataRadiusChunks: 16
   renderRadiusChunks: 128
   lodTargetBlockScreenPixels: 2
   priorityChunkWorkOperationsPerFrame: 8

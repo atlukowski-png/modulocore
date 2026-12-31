@@ -18,6 +18,8 @@ namespace Reclaim.VoxelWorld
         private static readonly int[] HeightScratch = new int[MaximumGridPoints];
         private static readonly byte[] VoxelTopMaterialScratch =
             new byte[MaximumGridDimension * MaximumGridDimension];
+        private static readonly int[] VoxelTopHeightScratch =
+            new int[MaximumGridDimension * MaximumGridDimension];
         private static readonly bool[] VoxelTopVisibleScratch =
             new bool[MaximumGridDimension * MaximumGridDimension];
         private static readonly bool[] VoxelTopConsumedScratch =
@@ -129,8 +131,10 @@ namespace Reclaim.VoxelWorld
                     int cellIndex = x + z * dimension;
                     VoxelTopVisibleScratch[cellIndex] = true;
                     VoxelTopMaterialScratch[cellIndex] = (byte)materialIndex;
+                    VoxelTopHeightScratch[cellIndex] =
+                        cellProfile.HighestSolidHeight + 1;
                     AddVoxelColumnSideWalls(
-                        x, z, p00, stride,
+                        x, z, dimension,
                         worldX0, worldZ0,
                         localX0, localZ0,
                         cellProfile,
@@ -206,7 +210,7 @@ namespace Reclaim.VoxelWorld
                     VoxelTopConsumedScratch[startIndex])
                     continue;
 
-                int topY = HeightScratch[x + z * stride];
+                int topY = VoxelTopHeightScratch[startIndex];
                 byte material = VoxelTopMaterialScratch[startIndex];
 
                 int width = 1;
@@ -276,8 +280,7 @@ namespace Reclaim.VoxelWorld
         private static void AddVoxelColumnSideWalls(
             int x,
             int z,
-            int gridIndex,
-            int stride,
+            int dimension,
             int worldX,
             int worldZ,
             float localX,
@@ -287,20 +290,24 @@ namespace Reclaim.VoxelWorld
             Func<int, int, int, ColumnProfile, VoxelType> sampleVoxel,
             bool useSingleTextureArrayMaterial)
         {
-            int topY = profile.HighestSolidHeight + 1;
+            int topY = VoxelTopHeightScratch[x + z * dimension];
             float x0 = localX;
             float x1 = localX + 1f;
             float z0 = localZ;
             float z1 = localZ + 1f;
 
             int westHeight = x > 0
-                ? HeightScratch[gridIndex - 1]
+                ? VoxelTopHeightScratch[(x - 1) + z * dimension]
                 : sampleProfile(worldX - 1, worldZ).HighestSolidHeight + 1;
-            int eastHeight = HeightScratch[gridIndex + 1];
+            int eastHeight = x + 1 < dimension
+                ? VoxelTopHeightScratch[(x + 1) + z * dimension]
+                : sampleProfile(worldX + 1, worldZ).HighestSolidHeight + 1;
             int northHeight = z > 0
-                ? HeightScratch[gridIndex - stride]
+                ? VoxelTopHeightScratch[x + (z - 1) * dimension]
                 : sampleProfile(worldX, worldZ - 1).HighestSolidHeight + 1;
-            int southHeight = HeightScratch[gridIndex + stride];
+            int southHeight = z + 1 < dimension
+                ? VoxelTopHeightScratch[x + (z + 1) * dimension]
+                : sampleProfile(worldX, worldZ + 1).HighestSolidHeight + 1;
 
             if (westHeight < topY)
                 AddVoxelWall(0, westHeight, topY, worldX, worldZ,
