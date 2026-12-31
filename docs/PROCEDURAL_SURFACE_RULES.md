@@ -33,6 +33,12 @@ All other masks resolve to `FullBlock`. That includes a completely flagged flat 
 
 This classifier uses only solid/air occupancy. It does not inspect Perlin values, biome identity, surface heights, or terrain-layer metadata.
 
+## Temporary diagonal-ramp pattern marker
+
+Fresh, unsaved generated chunks receive a visual diagnostic scan after hammer states are assigned. On each horizontal XZ layer, every in-chunk 2x2 is checked for exactly one Air cell, exactly two generated packed floor/ceiling ramps on opposite diagonals, and exactly one terrain-forming FullBlock. When that exact arrangement is found, only the FullBlock cell is changed to the existing Brick block type. A console message reports the number of matches in that chunk.
+
+This is a temporary visual identifier, not a change to the 256-entry hammer lookup. Chunks with saved data are skipped so existing player-edited snapshots are not overwritten. The scan intentionally stays inside each chunk; 2x2 windows crossing chunk boundaries are not marked.
+
 ## Geometry and persistence
 
 Generated corner layouts retain the existing packed VoxelHammerState byte layout. New generated states use only endpoint codes 0 and 2; code 1 was the old half-height value and is now reserved for legacy-save conversion. On load or assignment, packed floor code 1 is normalized to 0 and packed ceiling code 1 is normalized to 2. Existing manual states 0-26 are unchanged. Generated floor and ceiling ranges remain values 27-188, so ChunkData still stores 4096 voxel bytes plus 4096 shape bytes and chunk save version 2 remains an 8192-byte payload.

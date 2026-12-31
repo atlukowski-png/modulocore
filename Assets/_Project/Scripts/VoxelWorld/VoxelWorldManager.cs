@@ -37,6 +37,9 @@ namespace Reclaim.VoxelWorld
         private float minimumChunkWorkSpacingSeconds = 0.001f;
         private int priorityChunkWorkOperationsPerFrame = 8;
         private float priorityChunkWorkBudgetMilliseconds = 6f;
+        // Temporary visual marker used to verify the generated diagonal-ramp 2x2 detector.
+        private const VoxelType DiagonalRampAirFullBlockDebugMarker = VoxelType.Brick;
+
         private const int DistantRootTileSizeChunks = 512;
         private const int DistantMinimumTileSizeChunks = 16;
 
@@ -1234,6 +1237,18 @@ namespace Reclaim.VoxelWorld
                     chunk.SetHammerState(x, y, z, state);
             }
 
+            // Only mark fresh procedural chunks; saved player edits remain untouched.
+            if (!hasSavedData)
+            {
+                int markedPatterns = MarkDiagonalRampAirFullBlockPatterns(chunk);
+                if (markedPatterns > 0)
+                {
+                    Debug.Log(
+                        $"Project Reclaim: marked {markedPatterns} diagonal-ramp 2x2 pattern(s) with Brick in chunk {coordinate}.",
+                        this);
+                }
+            }
+
             VoxelWorldDiagnostics.RecordShapeClassificationMs(
                 VoxelWorldDiagnostics.ElapsedMilliseconds(shapeClassificationTimer));
             }
@@ -1274,6 +1289,79 @@ namespace Reclaim.VoxelWorld
             MarkChunkDirty(coordinate + Vector3Int.down);
             MarkChunkDirty(coordinate + new Vector3Int(0, 0, -1));
             MarkChunkDirty(coordinate + new Vector3Int(0, 0, 1));
+        }
+
+        /// <summary>
+        /// Finds a horizontal 2x2 containing exactly one Air cell, two generated
+        /// packed ramps on opposite diagonals, and one ordinary full terrain block.
+        /// The full block is changed to Brick as a temporary visual identifier.
+        /// Only 2x2 patterns fully contained in this chunk are considered.
+        /// </summary>
+        private static int MarkDiagonalRampAirFullBlockPatterns(ChunkData chunk)
+        {
+            int markedCount = 0;
+            int last = VoxelConstants.ChunkSize - 1;
+
+            for (int y = 0; y < VoxelConstants.ChunkSize; y++)
+            for (int z = 0; z < last; z++)
+            for (int x = 0; x < last; x++)
+            {
+                bool ramp00 = IsGeneratedPackedRamp(chunk, x, y, z);
+                bool ramp10 = IsGeneratedPackedRamp(chunk, x + 1, y, z);
+                bool ramp01 = IsGeneratedPackedRamp(chunk, x, y, z + 1);
+                bool ramp11 = IsGeneratedPackedRamp(chunk, x + 1, y, z + 1);
+
+                int rampCount = (ramp00 ? 1 : 0) + (ramp10 ? 1 : 0) +
+                                (ramp01 ? 1 : 0) + (ramp11 ? 1 : 0);
+                bool rampsAreDiagonal =
+                    (ramp00 && ramp11) || (ramp10 && ramp01);
+                if (rampCount != 2 || !rampsAreDiagonal)
+                    continue;
+
+                bool air00 = chunk.Get(x, y, z) == VoxelType.Air;
+                bool air10 = chunk.Get(x + 1, y, z) == VoxelType.Air;
+                bool air01 = chunk.Get(x, y, z + 1) == VoxelType.Air;
+                bool air11 = chunk.Get(x + 1, y, z + 1) == VoxelType.Air;
+                int airCount = (air00 ? 1 : 0) + (air10 ? 1 : 0) +
+                               (air01 ? 1 : 0) + (air11 ? 1 : 0);
+                if (airCount != 1)
+                    continue;
+
+                bool full00 = IsFullTerrainBlock(chunk, x, y, z);
+                bool full10 = IsFullTerrainBlock(chunk, x + 1, y, z);
+                bool full01 = IsFullTerrainBlock(chunk, x, y, z + 1);
+                bool full11 = IsFullTerrainBlock(chunk, x + 1, y, z + 1);
+                int fullCount = (full00 ? 1 : 0) + (full10 ? 1 : 0) +
+                                (full01 ? 1 : 0) + (full11 ? 1 : 0);
+                if (fullCount != 1)
+                    continue;
+
+                // Change only the FullBlock cell; Brick stays solid for occlusion.
+                if (full00) chunk.Set(x, y, z, DiagonalRampAirFullBlockDebugMarker);
+                else if (full10) chunk.Set(x + 1, y, z, DiagonalRampAirFullBlockDebugMarker);
+                else if (full01) chunk.Set(x, y, z + 1, DiagonalRampAirFullBlockDebugMarker);
+                else chunk.Set(x + 1, y, z + 1, DiagonalRampAirFullBlockDebugMarker);
+
+                markedCount++;
+            }
+
+            return markedCount;
+        }
+
+        private static bool IsGeneratedPackedRamp(ChunkData chunk, int x, int y, int z)
+        {
+            if (!VoxelConstants.IsTerrainForming(chunk.Get(x, y, z)))
+                return false;
+
+            VoxelHammerState state = chunk.GetHammerState(x, y, z);
+            return VoxelHammerStateEncoding.IsPackedFloor(state) ||
+                   VoxelHammerStateEncoding.IsPackedCeiling(state);
+        }
+
+        private static bool IsFullTerrainBlock(ChunkData chunk, int x, int y, int z)
+        {
+            return VoxelConstants.IsTerrainForming(chunk.Get(x, y, z)) &&
+                   chunk.GetHammerState(x, y, z) == VoxelHammerState.FullBlock;
         }
 
         private void UnloadDistantChunks()
