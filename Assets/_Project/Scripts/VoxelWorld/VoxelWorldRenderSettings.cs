@@ -22,6 +22,9 @@ namespace Reclaim.VoxelWorld
         [Min(65)] public int lod5OuterRadiusChunks = 96;
         [Min(97)] public int renderRadiusChunks = 128;
 
+        [Header("Perceptual LOD quality")]
+        [Range(1f, 4f)] public float lodTargetBlockScreenPixels = 2f;
+
         [Header("Player priority neighborhood (3x3 chunks)")]
         [Range(1, 16)] public int priorityChunkWorkOperationsPerFrame = 8;
         [Min(1f)] public float priorityChunkWorkBudgetMilliseconds = 6f;
@@ -44,6 +47,8 @@ namespace Reclaim.VoxelWorld
             lod4OuterRadiusChunks = Mathf.Max(lod3OuterRadiusChunks + 1, lod4OuterRadiusChunks);
             lod5OuterRadiusChunks = Mathf.Max(lod4OuterRadiusChunks + 1, lod5OuterRadiusChunks);
             renderRadiusChunks = Mathf.Max(lod5OuterRadiusChunks + 1, renderRadiusChunks);
+            lodTargetBlockScreenPixels =
+                Mathf.Clamp(lodTargetBlockScreenPixels, 1f, 4f);
             priorityChunkWorkOperationsPerFrame =
                 Mathf.Clamp(priorityChunkWorkOperationsPerFrame, 1, 16);
             priorityChunkWorkBudgetMilliseconds =

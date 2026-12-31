@@ -19,6 +19,7 @@ MonoBehaviour:
   lod4OuterRadiusChunks: 64
   lod5OuterRadiusChunks: 96
   renderRadiusChunks: 128
+  lodTargetBlockScreenPixels: 2
   priorityChunkWorkOperationsPerFrame: 8
   priorityChunkWorkBudgetMilliseconds: 6
   maxChunkWorkOperationsPerFrame: 4

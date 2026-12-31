@@ -42,6 +42,11 @@ namespace Reclaim.VoxelWorld
         private float minimumChunkWorkSpacingSeconds = 0.001f;
         private int priorityChunkWorkOperationsPerFrame = 8;
         private float priorityChunkWorkBudgetMilliseconds = 6f;
+        private float lodTargetBlockScreenPixels = 2f;
+        private Camera _lodCamera;
+        private int _lodPixelHeight = 1080;
+        private float _lodVerticalFov = 78f;
+        private bool _hasLodCameraProjection;
 
         private const int DistantTileSizeChunks = 16;
         private const int DistantTileSizeVoxels = DistantTileSizeChunks * VoxelConstants.ChunkSize;
@@ -149,7 +154,7 @@ namespace Reclaim.VoxelWorld
         public int DistantTileCount => _distantTerrainTiles.Count;
         public int PriorityChunkQueueCount => _priorityLoadQueue.Count;
         public bool IsPriorityNeighborhoodReady { get; private set; }
-        public int FullDetailRadiusChunks => fullDetailRadiusChunks;
+        public int FullDetailRadiusChunks => GetFullDetailRadiusFromScreenSpace();
         public int RenderRadiusChunks => renderRadiusChunks;
         public float RecommendedFarClipDistance =>
             Mathf.Max(500f, (renderRadiusChunks + 8) * VoxelConstants.ChunkSize * 1.41421356f);
@@ -225,6 +230,8 @@ namespace Reclaim.VoxelWorld
                     _worldRenderSettings.priorityChunkWorkOperationsPerFrame;
                 priorityChunkWorkBudgetMilliseconds =
                     _worldRenderSettings.priorityChunkWorkBudgetMilliseconds;
+                lodTargetBlockScreenPixels =
+                    _worldRenderSettings.lodTargetBlockScreenPixels;
                 chunkLoadIntervalSeconds = _worldRenderSettings.chunkLoadIntervalSeconds;
                 dirtyRebuildIntervalSeconds = _worldRenderSettings.dirtyRebuildIntervalSeconds;
                 minimumChunkWorkSpacingSeconds = _worldRenderSettings.minimumChunkWorkSpacingSeconds;
@@ -247,6 +254,8 @@ namespace Reclaim.VoxelWorld
                 Mathf.Clamp(priorityChunkWorkOperationsPerFrame, 1, 16);
             priorityChunkWorkBudgetMilliseconds =
                 Mathf.Max(1f, priorityChunkWorkBudgetMilliseconds);
+            lodTargetBlockScreenPixels =
+                Mathf.Clamp(lodTargetBlockScreenPixels, 1f, 4f);
             chunkWorkBudgetMilliseconds = Mathf.Max(0.5f, chunkWorkBudgetMilliseconds);
             chunkLoadIntervalSeconds = Mathf.Max(0.001f, chunkLoadIntervalSeconds);
             dirtyRebuildIntervalSeconds = Mathf.Max(0.001f, dirtyRebuildIntervalSeconds);
@@ -294,6 +303,7 @@ namespace Reclaim.VoxelWorld
 
             long phaseTimer = VoxelWorldDiagnostics.StartTimer();
             UpdateStreamingCenter();
+            RefreshLodCameraProjectionIfChanged();
             VoxelWorldDiagnostics.RecordStreamingMs(
                 VoxelWorldDiagnostics.ElapsedMilliseconds(phaseTimer));
 
@@ -342,6 +352,12 @@ namespace Reclaim.VoxelWorld
         public void SetStreamingTarget(Transform target)
         {
             _streamingTarget = target;
+            _lodCamera = target != null
+                ? target.GetComponentInChildren<Camera>(true)
+                : null;
+            if (_lodCamera == null)
+                _lodCamera = Camera.main;
+            RefreshLodCameraProjection(forceRefresh: false);
             if (_initialized && target != null)
             {
                 Vector3Int targetChunk = WorldToChunkCoordinate(
@@ -761,17 +777,89 @@ namespace Reclaim.VoxelWorld
             if (_factoryLayerViewActive)
                 return 0;
 
-            int dx = Mathf.Abs(coordinate.x - _streamCenter.x);
-            int dz = Mathf.Abs(coordinate.z - _streamCenter.z);
-            int distance = Mathf.Max(dx, dz);
+            Vector3 cameraPosition = GetLodCameraPosition();
+            float chunkCenterX = (coordinate.x + 0.5f) * VoxelConstants.ChunkSize;
+            float chunkCenterZ = (coordinate.z + 0.5f) * VoxelConstants.ChunkSize;
+            float dx = chunkCenterX - cameraPosition.x;
+            float dz = chunkCenterZ - cameraPosition.z;
+            float horizontalDistance = Mathf.Sqrt(dx * dx + dz * dz);
+            return GetLodLevelForWorldDistance(horizontalDistance);
+        }
 
-            if (distance <= fullDetailRadiusChunks) return 0;
-            if (distance <= lod1OuterRadiusChunks) return 1;
-            if (distance <= lod2OuterRadiusChunks) return 2;
-            if (distance <= lod3OuterRadiusChunks) return 3;
-            if (distance <= lod4OuterRadiusChunks) return 4;
-            if (distance <= lod5OuterRadiusChunks) return 5;
-            return 6;
+        private float GetLodFocalPixels()
+        {
+            float halfFovRadians = Mathf.Clamp(_lodVerticalFov, 1f, 179f) *
+                                   Mathf.Deg2Rad * 0.5f;
+            return _lodPixelHeight /
+                   (2f * Mathf.Max(0.0001f, Mathf.Tan(halfFovRadians)));
+        }
+
+        private int GetFullDetailRadiusFromScreenSpace()
+        {
+            float firstCoarseDistance = 2f * GetLodFocalPixels() /
+                                        Mathf.Max(0.01f, lodTargetBlockScreenPixels);
+            return Mathf.Max(1, Mathf.CeilToInt(
+                firstCoarseDistance / VoxelConstants.ChunkSize));
+        }
+
+        private int GetLodLevelForWorldDistance(float worldDistance)
+        {
+            float distance = Mathf.Max(0.01f, worldDistance);
+            float focalPixels = GetLodFocalPixels();
+
+            // Select the coarsest power-of-two voxel cell whose projected width
+            // stays below the configured pixel threshold at this distance.
+            for (int lod = 6; lod >= 1; lod--)
+            {
+                float projectedCellPixels = (1 << lod) * focalPixels / distance;
+                if (projectedCellPixels <= lodTargetBlockScreenPixels)
+                    return lod;
+            }
+
+            return 0;
+        }
+
+        private Vector3 GetLodCameraPosition()
+        {
+            if (_lodCamera != null)
+                return _lodCamera.transform.position;
+            if (_streamingTarget != null)
+                return _streamingTarget.position;
+            return new Vector3(
+                (_streamCenter.x + 0.5f) * VoxelConstants.ChunkSize,
+                0f,
+                (_streamCenter.z + 0.5f) * VoxelConstants.ChunkSize);
+        }
+
+        private void RefreshLodCameraProjectionIfChanged()
+        {
+            if (_lodCamera == null && _streamingTarget != null)
+                _lodCamera = _streamingTarget.GetComponentInChildren<Camera>(true);
+            if (_lodCamera == null)
+                _lodCamera = Camera.main;
+
+            RefreshLodCameraProjection(forceRefresh: true);
+        }
+
+        private void RefreshLodCameraProjection(bool forceRefresh)
+        {
+            int pixelHeight = _lodCamera != null && _lodCamera.pixelHeight > 0
+                ? _lodCamera.pixelHeight : 1080;
+            float verticalFov = _lodCamera != null
+                ? _lodCamera.fieldOfView : 78f;
+
+            bool changed = !_hasLodCameraProjection ||
+                pixelHeight != _lodPixelHeight ||
+                Mathf.Abs(verticalFov - _lodVerticalFov) > 0.01f;
+            _lodPixelHeight = pixelHeight;
+            _lodVerticalFov = verticalFov;
+            _hasLodCameraProjection = true;
+
+            if (changed && forceRefresh && _initialized && _streamingTarget != null)
+            {
+                RefreshChunkLodAssignments();
+                RefreshDistantTerrainAssignments();
+            }
         }
 
         private void RefreshChunkLodAssignments()
@@ -1717,17 +1805,29 @@ namespace Reclaim.VoxelWorld
 
         private int GetDistantTileLodLevel(Vector2Int tile)
         {
-            int centerX = tile.x * DistantTileSizeChunks + DistantTileSizeChunks / 2;
-            int centerZ = tile.y * DistantTileSizeChunks + DistantTileSizeChunks / 2;
-            int distance = Mathf.Max(
-                Mathf.Abs(centerX - _streamCenter.x),
-                Mathf.Abs(centerZ - _streamCenter.z));
+            int startChunkX = tile.x * DistantTileSizeChunks;
+            int startChunkZ = tile.y * DistantTileSizeChunks;
+            float tileMinX = startChunkX * VoxelConstants.ChunkSize;
+            float tileMinZ = startChunkZ * VoxelConstants.ChunkSize;
+            float tileMaxX = (startChunkX + DistantTileSizeChunks) *
+                             VoxelConstants.ChunkSize;
+            float tileMaxZ = (startChunkZ + DistantTileSizeChunks) *
+                             VoxelConstants.ChunkSize;
 
-            if (distance <= lod2OuterRadiusChunks) return 2;
-            if (distance <= lod3OuterRadiusChunks) return 3;
-            if (distance <= lod4OuterRadiusChunks) return 4;
-            if (distance <= lod5OuterRadiusChunks) return 5;
-            return 6;
+            Vector3 cameraPosition = GetLodCameraPosition();
+            float dx = cameraPosition.x < tileMinX
+                ? tileMinX - cameraPosition.x
+                : (cameraPosition.x > tileMaxX ? cameraPosition.x - tileMaxX : 0f);
+            float dz = cameraPosition.z < tileMinZ
+                ? tileMinZ - cameraPosition.z
+                : (cameraPosition.z > tileMaxZ ? cameraPosition.z - tileMaxZ : 0f);
+
+            float distanceToTile = Mathf.Sqrt(dx * dx + dz * dz);
+            // Distant tiles never replace the editable near radius. Use the first
+            // visible cell at that boundary as the conservative LOD distance.
+            float minimumVisibleDistance = unloadRadius * VoxelConstants.ChunkSize;
+            return GetLodLevelForWorldDistance(
+                Mathf.Max(distanceToTile, minimumVisibleDistance));
         }
 
         private void ProcessDistantTileQueue(int budget)

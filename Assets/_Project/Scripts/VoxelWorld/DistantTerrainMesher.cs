@@ -12,7 +12,7 @@ namespace Reclaim.VoxelWorld
     /// </summary>
     internal static class DistantTerrainMesher
     {
-        private const int MaximumGridDimension = 128;
+        private const int MaximumGridDimension = 256;
         private const int MaximumGridPoints = (MaximumGridDimension + 1) * (MaximumGridDimension + 1);
 
         private static readonly int[] HeightScratch = new int[MaximumGridPoints];
@@ -112,6 +112,18 @@ namespace Reclaim.VoxelWorld
                 if (tangent.sqrMagnitude < 0.5f)
                     tangent = Vector3.ProjectOnPlane(Vector3.forward, normal).normalized;
 
+                if (cellSizeVoxels == 1)
+                {
+                    AddVoxelSurfaceCell(
+                        x, z, p00, stride,
+                        worldX0, worldZ0,
+                        localX0, localZ0,
+                        cellProfile, surfaceType,
+                        sampleProfile, sampleVoxel,
+                        useSingleTextureArrayMaterial);
+                    continue;
+                }
+
                 AddQuad(
                     a, b, c, d,
                     new Vector2(worldX0 * 0.25f, worldZ0 * 0.25f),
@@ -153,13 +165,168 @@ namespace Reclaim.VoxelWorld
             return mesh;
         }
 
+
+        /// <summary>
+        /// The first distant level keeps the same one-voxel stepped silhouette as the
+        /// editable chunk mesh. Only after a 2x2 cell projects below the screen-space
+        /// threshold do later levels switch to the smoother heightfield representation.
+        /// </summary>
+        private static void AddVoxelSurfaceCell(
+            int x,
+            int z,
+            int gridIndex,
+            int stride,
+            int worldX,
+            int worldZ,
+            float localX,
+            float localZ,
+            ColumnProfile profile,
+            VoxelType surfaceType,
+            Func<int, int, ColumnProfile> sampleProfile,
+            Func<int, int, int, ColumnProfile, VoxelType> sampleVoxel,
+            bool useSingleTextureArrayMaterial)
+        {
+            int topY = profile.HighestSolidHeight + 1;
+            int topMaterial = ChunkMesher.GetMaterialIndex(surfaceType);
+            float x0 = localX;
+            float x1 = localX + 1f;
+            float z0 = localZ;
+            float z1 = localZ + 1f;
+
+            Vector3 topA = new Vector3(x0, topY, z0);
+            Vector3 topB = new Vector3(x0, topY, z1);
+            Vector3 topC = new Vector3(x1, topY, z1);
+            Vector3 topD = new Vector3(x1, topY, z0);
+            AddQuad(
+                topA, topB, topC, topD,
+                new Vector2(worldX * 0.25f, worldZ * 0.25f),
+                new Vector2(worldX * 0.25f, (worldZ + 1) * 0.25f),
+                new Vector2((worldX + 1) * 0.25f, (worldZ + 1) * 0.25f),
+                new Vector2((worldX + 1) * 0.25f, worldZ * 0.25f),
+                Vector3.up, Vector3.right, topMaterial,
+                useSingleTextureArrayMaterial, -1f);
+
+            int westHeight = x > 0
+                ? HeightScratch[gridIndex - 1]
+                : sampleProfile(worldX - 1, worldZ).HighestSolidHeight + 1;
+            int eastHeight = HeightScratch[gridIndex + 1];
+            int northHeight = z > 0
+                ? HeightScratch[gridIndex - stride]
+                : sampleProfile(worldX, worldZ - 1).HighestSolidHeight + 1;
+            int southHeight = HeightScratch[gridIndex + stride];
+
+            if (westHeight < topY)
+                AddVoxelWall(0, westHeight, topY, worldX, worldZ,
+                    x0, x1, z0, z1, profile, sampleVoxel,
+                    useSingleTextureArrayMaterial);
+            if (eastHeight < topY)
+                AddVoxelWall(1, eastHeight, topY, worldX, worldZ,
+                    x0, x1, z0, z1, profile, sampleVoxel,
+                    useSingleTextureArrayMaterial);
+            if (northHeight < topY)
+                AddVoxelWall(2, northHeight, topY, worldX, worldZ,
+                    x0, x1, z0, z1, profile, sampleVoxel,
+                    useSingleTextureArrayMaterial);
+            if (southHeight < topY)
+                AddVoxelWall(3, southHeight, topY, worldX, worldZ,
+                    x0, x1, z0, z1, profile, sampleVoxel,
+                    useSingleTextureArrayMaterial);
+        }
+
+        private static void AddVoxelWall(
+            int side,
+            int lowerY,
+            int topY,
+            int worldX,
+            int worldZ,
+            float x0,
+            float x1,
+            float z0,
+            float z1,
+            ColumnProfile profile,
+            Func<int, int, int, ColumnProfile, VoxelType> sampleVoxel,
+            bool useSingleTextureArrayMaterial)
+        {
+            for (int y = lowerY; y < topY; y++)
+            {
+                VoxelType wallType = sampleVoxel(worldX, y, worldZ, profile);
+                if (!VoxelConstants.IsSolid(wallType))
+                    continue;
+
+                int material = ChunkMesher.GetMaterialIndex(wallType);
+                float y0 = y;
+                float y1 = y + 1f;
+                Vector3 a, b, c, d;
+                Vector2 uvA, uvB, uvC, uvD;
+                Vector3 normal, tangent;
+
+                switch (side)
+                {
+                    case 0: // West, outward -X.
+                        a = new Vector3(x0, y0, z1);
+                        b = new Vector3(x0, y1, z1);
+                        c = new Vector3(x0, y1, z0);
+                        d = new Vector3(x0, y0, z0);
+                        uvA = new Vector2((worldZ + 1) * 0.25f, y0 * 0.25f);
+                        uvB = new Vector2((worldZ + 1) * 0.25f, y1 * 0.25f);
+                        uvC = new Vector2(worldZ * 0.25f, y1 * 0.25f);
+                        uvD = new Vector2(worldZ * 0.25f, y0 * 0.25f);
+                        normal = Vector3.left;
+                        tangent = Vector3.forward;
+                        break;
+                    case 1: // East, outward +X.
+                        a = new Vector3(x1, y0, z0);
+                        b = new Vector3(x1, y1, z0);
+                        c = new Vector3(x1, y1, z1);
+                        d = new Vector3(x1, y0, z1);
+                        uvA = new Vector2(-worldZ * 0.25f, y0 * 0.25f);
+                        uvB = new Vector2(-worldZ * 0.25f, y1 * 0.25f);
+                        uvC = new Vector2(-(worldZ + 1) * 0.25f, y1 * 0.25f);
+                        uvD = new Vector2(-(worldZ + 1) * 0.25f, y0 * 0.25f);
+                        normal = Vector3.right;
+                        tangent = Vector3.back;
+                        break;
+                    case 2: // North, outward -Z.
+                        a = new Vector3(x0, y0, z0);
+                        b = new Vector3(x0, y1, z0);
+                        c = new Vector3(x1, y1, z0);
+                        d = new Vector3(x1, y0, z0);
+                        uvA = new Vector2(-worldX * 0.25f, y0 * 0.25f);
+                        uvB = new Vector2(-worldX * 0.25f, y1 * 0.25f);
+                        uvC = new Vector2(-(worldX + 1) * 0.25f, y1 * 0.25f);
+                        uvD = new Vector2(-(worldX + 1) * 0.25f, y0 * 0.25f);
+                        normal = Vector3.back;
+                        tangent = Vector3.left;
+                        break;
+                    default: // South, outward +Z.
+                        a = new Vector3(x1, y0, z1);
+                        b = new Vector3(x1, y1, z1);
+                        c = new Vector3(x0, y1, z1);
+                        d = new Vector3(x0, y0, z1);
+                        uvA = new Vector2((worldX + 1) * 0.25f, y0 * 0.25f);
+                        uvB = new Vector2((worldX + 1) * 0.25f, y1 * 0.25f);
+                        uvC = new Vector2(worldX * 0.25f, y1 * 0.25f);
+                        uvD = new Vector2(worldX * 0.25f, y0 * 0.25f);
+                        normal = Vector3.forward;
+                        tangent = Vector3.right;
+                        break;
+                }
+
+                AddQuad(
+                    a, b, c, d, uvA, uvB, uvC, uvD,
+                    normal, tangent, material, useSingleTextureArrayMaterial);
+            }
+        }
+
         private static void AddQuad(
             Vector3 a, Vector3 b, Vector3 c, Vector3 d,
             Vector2 uvA, Vector2 uvB, Vector2 uvC, Vector2 uvD,
             Vector3 normal, Vector3 tangent,
-            int materialIndex, bool useSingleTextureArrayMaterial)
+            int materialIndex, bool useSingleTextureArrayMaterial,
+            float tangentHandedness = 1f)
         {
-            Vector4 tangent4 = new Vector4(tangent.x, tangent.y, tangent.z, 1f);
+            Vector4 tangent4 = new Vector4(
+                tangent.x, tangent.y, tangent.z, tangentHandedness);
             Vector4 materialPayload = VoxelMaterialCatalog.GetVertexPayload(materialIndex);
             int first = Vertices.Count;
 
