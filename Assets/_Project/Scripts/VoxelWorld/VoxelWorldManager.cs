@@ -103,6 +103,9 @@ namespace Reclaim.VoxelWorld
         private readonly List<Vector3Int> _renderCoordinatesScratch = new List<Vector3Int>(1024);
         private readonly List<Vector2Int> _columnCoordinatesScratch = new List<Vector2Int>(256);
         private readonly HashSet<Vector3Int> _dirtyChunks = new HashSet<Vector3Int>();
+        // Maintained separately so the per-frame 3x3 priority check never scans
+        // unrelated dirty chunks spread across the wider loaded area.
+        private readonly HashSet<Vector3Int> _priorityDirtyChunks = new HashSet<Vector3Int>();
         private readonly HashSet<Vector3Int> _modifiedChunks = new HashSet<Vector3Int>();
         private readonly HashSet<Vector3Int> _desiredChunks = new HashSet<Vector3Int>();
         // The player's 3x3 horizontal neighborhood is isolated from the background
@@ -720,6 +723,7 @@ namespace Reclaim.VoxelWorld
             long refreshTimer = VoxelWorldDiagnostics.StartTimer();
             Vector3Int previousStreamCenter = _streamCenter;
             _streamCenter = new Vector3Int(center.x, 0, center.z);
+            RefreshPriorityDirtyChunkAssignments();
             IsPriorityNeighborhoodReady = false;
             _desiredChunks.Clear();
             _deferredChunkUnloads.RemoveWhere(
@@ -769,6 +773,17 @@ namespace Reclaim.VoxelWorld
             Mathf.Abs(coordinate.x - _streamCenter.x) <= 1 &&
             Mathf.Abs(coordinate.z - _streamCenter.z) <= 1;
 
+        private void RefreshPriorityDirtyChunkAssignments()
+        {
+            _priorityDirtyChunks.Clear();
+            foreach (Vector3Int coordinate in _dirtyChunks)
+            {
+                if (_chunks.ContainsKey(coordinate) &&
+                    IsPriorityNeighborhoodChunk(coordinate))
+                    _priorityDirtyChunks.Add(coordinate);
+            }
+        }
+
         private void PruneKnownEmptyChunks()
         {
             _knownEmptyChunksToPruneScratch.Clear();
@@ -804,14 +819,7 @@ namespace Reclaim.VoxelWorld
                     return false;
             }
 
-            foreach (Vector3Int coordinate in _dirtyChunks)
-            {
-                if (_chunks.ContainsKey(coordinate) &&
-                    IsPriorityNeighborhoodChunk(coordinate))
-                    return false;
-            }
-
-            return true;
+            return _priorityDirtyChunks.Count == 0;
         }
 
         private int GetChunkLodLevel(Vector3Int coordinate) => 0;
@@ -833,7 +841,7 @@ namespace Reclaim.VoxelWorld
             foreach (KeyValuePair<Vector3Int, ChunkRenderData> pair in _renderData)
             {
                 if (pair.Value.LodLevel != GetChunkLodLevel(pair.Key))
-                    _dirtyChunks.Add(pair.Key);
+                    MarkChunkDirty(pair.Key);
             }
         }
 
@@ -1029,6 +1037,7 @@ namespace Reclaim.VoxelWorld
                    TryGetPriorityDirtyChunk(out Vector3Int coordinate))
             {
                 _dirtyChunks.Remove(coordinate);
+                _priorityDirtyChunks.Remove(coordinate);
                 RebuildChunk(coordinate);
                 rebuilt++;
                 if ((Time.realtimeSinceStartup - workStart) * 1000f >=
@@ -1046,10 +1055,9 @@ namespace Reclaim.VoxelWorld
             int bestDistance = int.MaxValue;
             int bestVerticalDistance = int.MaxValue;
 
-            foreach (Vector3Int candidate in _dirtyChunks)
+            foreach (Vector3Int candidate in _priorityDirtyChunks)
             {
-                if (!_chunks.ContainsKey(candidate) ||
-                    !IsPriorityNeighborhoodChunk(candidate))
+                if (!_chunks.ContainsKey(candidate))
                     continue;
 
                 int dx = candidate.x - _streamCenter.x;
@@ -1382,6 +1390,7 @@ namespace Reclaim.VoxelWorld
 
             _chunks.Remove(coordinate);
             _dirtyChunks.Remove(coordinate);
+            _priorityDirtyChunks.Remove(coordinate);
 
             MarkChunkDirty(coordinate + Vector3Int.left);
             MarkChunkDirty(coordinate + Vector3Int.right);
@@ -1403,6 +1412,7 @@ namespace Reclaim.VoxelWorld
                 }
 
                 _dirtyChunks.Remove(coordinate);
+                _priorityDirtyChunks.Remove(coordinate);
                 RebuildChunk(coordinate);
             }
         }
@@ -2476,8 +2486,14 @@ namespace Reclaim.VoxelWorld
 
         private void MarkChunkDirty(Vector3Int coordinate)
         {
-            if (_chunks.ContainsKey(coordinate))
-                _dirtyChunks.Add(coordinate);
+            if (!_chunks.ContainsKey(coordinate))
+                return;
+
+            _dirtyChunks.Add(coordinate);
+            if (IsPriorityNeighborhoodChunk(coordinate))
+                _priorityDirtyChunks.Add(coordinate);
+            else
+                _priorityDirtyChunks.Remove(coordinate);
         }
 
         private void QueueModifiedChunksForSave()
