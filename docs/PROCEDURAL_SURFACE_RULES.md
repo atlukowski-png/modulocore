@@ -8,7 +8,7 @@ Generated hammer states are assigned after voxel density is complete. The old ce
 
 A chunk samples an 18x18x18 occupancy halo: its 16x16x16 cells plus one neighboring voxel on every side. The halo is sampled through the same world-coordinate voxel sampler, so vertices on chunk faces, edges and corners still see their complete neighborhood.
 
-Every lattice vertex in the chunk's 17x17x17 vertex grid touches exactly eight voxels: the two cells on either side of the vertex along X, Y and Z. Count those eight cells. If **four or more are Air/non-solid**, mark that shared vertex `toBeSmoothed`. Otherwise leave it unchanged.
+Every lattice vertex in the chunk's 17x17x17 vertex grid touches exactly eight voxels: the two cells on either side of the vertex along X, Y and Z. Count those eight cells. If **five or more are Air/non-solid**, mark that shared vertex `toBeSmoothed`. Otherwise leave it unchanged.
 
 The flag is calculated once per lattice vertex and reused by every voxel that shares it. This is important: adjacent chunks and adjacent voxels must not independently invent different versions of the same corner.
 
@@ -47,7 +47,7 @@ The vertex classifier's deterministic cases are:
 
 - Eight solid neighbors -> vertex stays unchanged.
 - Three air neighbors -> vertex stays unchanged.
-- Exactly four air neighbors -> vertex is marked `toBeSmoothed`.
+- Four air neighbors -> vertex stays unchanged.
 - Five through eight air neighbors -> vertex is marked `toBeSmoothed`.
 - One flagged top vertex -> one-corner packed floor state.
 - Two adjacent flagged top vertices -> packed edge ramp.

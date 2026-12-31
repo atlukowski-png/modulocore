@@ -4,7 +4,7 @@ namespace Reclaim.VoxelWorld
 {
     /// <summary>
     /// Two-pass terrain shape classifier. Pass one marks shared lattice vertices
-    /// with four or more air neighbors. Pass two resolves each voxel's eight-bit
+    /// with five or more air neighbors. Pass two resolves each voxel's eight-bit
     /// vertex mask through a fixed 256-entry hammer-state lookup table.
     /// </summary>
     public static class VoxelHammerClassifier
@@ -65,7 +65,7 @@ namespace Reclaim.VoxelWorld
 
         /// <summary>
         /// PASS 1. occupancy contains 1 for solid and 0 for air. A shared vertex
-        /// is flagged exactly when at least four of its eight incident voxels are air.
+        /// is flagged exactly when at least five of its eight incident voxels are air.
         /// </summary>
         public static void BuildVertexSmoothingFlags(byte[] occupancy, byte[] output)
         {
@@ -88,7 +88,7 @@ namespace Reclaim.VoxelWorld
                     occupancy[GetOccupancyIndex(x - 1, y,     z)] +
                     occupancy[GetOccupancyIndex(x,     y,     z)];
 
-                output[GetVertexIndex(x, y, z)] = solidCount <= 4 ? (byte)1 : (byte)0;
+                output[GetVertexIndex(x, y, z)] = solidCount <= 3 ? (byte)1 : (byte)0;
             }
         }
 

@@ -29,7 +29,7 @@ This is a deliberately basic spaghetti network, not a full cave biome or simulat
 
 ## Erosion / weathering pass
 
-A deterministic thermal transfer pass runs inside `GetColumnProfile` before any voxel types or hammer states are produced. It compares the central raw height with four samples around it. Material moves away from differences above the configured talus threshold, with a capped transfer amount. The pairwise transfer rule is symmetric, and flat regions have no height differences to erode. The manager fills all terrain voxels from these eroded profiles first, then runs a two-pass hammer-shape pass: mark shared lattice vertices with at least four Air neighbors, then resolve each voxel's eight-bit vertex mask through the baked lookup table.
+A deterministic thermal transfer pass runs inside `GetColumnProfile` before any voxel types or hammer states are produced. It compares the central raw height with four samples around it. Material moves away from differences above the configured talus threshold, with a capped transfer amount. The pairwise transfer rule is symmetric, and flat regions have no height differences to erode. The manager fills all terrain voxels from these eroded profiles first, then runs a two-pass hammer-shape pass: mark shared lattice vertices with at least five Air neighbors, then resolve each voxel's eight-bit vertex mask through the baked lookup table.
 
 The current pass is intentionally restrained: it softens abrupt height changes and noisy transition edges without washing away plateau interiors. It is a procedural generation pass, not a simulated rainfall or sediment-water transport system.
 
