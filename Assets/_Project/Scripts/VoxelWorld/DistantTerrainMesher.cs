@@ -281,6 +281,18 @@ namespace Reclaim.VoxelWorld
                 Mathf.Abs(chunkZ-job.StreamCenterChunk.y));
             if(distance>job.RenderRadiusChunks)return;
 
+            int nearMinWorldX=(job.StreamCenterChunk.x-job.NearChunkRadius)*
+                VoxelConstants.ChunkSize;
+            int nearMaxWorldX=(job.StreamCenterChunk.x+job.NearChunkRadius+1)*
+                VoxelConstants.ChunkSize;
+            int nearMinWorldZ=(job.StreamCenterChunk.y-job.NearChunkRadius)*
+                VoxelConstants.ChunkSize;
+            int nearMaxWorldZ=(job.StreamCenterChunk.y+job.NearChunkRadius+1)*
+                VoxelConstants.ChunkSize;
+            if(wx0>=nearMinWorldX && wx0+cell<=nearMaxWorldX &&
+               wz0>=nearMinWorldZ && wz0+cell<=nearMaxWorldZ)
+                return;
+
             ColumnProfile profile=job.SampleProfile(cx,cz);
             VoxelType type=job.SampleVoxel(cx,profile.HighestSolidHeight,cz,profile);
             if(!VoxelConstants.IsSolid(type))type=VoxelType.NaturalStone;
