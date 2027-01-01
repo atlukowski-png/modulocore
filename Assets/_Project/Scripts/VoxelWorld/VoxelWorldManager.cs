@@ -1323,7 +1323,10 @@ namespace Reclaim.VoxelWorld
             int lastX = origin.x + VoxelConstants.ChunkSize - 1;
             int firstZ = origin.z - 1;
             int lastZ = origin.z + VoxelConstants.ChunkSize - 1;
-            int firstY = origin.y;
+            // Revisit the row immediately below this chunk. If the candidate's
+            // upper voxel lived in the next vertical chunk, its arrival can now
+            // validate the lower row with the real hammer state.
+            int firstY = origin.y - 1;
             int lastY = origin.y + VoxelConstants.ChunkSize - 1;
             int markedCount = 0;
             Dictionary<Vector3Int, VoxelType> sampleCache =
@@ -1383,6 +1386,16 @@ namespace Reclaim.VoxelWorld
                 int fullCount = (full00 ? 1 : 0) + (full10 ? 1 : 0) +
                                 (full01 ? 1 : 0) + (full11 ? 1 : 0);
                 if (fullCount != 1)
+                    continue;
+
+                Vector3Int candidateFullWorld = full00
+                    ? new Vector3Int(worldX, worldY, worldZ)
+                    : full10
+                        ? new Vector3Int(worldX + 1, worldY, worldZ)
+                        : full01
+                            ? new Vector3Int(worldX, worldY, worldZ + 1)
+                            : new Vector3Int(worldX + 1, worldY, worldZ + 1);
+                if (!IsAirOrPointTriangleAbove(candidateFullWorld, sampleCache))
                     continue;
 
                 // Both detected ramps must face the same surface. The forced
@@ -1897,6 +1910,81 @@ namespace Reclaim.VoxelWorld
                     : VoxelHammerState.RampInnerSouthWest;
 
             return VoxelHammerState.FullBlock;
+        }
+
+        /// <summary>
+        /// The diagonal 2x2 marker is valid only when the voxel above its
+        /// FullBlock is empty or is the four-vertex point-triangle shape.
+        /// An unloaded solid neighbor is rejected until its chunk loads and
+        /// the one-row vertical overlap retries this candidate.
+        /// </summary>
+        private bool IsAirOrPointTriangleAbove(
+            Vector3Int fullBlockWorld,
+            Dictionary<Vector3Int, VoxelType> sampleCache)
+        {
+            Vector3Int aboveWorld = fullBlockWorld + Vector3Int.up;
+            Vector3Int aboveCoordinate = WorldToChunkCoordinate(aboveWorld);
+            if (!_chunks.TryGetValue(aboveCoordinate, out ChunkData aboveChunk))
+            {
+                // Without the loaded hammer state, a procedural solid cannot
+                // safely be assumed to be a point triangle. Also avoid treating
+                // an unsaved procedural Air sample as authoritative when a
+                // persisted chunk exists but has not loaded yet.
+                if (SampleWorldVoxelForHammerPattern(aboveWorld, sampleCache) != VoxelType.Air)
+                    return false;
+                return _saveStore == null || !_saveStore.HasChunk(aboveCoordinate);
+            }
+
+            Vector3Int aboveLocal = WorldToLocalCoordinate(aboveWorld, aboveCoordinate);
+            VoxelType aboveType = aboveChunk.Get(
+                aboveLocal.x, aboveLocal.y, aboveLocal.z);
+            if (aboveType == VoxelType.Air)
+                return true;
+
+            return VoxelConstants.IsTerrainForming(aboveType) &&
+                   IsPointTriangleHammerState(aboveChunk.GetHammerState(
+                       aboveLocal.x, aboveLocal.y, aboveLocal.z));
+        }
+
+        /// <summary>
+        /// Keep this classification aligned with ChunkMesher's
+        /// TryGetPackedDiagonalRampTetra: one raised floor corner, one
+        /// lowered ceiling corner, or a manual outer-corner tetrahedron.
+        /// </summary>
+        private static bool IsPointTriangleHammerState(VoxelHammerState state)
+        {
+            if (VoxelHammerStateEncoding.IsPackedFloor(state))
+            {
+                VoxelHammerStateEncoding.Decode(
+                    state, out int sw, out int se, out int ne, out int nw);
+                int raisedCorners = (sw == 2 ? 1 : 0) + (se == 2 ? 1 : 0) +
+                                    (ne == 2 ? 1 : 0) + (nw == 2 ? 1 : 0);
+                return raisedCorners == 1;
+            }
+
+            if (VoxelHammerStateEncoding.IsPackedCeiling(state))
+            {
+                VoxelHammerStateEncoding.Decode(
+                    state, out int sw, out int se, out int ne, out int nw);
+                int loweredCorners = (sw == 0 ? 1 : 0) + (se == 0 ? 1 : 0) +
+                                     (ne == 0 ? 1 : 0) + (nw == 0 ? 1 : 0);
+                return loweredCorners == 1;
+            }
+
+            switch (state)
+            {
+                case VoxelHammerState.RampOuterNorthEast:
+                case VoxelHammerState.RampOuterSouthEast:
+                case VoxelHammerState.RampOuterSouthWest:
+                case VoxelHammerState.RampOuterNorthWest:
+                case VoxelHammerState.RampCeilingOuterNorthEast:
+                case VoxelHammerState.RampCeilingOuterSouthEast:
+                case VoxelHammerState.RampCeilingOuterSouthWest:
+                case VoxelHammerState.RampCeilingOuterNorthWest:
+                    return true;
+                default:
+                    return false;
+            }
         }
 
         private static bool IsFullTerrainBlock(ChunkData chunk, Vector3Int local)
