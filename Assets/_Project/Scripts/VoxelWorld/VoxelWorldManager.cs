@@ -1427,10 +1427,14 @@ namespace Reclaim.VoxelWorld
 
                 VoxelHammerState adjustedRampA =
                     ResolveWorldVoxelHammerStateWithForcedVertex(
-                        rampWorldA, forcedCenterVertex, sampleCache);
+                        rampWorldA, forcedCenterVertex, sampleCache,
+                        rampChunkA.GetHammerState(
+                            rampLocalA.x, rampLocalA.y, rampLocalA.z));
                 VoxelHammerState adjustedRampB =
                     ResolveWorldVoxelHammerStateWithForcedVertex(
-                        rampWorldB, forcedCenterVertex, sampleCache);
+                        rampWorldB, forcedCenterVertex, sampleCache,
+                        rampChunkB.GetHammerState(
+                            rampLocalB.x, rampLocalB.y, rampLocalB.z));
 
                 // If the ordinary 256-entry lookup has no supported result,
                 // retain the original ramp rather than flattening it to FullBlock.
@@ -1569,7 +1573,8 @@ namespace Reclaim.VoxelWorld
         private VoxelHammerState ResolveWorldVoxelHammerStateWithForcedVertex(
             Vector3Int worldCell,
             Vector3Int forcedVertex,
-            Dictionary<Vector3Int, VoxelType> sampleCache)
+            Dictionary<Vector3Int, VoxelType> sampleCache,
+            VoxelHammerState existingState)
         {
             byte vertexMask = 0;
             for (int corner = 0; corner < HammerVertexCornerOffsets.Length; corner++)
@@ -1582,7 +1587,55 @@ namespace Reclaim.VoxelWorld
                     vertexMask |= (byte)(1 << corner);
             }
 
+            // Manual cardinal ramps are not occupancy-generated packed states.
+            // Preserve their existing two-corner slope in the mask so the forced
+            // center vertex extends that slope instead of treating the cell as
+            // though it were a FullBlock.
+            if (TryGetCardinalRampVertexMask(existingState, out byte cardinalMask))
+                vertexMask |= cardinalMask;
+
             return VoxelHammerClassifier.ResolveHammerState(vertexMask);
+        }
+
+        private static bool TryGetCardinalRampVertexMask(
+            VoxelHammerState state,
+            out byte vertexMask)
+        {
+            // Floor cardinal ramps have a low side on the edge opposite their
+            // raised direction. Those two low top corners are flagged in the
+            // packed-floor representation. Ceiling ramps mirror this on bottom.
+            switch (state)
+            {
+                case VoxelHammerState.RampNorth:
+                    vertexMask = (1 << 4) | (1 << 5);
+                    return true;
+                case VoxelHammerState.RampEast:
+                    vertexMask = (1 << 4) | (1 << 7);
+                    return true;
+                case VoxelHammerState.RampSouth:
+                    vertexMask = (1 << 6) | (1 << 7);
+                    return true;
+                case VoxelHammerState.RampWest:
+                    vertexMask = (1 << 5) | (1 << 6);
+                    return true;
+
+                case VoxelHammerState.RampCeilingNorth:
+                    vertexMask = (1 << 2) | (1 << 3);
+                    return true;
+                case VoxelHammerState.RampCeilingEast:
+                    vertexMask = (1 << 1) | (1 << 2);
+                    return true;
+                case VoxelHammerState.RampCeilingSouth:
+                    vertexMask = (1 << 0) | (1 << 1);
+                    return true;
+                case VoxelHammerState.RampCeilingWest:
+                    vertexMask = (1 << 0) | (1 << 3);
+                    return true;
+
+                default:
+                    vertexMask = 0;
+                    return false;
+            }
         }
 
         private bool IsWorldVertexToBeSmoothed(
