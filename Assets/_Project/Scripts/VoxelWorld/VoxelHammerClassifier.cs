@@ -29,7 +29,7 @@ namespace Reclaim.VoxelWorld
         // masks once instead of reconstructing them for every voxel/face during
         // chunk classification, exposure rollback, and meshing.
         private static readonly byte[] KeptVertexMaskByState = BuildKeptVertexMaskCache();
-        private static readonly byte[,] FaceCornerMaskByState = BuildFaceCornerMaskCache();
+        private static readonly byte[] FaceCornerMaskByState = BuildFaceCornerMaskCache();
         private static readonly byte[] FaceCornerCountByMask =
         {
             0, 1, 1, 2,
@@ -385,10 +385,6 @@ namespace Reclaim.VoxelWorld
         /// Returns the original cube-corner vertices retained by a hammer state.
         /// Vertex index bits are X=1, Y=2, Z=4; zero is the negative side.
         /// </summary>
-        /// <summary>
-        /// Returns the original cube-corner vertices retained by a hammer state.
-        /// Vertex index bits are X=1, Y=2, Z=4; zero is the negative side.
-        /// </summary>
         public static byte GetKeptVertexMask(VoxelHammerState state)
         {
             int stateIndex = (byte)state;
@@ -557,7 +553,7 @@ namespace Reclaim.VoxelWorld
             if ((uint)stateIndex >= (uint)VoxelHammerState.Count)
                 stateIndex = (int)VoxelHammerState.FullBlock;
 
-            return FaceCornerMaskByState[stateIndex, axis * 2 + expected];
+            return FaceCornerMaskByState[stateIndex * 6 + axis * 2 + expected];
         }
 
         public static int CountFaceCorners(byte faceMask) =>
@@ -578,10 +574,10 @@ namespace Reclaim.VoxelWorld
             return masks;
         }
 
-        private static byte[,] BuildFaceCornerMaskCache()
+        private static byte[] BuildFaceCornerMaskCache()
         {
-            var masks = new byte[(int)VoxelHammerState.Count, 6];
-            for (int state = 0; state < masks.GetLength(0); state++)
+            var masks = new byte[(int)VoxelHammerState.Count * 6];
+            for (int state = 0; state < (int)VoxelHammerState.Count; state++)
             {
                 byte keptVertices = KeptVertexMaskByState[state];
                 for (int axis = 0; axis < 3; axis++)
@@ -606,7 +602,7 @@ namespace Reclaim.VoxelWorld
                         faceMask |= (byte)(1 << projectedIndex);
                     }
 
-                    masks[state, axis * 2 + expected] = faceMask;
+                    masks[state * 6 + axis * 2 + expected] = faceMask;
                 }
             }
 
