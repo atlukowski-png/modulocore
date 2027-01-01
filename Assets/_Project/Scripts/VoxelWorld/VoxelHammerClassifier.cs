@@ -3,11 +3,10 @@ using System;
 namespace Reclaim.VoxelWorld
 {
     /// <summary>
-    /// Per-voxel hammer classifier driven by six face profiles. Each solid voxel
-    /// checks the six face neighbors first, then reads the twelve edge-diagonal neighbors only for supported surface candidates,
-    /// derives four-corner profiles for all six cube faces, and resolves only
-    /// coherent, supported floor/ceiling patterns. Corner-diagonal cells are
-    /// intentionally omitted, making the transition test conservative.
+    /// Per-voxel face-profile classifier. Six direct face neighbors determine
+    /// whether a side is Air or Solid. Twelve edge-diagonal neighbors determine
+    /// whether a transition is needed along each cube edge. The two faces meeting
+    /// at an edge must agree before that edge can collapse into a ramp triangle.
     /// </summary>
     public static class VoxelHammerClassifier
     {
@@ -17,7 +16,7 @@ namespace Reclaim.VoxelWorld
 
         // Signature bits 0..5: +X, -X, +Y, -Y, +Z, -Z.
         // Bits 6..17: XY (++,+-,-+,--), XZ (++,+-,-+,--), YZ (++,+-,-+,--).
-        // Offsets use the linear 18x18x18 occupancy-halo layout.
+        // Offsets use the 18x18x18 occupancy-halo layout.
         private static readonly int[] NeighborOffsets =
         {
             1, -1, 324, -324, 18, -18,
@@ -26,30 +25,35 @@ namespace Reclaim.VoxelWorld
             342, 306, -306, -342
         };
 
-        // For each cube corner (bottom SW, SE, NE, NW, then top SW, SE, NE, NW),
-        // these are its three face-neighbors and three edge-diagonal neighbors.
-        // Its all-three-axis corner-diagonal neighbor is deliberately not sampled.
-        private static readonly uint[] CornerNeighborhoodMasks =
-        {
-            (1u << 1) | (1u << 3) | (1u << 5) | (1u << 9)  | (1u << 13) | (1u << 17),
-            (1u << 0) | (1u << 3) | (1u << 5) | (1u << 7)  | (1u << 11) | (1u << 17),
-            (1u << 0) | (1u << 3) | (1u << 4) | (1u << 7)  | (1u << 10) | (1u << 16),
-            (1u << 1) | (1u << 3) | (1u << 4) | (1u << 9)  | (1u << 12) | (1u << 16),
-            (1u << 1) | (1u << 2) | (1u << 5) | (1u << 8)  | (1u << 13) | (1u << 15),
-            (1u << 0) | (1u << 2) | (1u << 5) | (1u << 6)  | (1u << 11) | (1u << 15),
-            (1u << 0) | (1u << 2) | (1u << 4) | (1u << 6)  | (1u << 10) | (1u << 14),
-            (1u << 1) | (1u << 2) | (1u << 4) | (1u << 8)  | (1u << 12) | (1u << 14)
-        };
+        // Cube edges are numbered as follows:
+        // 0: 0-1, 1: 3-2, 2: 4-5, 3: 7-6,
+        // 4: 0-4, 5: 1-5, 6: 3-7, 7: 2-6,
+        // 8: 0-3, 9: 1-2, 10: 4-7, 11: 5-6.
+        // Each edge is shared by exactly two faces. Its edge-diagonal cell is
+        // one of the twelve diagonal occupancy samples.
+        private static readonly byte[] EdgeFaceA =
+            { 3, 3, 2, 2, 1, 0, 1, 0, 1, 0, 1, 0 };
+        private static readonly byte[] EdgeFaceB =
+            { 5, 4, 5, 4, 5, 5, 4, 4, 3, 3, 2, 2 };
+        private static readonly byte[] EdgeDiagonalBit =
+            { 17, 16, 15, 14, 13, 11, 12, 10, 9, 7, 8, 6 };
 
-        // Face order and corner order match ChunkMesher: +X, -X, +Y, -Y, +Z, -Z.
-        private static readonly int[][] FaceCornerIndices =
+        // The edge's local bit position in the four-edge profile for each face.
+        private static readonly byte[] EdgeFaceALocalBit =
+            { 0, 2, 2, 0, 2, 0, 0, 2, 3, 3, 1, 1 };
+        private static readonly byte[] EdgeFaceBLocalBit =
+            { 3, 3, 1, 1, 0, 2, 2, 0, 3, 1, 3, 1 };
+
+        // Face order matches ChunkMesher: +X, -X, +Y, -Y, +Z, -Z.
+        // Each four-bit profile follows that face's perimeter edge order.
+        private static readonly byte[][] FaceEdgeIndices =
         {
-            new[] { 1, 5, 6, 2 },
-            new[] { 3, 7, 4, 0 },
-            new[] { 7, 6, 5, 4 },
-            new[] { 0, 1, 2, 3 },
-            new[] { 2, 6, 7, 3 },
-            new[] { 0, 4, 5, 1 }
+            new byte[] { 5, 11, 7, 9 },
+            new byte[] { 6, 10, 4, 8 },
+            new byte[] { 3, 11, 2, 10 },
+            new byte[] { 0, 9, 1, 8 },
+            new byte[] { 7, 3, 6, 1 },
+            new byte[] { 4, 2, 5, 0 }
         };
 
 private static readonly byte[] FaceProfileCombinationToHammerState =
@@ -73,9 +77,11 @@ private static readonly byte[] FaceProfileCombinationToHammerState =
         };
 
         /// <summary>
-        /// One four-bit corner-transition profile per cube face. Bits follow that
-        /// face's FaceCornerIndices order. A valid cube corner has the same value
-        /// on all three faces that meet there.
+        /// Four-bit transition-edge profile for each cube face. A face whose
+        /// direct neighbor is Air must have profile zero: it remains a full quad.
+        /// A solid-facing face can request a transition along an edge when the
+        /// edge-diagonal voxel outside that face is Air. Both faces sharing that
+        /// cube edge must request the same transition.
         /// </summary>
         public readonly struct VoxelFaceProfiles
         {
@@ -98,12 +104,26 @@ private static readonly byte[] FaceProfileCombinationToHammerState =
                 PositiveZ = (byte)(positiveZ & 0x0F);
                 NegativeZ = (byte)(negativeZ & 0x0F);
             }
+
+            public byte GetProfile(int face)
+            {
+                switch (face)
+                {
+                    case 0: return PositiveX;
+                    case 1: return NegativeX;
+                    case 2: return PositiveY;
+                    case 3: return NegativeY;
+                    case 4: return PositiveZ;
+                    case 5: return NegativeZ;
+                    default: throw new ArgumentOutOfRangeException(nameof(face));
+                }
+            }
         }
 
-        // Precompute all six-face projections so classification allocates nothing.
-        private static readonly VoxelFaceProfiles[] FaceProfileLookup =
-            BuildFaceProfileLookup();
-
+        /// <summary>
+        /// Coordinates are local voxel coordinates -1 through 16. The halo
+        /// covers every face and edge-diagonal neighbor at chunk boundaries.
+        /// </summary>
         public static int GetOccupancyIndex(int localX, int localY, int localZ)
         {
             int x = localX + 1;
@@ -112,29 +132,34 @@ private static readonly byte[] FaceProfileCombinationToHammerState =
             return x + z * OccupancyGridSize + y * OccupancyGridSize * OccupancyGridSize;
         }
 
+        /// <summary>
+        /// Build the six face profiles directly from occupancy. If neighboring
+        /// faces disagree about an edge transition, the returned profiles expose
+        /// that disagreement and the resolver rejects the combination.
+        /// </summary>
         public static VoxelFaceProfiles BuildFaceProfiles(
             byte[] occupancy, int x, int y, int z)
         {
             ValidateOccupancy(occupancy);
             uint neighborhood = BuildNeighborhoodSignature(occupancy, x, y, z);
-            byte transitions = BuildCornerTransitionMask(neighborhood);
-            return FaceProfileLookup[transitions];
+            BuildFaceProfiles(neighborhood, out VoxelFaceProfiles profiles, out _);
+            return profiles;
         }
 
+        /// <summary>
+        /// Resolve one solid voxel. The six face neighbors are read first; most
+        /// interior or unsupported cells stop there. Only a supported floor or
+        /// ceiling candidate reads the twelve edge-diagonal neighbors.
+        /// </summary>
         public static VoxelHammerState ResolveHammerStateFromFaceProfiles(
             byte[] occupancy, int x, int y, int z)
         {
             ValidateOccupancy(occupancy);
             int center = GetOccupancyIndex(x, y, z);
-
-            // Stage one: read only the six direct face neighbors. Most solid
-            // interior cells, isolated cells, and unsupported layouts stop here.
             byte faceNeighbors = BuildFaceNeighborMask(occupancy, center);
             if (!IsFaceNeighborhoodCandidate(faceNeighbors))
                 return VoxelHammerState.FullBlock;
 
-            // Stage two: only a supported surface-transition candidate needs the
-            // twelve edge-diagonal samples to choose its triangular face profiles.
             uint neighborhood = faceNeighbors;
             for (int bit = 6; bit < NeighborOffsets.Length; bit++)
             {
@@ -142,58 +167,167 @@ private static readonly byte[] FaceProfileCombinationToHammerState =
                     neighborhood |= 1u << bit;
             }
 
-            byte transitions = BuildCornerTransitionMask(neighborhood);
-            VoxelFaceProfiles profiles = FaceProfileLookup[transitions];
-            return ResolveFaceProfiles(neighborhood, profiles);
+            if (!BuildFaceProfiles(
+                    neighborhood,
+                    out VoxelFaceProfiles profiles,
+                    out ushort transitioningEdges))
+                return VoxelHammerState.FullBlock;
+
+            return ResolveFaceProfiles(faceNeighbors, profiles, transitioningEdges);
         }
 
-        private static VoxelFaceProfiles[] BuildFaceProfileLookup()
+        private static bool BuildFaceProfiles(
+            uint neighborhood,
+            out VoxelFaceProfiles profiles,
+            out ushort transitioningEdges)
         {
-            var profiles = new VoxelFaceProfiles[256];
-            for (int cornerMask = 0; cornerMask < profiles.Length; cornerMask++)
+            byte positiveX = 0;
+            byte negativeX = 0;
+            byte positiveY = 0;
+            byte negativeY = 0;
+            byte positiveZ = 0;
+            byte negativeZ = 0;
+            transitioningEdges = 0;
+            bool consistent = true;
+
+            for (int edge = 0; edge < EdgeFaceA.Length; edge++)
             {
-                profiles[cornerMask] = new VoxelFaceProfiles(
-                    BuildFaceProfile((byte)cornerMask, 0),
-                    BuildFaceProfile((byte)cornerMask, 1),
-                    BuildFaceProfile((byte)cornerMask, 2),
-                    BuildFaceProfile((byte)cornerMask, 3),
-                    BuildFaceProfile((byte)cornerMask, 4),
-                    BuildFaceProfile((byte)cornerMask, 5));
+                int faceA = EdgeFaceA[edge];
+                int faceB = EdgeFaceB[edge];
+                bool faceASolid = (neighborhood & (1u << faceA)) != 0;
+                bool faceBSolid = (neighborhood & (1u << faceB)) != 0;
+                bool diagonalAir =
+                    (neighborhood & (1u << EdgeDiagonalBit[edge])) == 0;
+
+                // A solid-facing face requests a transition at this edge when
+                // the edge-diagonal cell is Air. An Air-facing face always asks
+                // for a full quad, so it cannot request a triangular cut here.
+                bool requestA = faceASolid && diagonalAir;
+                bool requestB = faceBSolid && diagonalAir;
+                if (requestA != requestB)
+                {
+                    consistent = false;
+                    continue;
+                }
+
+                if (!requestA)
+                    continue;
+
+                transitioningEdges |= (ushort)(1 << edge);
+                SetFaceProfileBit(
+                    faceA, EdgeFaceALocalBit[edge],
+                    ref positiveX, ref negativeX,
+                    ref positiveY, ref negativeY,
+                    ref positiveZ, ref negativeZ);
+                SetFaceProfileBit(
+                    faceB, EdgeFaceBLocalBit[edge],
+                    ref positiveX, ref negativeX,
+                    ref positiveY, ref negativeY,
+                    ref positiveZ, ref negativeZ);
             }
-            return profiles;
+
+            profiles = new VoxelFaceProfiles(
+                positiveX, negativeX, positiveY,
+                negativeY, positiveZ, negativeZ);
+            return consistent;
         }
 
-        private static byte BuildFaceProfile(byte cornerMask, int face)
+        private static void SetFaceProfileBit(
+            int face, int localBit,
+            ref byte positiveX, ref byte negativeX,
+            ref byte positiveY, ref byte negativeY,
+            ref byte positiveZ, ref byte negativeZ)
         {
-            int[] corners = FaceCornerIndices[face];
-            byte profile = 0;
-            for (int localCorner = 0; localCorner < 4; localCorner++)
+            byte bit = (byte)(1 << localBit);
+            switch (face)
             {
-                if ((cornerMask & (1 << corners[localCorner])) != 0)
-                    profile |= (byte)(1 << localCorner);
+                case 0: positiveX |= bit; break;
+                case 1: negativeX |= bit; break;
+                case 2: positiveY |= bit; break;
+                case 3: negativeY |= bit; break;
+                case 4: positiveZ |= bit; break;
+                case 5: negativeZ |= bit; break;
             }
-            return profile;
         }
 
-        private static void ValidateOccupancy(byte[] occupancy)
+        private static bool IsFaceNeighborhoodCandidate(byte faceNeighbors)
         {
-            if (occupancy == null || occupancy.Length < OccupancySampleCount)
-                throw new ArgumentException(
-                    "The occupancy halo must contain 18x18x18 samples.",
-                    nameof(occupancy));
+            if (faceNeighbors == 0 || faceNeighbors == 0x3F)
+                return false;
+
+            bool floorFacing =
+                (faceNeighbors & (1 << 3)) != 0 &&
+                (faceNeighbors & (1 << 2)) == 0;
+            bool ceilingFacing =
+                (faceNeighbors & (1 << 2)) != 0 &&
+                (faceNeighbors & (1 << 3)) == 0;
+            if (!floorFacing && !ceilingFacing)
+                return false;
+
+            // A vertical transition edge is shared by one X face and one Z
+            // face. At least one solid neighbor on each axis is required.
+            bool hasSolidX = (faceNeighbors & 0x03) != 0;
+            bool hasSolidZ = (faceNeighbors & 0x30) != 0;
+            return hasSolidX && hasSolidZ;
         }
 
-        private static uint BuildNeighborhoodSignature(
-            byte[] occupancy, int x, int y, int z)
+        private static VoxelHammerState ResolveFaceProfiles(
+            byte faceNeighbors,
+            VoxelFaceProfiles profiles,
+            ushort transitioningEdges)
         {
-            int center = GetOccupancyIndex(x, y, z);
-            uint signature = 0u;
-            for (int bit = 0; bit < NeighborOffsets.Length; bit++)
+            bool floorFacing =
+                (faceNeighbors & (1 << 3)) != 0 &&
+                (faceNeighbors & (1 << 2)) == 0;
+            bool ceilingFacing =
+                (faceNeighbors & (1 << 2)) != 0 &&
+                (faceNeighbors & (1 << 3)) == 0;
+            if (!floorFacing && !ceilingFacing)
+                return VoxelHammerState.FullBlock;
+
+            // Confirm that both incident faces carry the same profile bit for
+            // every cube edge. This keeps the six face profiles watertight.
+            for (int edge = 0; edge < EdgeFaceA.Length; edge++)
             {
-                if (occupancy[center + NeighborOffsets[bit]] != 0)
-                    signature |= 1u << bit;
+                bool profileA =
+                    (profiles.GetProfile(EdgeFaceA[edge]) &
+                     (1 << EdgeFaceALocalBit[edge])) != 0;
+                bool profileB =
+                    (profiles.GetProfile(EdgeFaceB[edge]) &
+                     (1 << EdgeFaceBLocalBit[edge])) != 0;
+                if (profileA != profileB)
+                    return VoxelHammerState.FullBlock;
             }
-            return signature;
+
+            // Existing generated packed shapes collapse only the four vertical
+            // cube edges 0-4, 1-5, 2-6, and 3-7. Any horizontal-edge request
+            // (top/bottom perimeter) is unsupported and safely stays FullBlock.
+            const ushort verticalEdgeMask =
+                (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7);
+            if ((transitioningEdges & ~verticalEdgeMask) != 0)
+                return VoxelHammerState.FullBlock;
+
+            // Edge IDs map to the surface-corner order SW, SE, NE, NW:
+            // edge 0-4 -> SW, 1-5 -> SE, 2-6 -> NE, 3-7 -> NW.
+            byte surfaceProfile = 0;
+            if ((transitioningEdges & (1 << 4)) != 0) surfaceProfile |= 1 << 0;
+            if ((transitioningEdges & (1 << 5)) != 0) surfaceProfile |= 1 << 1;
+            if ((transitioningEdges & (1 << 7)) != 0) surfaceProfile |= 1 << 2;
+            if ((transitioningEdges & (1 << 6)) != 0) surfaceProfile |= 1 << 3;
+
+            int count = CountSetBits(surfaceProfile);
+            if (count < 1 || count > 3)
+                return VoxelHammerState.FullBlock;
+
+            byte lookupIndex = floorFacing
+                ? (byte)(surfaceProfile << 4)
+                : surfaceProfile;
+            VoxelHammerState state =
+                (VoxelHammerState)FaceProfileCombinationToHammerState[lookupIndex];
+
+            // Unsupported patterns, including opposite-only and unconnected
+            // transitions, remain FullBlock through the baked lookup.
+            return state;
         }
 
         private static byte BuildFaceNeighborMask(byte[] occupancy, int center)
@@ -207,118 +341,24 @@ private static readonly byte[] FaceProfileCombinationToHammerState =
             return mask;
         }
 
-        private static bool IsFaceNeighborhoodCandidate(byte faceNeighbors)
+        private static uint BuildNeighborhoodSignature(byte[] occupancy, int x, int y, int z)
         {
-            if (faceNeighbors == 0 || faceNeighbors == 0x3F)
-                return false;
-
-            int horizontalSupportCount =
-                CountSetBits((uint)(faceNeighbors & 0x33));
-            if (horizontalSupportCount == 0 || horizontalSupportCount == 4)
-                return false;
-
-            bool floorFacing =
-                (faceNeighbors & (1 << 3)) != 0 &&
-                (faceNeighbors & (1 << 2)) == 0;
-            bool ceilingFacing =
-                (faceNeighbors & (1 << 2)) != 0 &&
-                (faceNeighbors & (1 << 3)) == 0;
-            return floorFacing || ceilingFacing;
-        }
-
-        private static byte BuildCornerTransitionMask(uint neighborhood)
-        {
-            byte mask = 0;
-            for (int corner = 0; corner < CornerNeighborhoodMasks.Length; corner++)
+            int center = GetOccupancyIndex(x, y, z);
+            uint signature = BuildFaceNeighborMask(occupancy, center);
+            for (int bit = 6; bit < NeighborOffsets.Length; bit++)
             {
-                // At least five of the six known face/edge neighbors must be air.
-                // The omitted corner-diagonal cell cannot create a false positive.
-                uint nearbySolid = neighborhood & CornerNeighborhoodMasks[corner];
-                if (CountSetBits(nearbySolid) <= 1)
-                    mask |= (byte)(1 << corner);
+                if (occupancy[center + NeighborOffsets[bit]] != 0)
+                    signature |= 1u << bit;
             }
-            return mask;
+            return signature;
         }
 
-        private static VoxelHammerState ResolveFaceProfiles(
-            uint neighborhood, VoxelFaceProfiles profiles)
+        private static void ValidateOccupancy(byte[] occupancy)
         {
-            byte faceNeighbors = (byte)(neighborhood & 0x3F);
-
-            // No face-adjacent support means an isolated block: keep all six
-            // faces as a normal FullBlock rather than interpreting air as a cut.
-            if (faceNeighbors == 0 || faceNeighbors == 0x3F)
-                return VoxelHammerState.FullBlock;
-
-            // A directional horizontal transition needs both solid and air faces.
-            int horizontalSupportCount =
-                CountSetBits((uint)(faceNeighbors & 0x33));
-            if (horizontalSupportCount == 0 || horizontalSupportCount == 4)
-                return VoxelHammerState.FullBlock;
-
-            // The top face stores corners in reverse ring order (NW, NE, SE, SW).
-            byte topProfile = ReverseNibble(profiles.PositiveY);
-            byte bottomProfile = profiles.NegativeY;
-
-            bool floorFacing =
-                (faceNeighbors & (1 << 3)) != 0 && // -Y solid support
-                (faceNeighbors & (1 << 2)) == 0;  // +Y exposed air
-            bool ceilingFacing =
-                (faceNeighbors & (1 << 2)) != 0 && // +Y solid support
-                (faceNeighbors & (1 << 3)) == 0;  // -Y exposed air
-
-            if (floorFacing)
-            {
-                if (bottomProfile != 0 || !IsSupportedSurfaceProfile(topProfile))
-                    return VoxelHammerState.FullBlock;
-
-                byte combination = (byte)(topProfile << 4);
-                if (!ProfilesMatch(profiles, FaceProfileLookup[combination]))
-                    return VoxelHammerState.FullBlock;
-
-                return (VoxelHammerState)FaceProfileCombinationToHammerState[combination];
-            }
-
-            if (ceilingFacing)
-            {
-                if (topProfile != 0 || !IsSupportedSurfaceProfile(bottomProfile))
-                    return VoxelHammerState.FullBlock;
-
-                byte combination = bottomProfile;
-                if (!ProfilesMatch(profiles, FaceProfileLookup[combination]))
-                    return VoxelHammerState.FullBlock;
-
-                return (VoxelHammerState)FaceProfileCombinationToHammerState[combination];
-            }
-
-            return VoxelHammerState.FullBlock;
-        }
-
-        private static bool ProfilesMatch(
-            VoxelFaceProfiles actual, VoxelFaceProfiles expected)
-        {
-            return actual.PositiveX == expected.PositiveX &&
-                   actual.NegativeX == expected.NegativeX &&
-                   actual.PositiveY == expected.PositiveY &&
-                   actual.NegativeY == expected.NegativeY &&
-                   actual.PositiveZ == expected.PositiveZ &&
-                   actual.NegativeZ == expected.NegativeZ;
-        }
-
-        private static bool IsSupportedSurfaceProfile(byte profile)
-        {
-            int count = CountSetBits(profile);
-            return count >= 1 && count <= 3;
-        }
-
-        private static byte ReverseNibble(byte value)
-        {
-            value &= 0x0F;
-            return (byte)(
-                ((value & 0x01) << 3) |
-                ((value & 0x02) << 1) |
-                ((value & 0x04) >> 1) |
-                ((value & 0x08) >> 3));
+            if (occupancy == null || occupancy.Length < OccupancySampleCount)
+                throw new ArgumentException(
+                    "The occupancy halo must contain 18x18x18 samples.",
+                    nameof(occupancy));
         }
 
         private static int CountSetBits(uint value)
