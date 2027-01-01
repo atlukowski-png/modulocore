@@ -153,6 +153,20 @@ namespace Reclaim.VoxelWorld
             new Vector3Int(0, 0, 1), new Vector3Int(-1, 0, 0),
             Vector3Int.up, Vector3Int.down
         };
+        private readonly HashSet<Vector3Int> _hammerEditBaseTargetsScratch =
+            new HashSet<Vector3Int>(16);
+        private readonly HashSet<Vector3Int> _hammerEditTargetsScratch =
+            new HashSet<Vector3Int>(128);
+        private readonly HashSet<Vector3Int> _hammerEditQueryScratch =
+            new HashSet<Vector3Int>(256);
+        private readonly Dictionary<Vector3Int, VoxelType> _hammerEditVoxelScratch =
+            new Dictionary<Vector3Int, VoxelType>(256);
+        private readonly Dictionary<Vector3Int, VoxelHammerState> _hammerEditBaseStateScratch =
+            new Dictionary<Vector3Int, VoxelHammerState>(256);
+        private readonly Dictionary<Vector3Int, VoxelHammerState> _hammerEditCandidateStateScratch =
+            new Dictionary<Vector3Int, VoxelHammerState>(128);
+        private readonly Dictionary<Vector3Int, VoxelHammerState> _hammerEditFinalStateScratch =
+            new Dictionary<Vector3Int, VoxelHammerState>(128);
         private Comparison<Vector3Int> _chunkLoadComparison;
 
         private PerlinTerrainGenerator _terrain;
@@ -676,8 +690,262 @@ namespace Reclaim.VoxelWorld
             if (local.z == VoxelConstants.ChunkSize - 1) MarkChunkDirty(chunkCoordinate + new Vector3Int(0, 0, 1));
             RefreshDistantSurfaceOverride(worldPosition.x, worldPosition.z);
             MarkDistantTileDirtyForChunk(chunkCoordinate);
+
+            // Placement, mining, explosions, and other voxel edits can create or
+            // destroy the local occupancy patterns used by the procedural hammer.
+            // Rebuild affected shapes before notifying systems about the edit.
+            RehammerEditedNeighborhood(worldPosition);
+
             VoxelChanged?.Invoke(worldPosition, previousType, type);
             return true;
+        }
+
+        /// <summary>
+        /// Reclassifies the cells whose occupancy rules or triangular-face exposure
+        /// can change after one voxel edit. This uses original voxel occupancy and
+        /// applies all rollback decisions together, just like fresh chunk generation.
+        /// </summary>
+        private void RehammerEditedNeighborhood(Vector3Int changedPosition)
+        {
+            HashSet<Vector3Int> baseTargets = _hammerEditBaseTargetsScratch;
+            HashSet<Vector3Int> targets = _hammerEditTargetsScratch;
+            HashSet<Vector3Int> queries = _hammerEditQueryScratch;
+            Dictionary<Vector3Int, VoxelType> voxelCache = _hammerEditVoxelScratch;
+            Dictionary<Vector3Int, VoxelHammerState> baseStates = _hammerEditBaseStateScratch;
+            Dictionary<Vector3Int, VoxelHammerState> candidateStates =
+                _hammerEditCandidateStateScratch;
+            Dictionary<Vector3Int, VoxelHammerState> finalStates =
+                _hammerEditFinalStateScratch;
+
+            baseTargets.Clear();
+            targets.Clear();
+            queries.Clear();
+            voxelCache.Clear();
+            baseStates.Clear();
+            candidateStates.Clear();
+            finalStates.Clear();
+
+            // The classifier reads the changed cell itself, its vertical pair,
+            // four cardinal neighbors, and four horizontal diagonal neighbors.
+            for (int dz = -1; dz <= 1; dz++)
+            for (int dx = -1; dx <= 1; dx++)
+                baseTargets.Add(changedPosition + new Vector3Int(dx, 0, dz));
+            baseTargets.Add(changedPosition + Vector3Int.up);
+            baseTargets.Add(changedPosition + Vector3Int.down);
+
+            // A changed base shape can alter the exposure rollback of each
+            // face-adjacent voxel. Include that one-ring as well.
+            foreach (Vector3Int position in baseTargets)
+            {
+                targets.Add(position);
+                for (int i = 0; i < HammerExposureDirections.Length; i++)
+                    targets.Add(position + HammerExposureDirections[i]);
+            }
+
+            // Every target's six face neighbors are needed for the triangle
+            // coverage test. Its above cell is needed for the point-triangle
+            // support exception used by the base-state classifier.
+            foreach (Vector3Int position in targets)
+            {
+                queries.Add(position);
+                queries.Add(position + Vector3Int.up);
+                for (int i = 0; i < HammerExposureDirections.Length; i++)
+                    queries.Add(position + HammerExposureDirections[i]);
+            }
+
+            Func<Vector3Int, VoxelType> sampleWorldVoxel =
+                position => SampleWorldVoxelForHammerEdit(position, voxelCache);
+
+            // First compute unmodified base states for the complete query set.
+            // Neighbor comparisons must not read states after exposure rollback.
+            foreach (Vector3Int position in queries)
+            {
+                VoxelType voxel = sampleWorldVoxel(position);
+                VoxelHammerState state = VoxelConstants.IsSolid(voxel)
+                    ? VoxelHammerClassifier.ClassifyBaseState(position, sampleWorldVoxel)
+                    : VoxelHammerState.FullBlock;
+                baseStates[position] = state;
+            }
+
+            // Apply the same point-triangle support exception as chunk generation.
+            // An upper tetrahedron only contacts three corners, so a solid voxel
+            // directly below it can still form an inner-corner notch.
+            foreach (Vector3Int position in targets)
+            {
+                VoxelHammerState state = baseStates[position];
+                if (state == VoxelHammerState.FullBlock &&
+                    VoxelConstants.IsSolid(sampleWorldVoxel(position + Vector3Int.down)) &&
+                    VoxelConstants.IsSolid(sampleWorldVoxel(position + Vector3Int.up)) &&
+                    baseStates.TryGetValue(
+                        position + Vector3Int.up, out VoxelHammerState aboveState) &&
+                    VoxelHammerClassifier.IsPointTriangleState(aboveState) &&
+                    VoxelHammerClassifier.TryClassifyInnerCorner(
+                        position, sampleWorldVoxel, false,
+                        out VoxelHammerState innerState))
+                {
+                    state = innerState;
+                }
+
+                candidateStates[position] = state;
+            }
+
+            // Determine every exposure rollback from the same candidate field.
+            // The final states are written only after this pass is complete.
+            foreach (Vector3Int position in targets)
+            {
+                VoxelHammerState state = candidateStates[position];
+                if (!VoxelConstants.IsSolid(sampleWorldVoxel(position)) ||
+                    state == VoxelHammerState.FullBlock)
+                {
+                    finalStates[position] = VoxelHammerState.FullBlock;
+                    continue;
+                }
+
+                Vector3Int surfaceDirection =
+                    VoxelHammerClassifier.IsCeilingFacing(state)
+                        ? Vector3Int.down
+                        : Vector3Int.up;
+                bool rollback = false;
+
+                for (int faceIndex = 0;
+                     faceIndex < HammerExposureDirections.Length;
+                     faceIndex++)
+                {
+                    Vector3Int direction = HammerExposureDirections[faceIndex];
+                    if (direction == surfaceDirection)
+                        continue;
+
+                    byte ownFace =
+                        VoxelHammerClassifier.GetFaceCornerMask(state, direction);
+                    if (VoxelHammerClassifier.CountFaceCorners(ownFace) != 3)
+                        continue;
+
+                    Vector3Int neighborPosition = position + direction;
+                    Vector3Int neighborChunk = WorldToChunkCoordinate(neighborPosition);
+
+                    // Match chunk generation: an unloaded saved chunk is unknown,
+                    // so do not assume that it supplies coverage for a triangle.
+                    if (!_chunks.ContainsKey(neighborChunk) &&
+                        _saveStore != null && _saveStore.HasChunk(neighborChunk))
+                    {
+                        rollback = true;
+                        break;
+                    }
+
+                    if (!VoxelConstants.IsSolid(sampleWorldVoxel(neighborPosition)))
+                    {
+                        rollback = true;
+                        break;
+                    }
+
+                    VoxelHammerState neighborState;
+                    if (candidateStates.TryGetValue(
+                            neighborPosition, out VoxelHammerState candidateNeighbor))
+                    {
+                        neighborState = candidateNeighbor;
+                    }
+                    else if (_chunks.TryGetValue(
+                                 neighborChunk, out ChunkData neighborChunkData) &&
+                             (_chunksWithSavedData.Contains(neighborChunk) ||
+                              _modifiedChunks.Contains(neighborChunk)))
+                    {
+                        Vector3Int neighborLocal =
+                            WorldToLocalCoordinate(neighborPosition, neighborChunk);
+                        neighborState = neighborChunkData.GetHammerState(
+                            neighborLocal.x, neighborLocal.y, neighborLocal.z);
+                    }
+                    else if (!baseStates.TryGetValue(
+                                 neighborPosition, out neighborState))
+                    {
+                        neighborState = VoxelHammerClassifier.ClassifyBaseState(
+                            neighborPosition, sampleWorldVoxel);
+                    }
+
+                    Vector3Int oppositeDirection = new Vector3Int(
+                        -direction.x, -direction.y, -direction.z);
+                    byte neighborFace =
+                        VoxelHammerClassifier.GetFaceCornerMask(
+                            neighborState, oppositeDirection);
+                    if ((ownFace & neighborFace) != ownFace)
+                    {
+                        rollback = true;
+                        break;
+                    }
+                }
+
+                finalStates[position] = rollback
+                    ? VoxelHammerState.FullBlock
+                    : state;
+            }
+
+            // Commit all changed hammer states together. Mark each affected chunk
+            // modified so its new geometry is included in the next save snapshot.
+            foreach (KeyValuePair<Vector3Int, VoxelHammerState> entry in finalStates)
+            {
+                Vector3Int position = entry.Key;
+                Vector3Int chunkCoordinate = WorldToChunkCoordinate(position);
+                if (!_chunks.TryGetValue(chunkCoordinate, out ChunkData chunk))
+                    continue;
+
+                Vector3Int local = WorldToLocalCoordinate(position, chunkCoordinate);
+                if (!VoxelConstants.IsSolid(chunk.Get(local.x, local.y, local.z)) ||
+                    !chunk.SetHammerState(
+                        local.x, local.y, local.z, entry.Value))
+                    continue;
+
+                _modifiedChunks.Add(chunkCoordinate);
+                MarkChunkDirty(chunkCoordinate);
+                if (local.x == 0)
+                    MarkChunkDirty(chunkCoordinate + Vector3Int.left);
+                if (local.x == VoxelConstants.ChunkSize - 1)
+                    MarkChunkDirty(chunkCoordinate + Vector3Int.right);
+                if (local.y == 0)
+                    MarkChunkDirty(chunkCoordinate + Vector3Int.down);
+                if (local.y == VoxelConstants.ChunkSize - 1)
+                    MarkChunkDirty(chunkCoordinate + Vector3Int.up);
+                if (local.z == 0)
+                    MarkChunkDirty(chunkCoordinate + new Vector3Int(0, 0, -1));
+                if (local.z == VoxelConstants.ChunkSize - 1)
+                    MarkChunkDirty(chunkCoordinate + new Vector3Int(0, 0, 1));
+            }
+        }
+
+        /// <summary>
+        /// Samples current loaded occupancy, saved-but-unloaded chunks conservatively
+        /// as solid, and otherwise the deterministic procedural terrain.
+        /// </summary>
+        private VoxelType SampleWorldVoxelForHammerEdit(
+            Vector3Int worldPosition,
+            Dictionary<Vector3Int, VoxelType> cache)
+        {
+            if (cache.TryGetValue(worldPosition, out VoxelType cached))
+                return cached;
+
+            Vector3Int chunkCoordinate = WorldToChunkCoordinate(worldPosition);
+            VoxelType sampled;
+            if (_chunks.TryGetValue(chunkCoordinate, out ChunkData chunk))
+            {
+                Vector3Int local = WorldToLocalCoordinate(worldPosition, chunkCoordinate);
+                sampled = chunk.Get(local.x, local.y, local.z);
+            }
+            else if (_saveStore != null && _saveStore.HasChunk(chunkCoordinate))
+            {
+                sampled = VoxelType.NaturalStone;
+            }
+            else if (_terrain != null)
+            {
+                ColumnProfile profile =
+                    GetCachedColumnProfile(worldPosition.x, worldPosition.z);
+                sampled = _terrain.SampleAtColumnProfile(
+                    worldPosition.x, worldPosition.y, worldPosition.z, profile);
+            }
+            else
+            {
+                sampled = VoxelType.Air;
+            }
+
+            cache.Add(worldPosition, sampled);
+            return sampled;
         }
 
         public bool TrySetHammerState(Vector3Int worldPosition, VoxelHammerState state)
