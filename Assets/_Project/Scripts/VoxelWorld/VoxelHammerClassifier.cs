@@ -187,14 +187,17 @@ namespace Reclaim.VoxelWorld
         {
             // Ramp enum directions describe the high edge in Unity's +Z North
             // convention. The reference's open side is the opposite edge.
+            // Floor ramps rise away from the open side. A ceiling ramp is
+            // the vertical inverse: its underside rises toward the open side,
+            // so its high-edge enum direction is the opposite of the floor state.
             if (openSide == North)
-                return ceiling ? VoxelHammerState.RampCeilingNorth : VoxelHammerState.RampNorth;
+                return ceiling ? VoxelHammerState.RampCeilingSouth : VoxelHammerState.RampNorth;
             if (openSide == East)
-                return ceiling ? VoxelHammerState.RampCeilingWest : VoxelHammerState.RampWest;
+                return ceiling ? VoxelHammerState.RampCeilingEast : VoxelHammerState.RampWest;
             if (openSide == South)
-                return ceiling ? VoxelHammerState.RampCeilingSouth : VoxelHammerState.RampSouth;
+                return ceiling ? VoxelHammerState.RampCeilingNorth : VoxelHammerState.RampSouth;
             if (openSide == West)
-                return ceiling ? VoxelHammerState.RampCeilingEast : VoxelHammerState.RampEast;
+                return ceiling ? VoxelHammerState.RampCeilingWest : VoxelHammerState.RampEast;
             return VoxelHammerState.FullBlock;
         }
 
@@ -358,10 +361,12 @@ namespace Reclaim.VoxelWorld
                 case VoxelHammerState.RampEast: kind = RuleShapeKind.Wedge; first = West; second = default; return true;
                 case VoxelHammerState.RampSouth: kind = RuleShapeKind.Wedge; first = South; second = default; return true;
                 case VoxelHammerState.RampWest: kind = RuleShapeKind.Wedge; first = East; second = default; return true;
-                case VoxelHammerState.RampCeilingNorth: kind = RuleShapeKind.Wedge; first = North; second = default; ceiling = true; return true;
-                case VoxelHammerState.RampCeilingEast: kind = RuleShapeKind.Wedge; first = West; second = default; ceiling = true; return true;
-                case VoxelHammerState.RampCeilingSouth: kind = RuleShapeKind.Wedge; first = South; second = default; ceiling = true; return true;
-                case VoxelHammerState.RampCeilingWest: kind = RuleShapeKind.Wedge; first = East; second = default; ceiling = true; return true;
+                // Ceiling ramp geometry collapses its bottom edge on the
+                // enum's high-edge side, so its face mask uses that same side.
+                case VoxelHammerState.RampCeilingNorth: kind = RuleShapeKind.Wedge; first = South; second = default; ceiling = true; return true;
+                case VoxelHammerState.RampCeilingEast: kind = RuleShapeKind.Wedge; first = East; second = default; ceiling = true; return true;
+                case VoxelHammerState.RampCeilingSouth: kind = RuleShapeKind.Wedge; first = North; second = default; ceiling = true; return true;
+                case VoxelHammerState.RampCeilingWest: kind = RuleShapeKind.Wedge; first = West; second = default; ceiling = true; return true;
 
                 // Unity enum suffixes use North=+Z; the rule directions use North=-Z.
                 case VoxelHammerState.RampInnerNorthEast: kind = RuleShapeKind.InnerCorner; first = South; second = East; return true;
