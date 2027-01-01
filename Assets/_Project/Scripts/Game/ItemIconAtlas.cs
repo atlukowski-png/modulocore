@@ -85,7 +85,7 @@ namespace Reclaim.Game
             camera.targetTexture = _renderTexture;
 
             for (int value = (int)ItemKind.StoneBlock;
-                 value <= (int)ItemKind.SmelterBlock; value++)
+                 value <= (int)ItemKind.WaterBucket; value++)
             {
                 ItemKind item = (ItemKind)value;
                 List<Material> temporaryMaterials;
@@ -189,6 +189,9 @@ namespace Reclaim.Game
                         new Vector3(0.11f, 0.40f, 0.11f),
                         Quaternion.Euler(0f, 0f, 42f), stick);
                     break;
+                case ItemKind.WaterBucket:
+                    BuildWaterBucket(root.transform, temporaryMaterials);
+                    break;
             }
 
             return root;
@@ -252,6 +255,35 @@ namespace Reclaim.Game
                 AddCube(root,"Ingot chute",new Vector3(0f,-0.19f,0.39f),new Vector3(0.43f,0.16f,0.22f),iron);
                 AddCylinder(root,"Orange output",new Vector3(0f,-0.12f,0.49f),new Vector3(0.30f,0.09f,0.30f),Quaternion.Euler(90f,0f,0f),orange);
             }
+        }
+
+        private void BuildWaterBucket(Transform root, List<Material> materials)
+        {
+            Material steel = CreateMaterial(new Color(0.34f, 0.42f, 0.47f), materials);
+            Material darkSteel = CreateMaterial(new Color(0.12f, 0.17f, 0.20f), materials);
+            Material water = CreateMaterial(new Color(0.08f, 0.48f, 0.78f), materials);
+
+            AddCylinder(root, "Bucket body", new Vector3(0f, -0.10f, 0f),
+                new Vector3(0.62f, 0.58f, 0.62f), Quaternion.identity, steel);
+            AddCylinder(root, "Water surface", new Vector3(0f, 0.195f, 0f),
+                new Vector3(0.43f, 0.025f, 0.43f), Quaternion.identity, water);
+
+            // A dark rim and simple bail handle make the silhouette read as a bucket.
+            AddCube(root, "Front rim", new Vector3(0f, 0.205f, 0.285f),
+                new Vector3(0.56f, 0.055f, 0.055f), darkSteel);
+            AddCube(root, "Back rim", new Vector3(0f, 0.205f, -0.285f),
+                new Vector3(0.56f, 0.055f, 0.055f), darkSteel);
+            AddCube(root, "Left rim", new Vector3(-0.285f, 0.205f, 0f),
+                new Vector3(0.055f, 0.055f, 0.56f), darkSteel);
+            AddCube(root, "Right rim", new Vector3(0.285f, 0.205f, 0f),
+                new Vector3(0.055f, 0.055f, 0.56f), darkSteel);
+
+            AddCube(root, "Handle left", new Vector3(-0.29f, 0.32f, 0f),
+                new Vector3(0.045f, 0.32f, 0.045f), darkSteel);
+            AddCube(root, "Handle right", new Vector3(0.29f, 0.32f, 0f),
+                new Vector3(0.045f, 0.32f, 0.045f), darkSteel);
+            AddCube(root, "Handle grip", new Vector3(0f, 0.48f, 0f),
+                new Vector3(0.62f, 0.045f, 0.045f), darkSteel);
         }
 
         private void BuildPistol(Transform root, List<Material> materials)

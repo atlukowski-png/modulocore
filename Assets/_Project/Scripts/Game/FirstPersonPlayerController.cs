@@ -491,6 +491,12 @@ namespace Reclaim.Game
 
         private void TryPlaceSelectedBlock()
         {
+            if (_inventory != null && _inventory.SelectedItem == ItemKind.WaterBucket)
+            {
+                TryPourWaterFromBucket();
+                return;
+            }
+
             if (_inventory == null || _inventory.SelectedStack.IsEmpty ||
                 !ItemCatalog.TryGetVoxelType(_inventory.SelectedItem, out VoxelType voxel))
                 return;
@@ -529,6 +535,37 @@ namespace Reclaim.Game
 
             if (!_inventory.TryConsumeSelected(1))
                 _world.TrySetVoxel(targetPosition, VoxelType.Air);
+        }
+
+        private void TryPourWaterFromBucket()
+        {
+            if (_world == null || _viewCamera == null || !_world.IsReady)
+                return;
+
+            Ray ray = new Ray(_viewCamera.transform.position, _viewCamera.transform.forward);
+            if (!_world.RaycastVoxels(
+                ray, interactionReach,
+                out _, out Vector3Int targetPosition, out _, out _))
+                return;
+
+            if (!_world.IsChunkLoadedAt(targetPosition))
+                return;
+
+            // The raycast's previous-empty cell is directly beside the surface hit.
+            // Allow an existing partial water cell to be topped up, but never overwrite
+            // a solid voxel (including a shaped voxel containing liquid in its free volume).
+            VoxelType targetType = _world.GetVoxel(targetPosition);
+            if (targetType != VoxelType.Air && targetType != VoxelType.Water)
+                return;
+
+            Bounds waterBounds = new Bounds(
+                targetPosition + Vector3.one * 0.5f, Vector3.one);
+            if (_characterController != null &&
+                _characterController.bounds.Intersects(waterBounds))
+                return;
+
+            // Water is stored independently from inventory items, so the bucket is not consumed.
+            _world.TrySetVoxel(targetPosition, VoxelType.Water);
         }
 
         private void UpdatePlacementGhost()

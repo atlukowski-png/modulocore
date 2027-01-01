@@ -31,7 +31,8 @@ namespace Reclaim.Game
         MinerBlock = 21,
         ConveyorBeltBlock = 22,
         StorageContainerBlock = 23,
-        SmelterBlock = 24
+        SmelterBlock = 24,
+        WaterBucket = 25
     }
 
     [Serializable]
@@ -54,7 +55,9 @@ namespace Reclaim.Game
     public static class ItemCatalog
     {
         public static int GetStackLimit(ItemKind item) =>
-            item == ItemKind.Glock9mm ? 1 : (item == ItemKind.None ? 0 : 64);
+            item == ItemKind.Glock9mm || item == ItemKind.WaterBucket
+                ? 1
+                : (item == ItemKind.None ? 0 : 64);
 
         public static string GetDisplayName(ItemKind item)
         {
@@ -84,6 +87,7 @@ namespace Reclaim.Game
                 case ItemKind.ConveyorBeltBlock: return "Conveyor Belt";
                 case ItemKind.StorageContainerBlock: return "Storage Container";
                 case ItemKind.SmelterBlock: return "Smelter";
+                case ItemKind.WaterBucket: return "Water Bucket";
                 default: return "Empty";
             }
         }
@@ -116,6 +120,7 @@ namespace Reclaim.Game
                 case ItemKind.ConveyorBeltBlock: return "BELT";
                 case ItemKind.StorageContainerBlock: return "BOX";
                 case ItemKind.SmelterBlock: return "SMELT";
+                case ItemKind.WaterBucket: return "WATER";
                 default: return string.Empty;
             }
         }
@@ -148,6 +153,7 @@ namespace Reclaim.Game
                 case ItemKind.ConveyorBeltBlock: return new Color(0.10f, 0.12f, 0.13f);
                 case ItemKind.StorageContainerBlock: return new Color(0.32f, 0.39f, 0.42f);
                 case ItemKind.SmelterBlock: return new Color(0.38f, 0.30f, 0.25f);
+                case ItemKind.WaterBucket: return new Color(0.18f, 0.55f, 0.72f);
                 default: return Color.clear;
             }
         }
@@ -218,7 +224,7 @@ namespace Reclaim.Game
         public const int TotalSlotCount = StorageSlotCount + HotbarSlotCount;
         public const int HotbarStartIndex = StorageSlotCount;
 
-        private const int SaveVersion = 3;
+        private const int SaveVersion = 4;
         private readonly ItemStack[] _slots = new ItemStack[TotalSlotCount];
         private readonly ItemStack[] _crafting = new ItemStack[4];
 
@@ -614,6 +620,17 @@ namespace Reclaim.Game
                     AddItem(ItemKind.SmelterBlock, 2);
                     SaveNow();
                 }
+                if (data.version < 4)
+                {
+                    int remaining = AddItem(ItemKind.WaterBucket, 1);
+                    if (remaining > 0)
+                    {
+                        DroppedItemPickup.Spawn(
+                            ItemKind.WaterBucket, remaining,
+                            transform.position + Vector3.up, Vector3.up);
+                    }
+                    SaveNow();
+                }
 
                 return true;
             }
@@ -651,6 +668,7 @@ namespace Reclaim.Game
             AddItem(ItemKind.ConveyorBeltBlock, 24);
             AddItem(ItemKind.StorageContainerBlock, 4);
             AddItem(ItemKind.SmelterBlock, 2);
+            AddItem(ItemKind.WaterBucket, 1);
         }
 
         private void GiveFactoryStarterInventory()
