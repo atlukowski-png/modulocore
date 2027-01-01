@@ -181,10 +181,15 @@ namespace Reclaim.VoxelWorld
         /// </summary>
         public static byte GetKeptVertexMask(VoxelHammerState state)
         {
-            if (state == VoxelHammerState.FullBlock ||
-                state == VoxelHammerState.HalfSlabBottom ||
-                state == VoxelHammerState.HalfSlabTop)
+            if (state == VoxelHammerState.FullBlock)
                 return byte.MaxValue;
+
+            // Half slabs retain only the cube-corner ring on their outer side.
+            // Their side faces therefore cannot fully cover a three-corner face.
+            if (state == VoxelHammerState.HalfSlabBottom)
+                return 0x33; // bottom SW, SE, NE, NW
+            if (state == VoxelHammerState.HalfSlabTop)
+                return 0xCC; // top SW, SE, NE, NW
 
             if (VoxelHammerStateEncoding.IsPackedFloor(state) ||
                 VoxelHammerStateEncoding.IsPackedCeiling(state))
