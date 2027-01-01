@@ -55,6 +55,12 @@ namespace Reclaim.VoxelWorld
         [SerializeField, Min(1f)] private float autosaveIntervalSeconds = 25f;
         [SerializeField, Min(1)] private int maxChunkSavesPerFrame = 1;
 
+        [Header("Starter water (new terrain only)")]
+        [SerializeField] private bool seedStarterWaterNearSpawn = true;
+        [SerializeField, Min(1)] private int starterWaterRadius = 2;
+        [SerializeField, Min(0)] private int starterWaterOffsetX = 8;
+        [SerializeField] private int starterWaterOffsetZ;
+
         [Header("Cellular water simulation")]
         [SerializeField, Min(0.02f)] private float waterTickIntervalSeconds = 0.08f;
         [SerializeField, Min(1)] private int maxWaterCellUpdatesPerTick = 96;
@@ -1978,10 +1984,17 @@ namespace Reclaim.VoxelWorld
             VoxelWorldDiagnostics.RecordSnapshotRestoreMs(
                 VoxelWorldDiagnostics.ElapsedMilliseconds(snapshotRestoreTimer));
 
+            // Seed only unsaved procedural chunks. Existing saves and pending unload
+            // snapshots always win, so returning to a world never recreates the pond
+            // over a location the player has already edited.
+            bool seededStarterWater = !hasSavedData && SeedStarterWater(chunk, coordinate);
+
             VoxelWorldDiagnostics.RecordChunkGenerated(
                 VoxelWorldDiagnostics.ElapsedMilliseconds(chunkGenerationTimer));
             _knownEmptyChunkCoordinates.Remove(coordinate);
             _chunks.Add(coordinate, chunk);
+            if (seededStarterWater)
+                _modifiedChunks.Add(coordinate);
             _fluidSimulation?.OnChunkLoaded(chunk);
             if (hasSavedData)
                 _chunksWithSavedData.Add(coordinate);
@@ -2011,6 +2024,46 @@ namespace Reclaim.VoxelWorld
             MarkChunkDirty(coordinate + Vector3Int.down);
             MarkChunkDirty(coordinate + new Vector3Int(0, 0, -1));
             MarkChunkDirty(coordinate + new Vector3Int(0, 0, 1));
+        }
+
+        /// <summary>
+        /// Adds a small finite 5x5 starter pool near the protected spawn site.
+        /// Water is placed in the air cells just above the generated ground; the
+        /// normal active-cell solver takes over once the chunk is loaded.
+        /// </summary>
+        private bool SeedStarterWater(ChunkData chunk, Vector3Int chunkCoordinate)
+        {
+            if (!seedStarterWaterNearSpawn || chunk == null || _terrain == null)
+                return false;
+
+            int radius = Mathf.Clamp(starterWaterRadius, 1, 8);
+            int centerX = initialSpawnX + starterWaterOffsetX;
+            int centerZ = initialSpawnZ + starterWaterOffsetZ;
+            Vector3Int origin = chunk.WorldOrigin;
+            bool addedWater = false;
+
+            for (int dz = -radius; dz <= radius; dz++)
+            for (int dx = -radius; dx <= radius; dx++)
+            {
+                int worldX = centerX + dx;
+                int worldZ = centerZ + dz;
+                int worldY = _terrain.GetSurfaceHeight(worldX, worldZ) + 1;
+                Vector3Int waterPosition = new Vector3Int(worldX, worldY, worldZ);
+
+                if (WorldToChunkCoordinate(waterPosition) != chunkCoordinate)
+                    continue;
+
+                Vector3Int local = WorldToLocalCoordinate(waterPosition, chunkCoordinate);
+                if ((uint)local.y >= VoxelConstants.ChunkSize ||
+                    chunk.GetSolidVoxelType(local.x, local.y, local.z) != VoxelType.Air ||
+                    chunk.GetWaterAmount(local.x, local.y, local.z) != 0)
+                    continue;
+
+                addedWater |= chunk.SetWaterAmount(
+                    local.x, local.y, local.z, byte.MaxValue);
+            }
+
+            return addedWater;
         }
 
         /// <summary>
