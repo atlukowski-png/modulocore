@@ -53,6 +53,7 @@ The vertex classifier's deterministic cases are:
 - Two adjacent flagged top vertices -> packed edge ramp using only cube endpoints.
 - Three connected flagged top vertices -> packed corner/edge slope using only cube endpoints.
 - A three-connected top-ring pattern with one high corner is meshed as a tetrahedron using exactly four original cube vertices. For high top vertex 4, the base is vertices 0, 1 and 2; bottom vertex 3 is excluded. The other orientations rotate this selection, and the ceiling case is mirrored.
+- Manual outer-corner hammer states (the four `RampOuter` and four `RampCeilingOuter` variants) use this same four-vertex path. Inner-corner and cardinal ramp states retain their regular shape-aware face meshing.
 - The mirrored bottom-ring patterns -> equivalent packed cave-ceiling states with flagged corners at the upper cube endpoint.
 - Four flagged vertices on one ring -> FullBlock, preserving a flat exposed plane.
 - Two opposite flags, or flags on both top and bottom rings -> FullBlock until a specific safe shape is added to the lookup.

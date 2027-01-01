@@ -1467,6 +1467,18 @@ namespace Reclaim.VoxelWorld
                 ceilingFacing = true;
             }
 
+            else if (TryGetCornerShape(
+                         state, out bool inner, out bool ceiling, out int cornerIndex) &&
+                     !inner)
+            {
+                // Manual outer-corner ramps use the same four original cube
+                // vertices as the packed diagonal-ramp states.
+                apexCorner = cornerIndex - 4;
+                floorFacing = !ceiling;
+                ceilingFacing = ceiling;
+            }
+
+
             if (apexCorner < 0 || (!floorFacing && !ceilingFacing))
                 return false;
 
