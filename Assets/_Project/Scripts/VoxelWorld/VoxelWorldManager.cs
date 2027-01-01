@@ -786,11 +786,53 @@ namespace Reclaim.VoxelWorld
                     state = innerState;
                 }
 
-                candidateStates[position] = state;
+                baseStates[position] = state;
             }
 
-            // Determine every exposure rollback from the same candidate field.
-            // The final states are written only after this pass is complete.
+            // Resolve open flat triangles across the entire query halo first.
+            // This includes non-target neighbors used only as face coverage
+            // providers, so adjacent cells see their updated FullBlock state.
+            foreach (Vector3Int position in queries)
+            {
+                VoxelHammerState state = baseStates[position];
+                if (state == VoxelHammerState.FullBlock ||
+                    !VoxelConstants.IsSolid(sampleWorldVoxel(position)))
+                    continue;
+
+                Vector3Int surfaceDirection =
+                    VoxelHammerClassifier.IsCeilingFacing(state)
+                        ? Vector3Int.down
+                        : Vector3Int.up;
+                for (int faceIndex = 0;
+                     faceIndex < HammerExposureDirections.Length;
+                     faceIndex++)
+                {
+                    Vector3Int direction = HammerExposureDirections[faceIndex];
+                    if (direction == surfaceDirection)
+                        continue;
+
+                    byte ownFace =
+                        VoxelHammerClassifier.GetFaceCornerMask(state, direction);
+                    if (VoxelHammerClassifier.CountFaceCorners(ownFace) != 3)
+                        continue;
+
+                    Vector3Int neighborPosition = position + direction;
+                    Vector3Int neighborChunk = WorldToChunkCoordinate(neighborPosition);
+                    if ((!_chunks.ContainsKey(neighborChunk) &&
+                         _saveStore != null && _saveStore.HasChunk(neighborChunk)) ||
+                        !VoxelConstants.IsSolid(sampleWorldVoxel(neighborPosition)))
+                    {
+                        baseStates[position] = VoxelHammerState.FullBlock;
+                        break;
+                    }
+                }
+            }
+
+            foreach (Vector3Int position in targets)
+                candidateStates[position] = baseStates[position];
+
+            // Resolve triangle-to-triangle coverage using the air-resolved
+            // candidate field. Neighbors rolled back above now contribute full faces.
             foreach (Vector3Int position in targets)
             {
                 VoxelHammerState state = candidateStates[position];
@@ -1541,10 +1583,62 @@ namespace Reclaim.VoxelWorld
                         baseStates[index] = (byte)innerState;
                 }
 
-                // PASS 2: a triangle on a non-surface face must be completely
-                // covered by the opposing face of the neighboring original voxel.
-                // Mark every rollback first, then apply them together, matching the
-                // Python reference's monotone exposure-reversion procedure.
+                // PASS 2A: reject every non-surface triangular face that is
+                // actually open to Air (or an unavailable saved chunk). Apply these
+                // FullBlock rollbacks before checking neighboring shape coverage so
+                // adjacent voxels see the block's resolved geometry, not its stale
+                // candidate triangle.
+                for (int y = 0; y < VoxelConstants.ChunkSize; y++)
+                for (int z = 0; z < VoxelConstants.ChunkSize; z++)
+                for (int x = 0; x < VoxelConstants.ChunkSize; x++)
+                {
+                    int index = VoxelConstants.GetIndex(x, y, z);
+                    VoxelHammerState state = (VoxelHammerState)baseStates[index];
+                    if (state == VoxelHammerState.FullBlock)
+                        continue;
+
+                    Vector3Int worldCell = origin + new Vector3Int(x, y, z);
+                    Vector3Int surfaceDirection =
+                        VoxelHammerClassifier.IsCeilingFacing(state)
+                            ? Vector3Int.down
+                            : Vector3Int.up;
+
+                    for (int faceIndex = 0; faceIndex < HammerExposureDirections.Length; faceIndex++)
+                    {
+                        Vector3Int direction = HammerExposureDirections[faceIndex];
+                        if (direction == surfaceDirection)
+                            continue;
+
+                        byte ownFace = VoxelHammerClassifier.GetFaceCornerMask(state, direction);
+                        if (VoxelHammerClassifier.CountFaceCorners(ownFace) != 3)
+                            continue;
+
+                        Vector3Int neighborPosition = worldCell + direction;
+                        if (!TryGetHammerExposureNeighborState(
+                                neighborPosition, coordinate, baseStates,
+                                sampleWorldVoxel, neighborStateCache, out _))
+                        {
+                            rollback[index] = 1;
+                            break;
+                        }
+                    }
+                }
+
+                // Publish first-stage FullBlocks into the working state field.
+                // The following coverage pass therefore sees their full faces.
+                for (int y = 0; y < VoxelConstants.ChunkSize; y++)
+                for (int z = 0; z < VoxelConstants.ChunkSize; z++)
+                for (int x = 0; x < VoxelConstants.ChunkSize; x++)
+                {
+                    int index = VoxelConstants.GetIndex(x, y, z);
+                    if (rollback[index] != 0)
+                        baseStates[index] = (byte)VoxelHammerState.FullBlock;
+                }
+                Array.Clear(rollback, 0, rollback.Length);
+
+                // PASS 2B: validate triangle-to-triangle coverage against the updated
+                // field. A neighbor rolled back in PASS 2A now contributes a full
+                // opposing face, preventing a false rollback or rotated corner.
                 for (int y = 0; y < VoxelConstants.ChunkSize; y++)
                 for (int z = 0; z < VoxelConstants.ChunkSize; z++)
                 for (int x = 0; x < VoxelConstants.ChunkSize; x++)
@@ -1593,8 +1687,8 @@ namespace Reclaim.VoxelWorld
                     }
                 }
 
-                // Apply the final states only after every exposure test has seen
-                // the same unmodified base-state field.
+                // Apply coverage rollbacks only after every neighbor check has read
+                // the same air-resolved candidate field.
                 for (int y = 0; y < VoxelConstants.ChunkSize; y++)
                 for (int z = 0; z < VoxelConstants.ChunkSize; z++)
                 for (int x = 0; x < VoxelConstants.ChunkSize; x++)
@@ -1706,17 +1800,11 @@ namespace Reclaim.VoxelWorld
                     return false;
                 }
 
-                if (_chunksWithSavedData.Contains(chunkCoordinate) ||
-                    _modifiedChunks.Contains(chunkCoordinate))
-                {
-                    neighborState = neighborChunk.GetHammerState(
-                        local.x, local.y, local.z);
-                }
-                else
-                {
-                    neighborState = VoxelHammerClassifier.ClassifyBaseState(
-                        worldPosition, sampleWorldVoxel);
-                }
+                // Loaded neighbors have already resolved their exposed
+                // triangles, or retain explicit edited hammer states. Always use
+                // the stored final state rather than reconstructing a stale candidate.
+                neighborState = neighborChunk.GetHammerState(
+                    local.x, local.y, local.z);
             }
             else
             {
@@ -1733,7 +1821,7 @@ namespace Reclaim.VoxelWorld
                     return false;
                 }
 
-                neighborState = VoxelHammerClassifier.ClassifyBaseState(
+                neighborState = ClassifyUnloadedHammerNeighbor(
                     worldPosition, sampleWorldVoxel);
             }
 
@@ -1741,6 +1829,41 @@ namespace Reclaim.VoxelWorld
             stateCache[worldPosition] = rawState;
             state = neighborState;
             return true;
+        }
+
+        /// <summary>
+        /// Predicts the resolved state of an unloaded procedural neighbor. It has
+        /// no stored hammer byte, so apply the hard rule that a non-surface
+        /// triangular face touching Air cannot remain a shaped voxel.
+        /// </summary>
+        private static VoxelHammerState ClassifyUnloadedHammerNeighbor(
+            Vector3Int worldPosition,
+            Func<Vector3Int, VoxelType> sampleWorldVoxel)
+        {
+            VoxelHammerState state =
+                VoxelHammerClassifier.ClassifyBaseState(worldPosition, sampleWorldVoxel);
+            if (state == VoxelHammerState.FullBlock)
+                return state;
+
+            Vector3Int surfaceDirection =
+                VoxelHammerClassifier.IsCeilingFacing(state)
+                    ? Vector3Int.down
+                    : Vector3Int.up;
+            for (int i = 0; i < HammerExposureDirections.Length; i++)
+            {
+                Vector3Int direction = HammerExposureDirections[i];
+                if (direction == surfaceDirection)
+                    continue;
+
+                byte face = VoxelHammerClassifier.GetFaceCornerMask(state, direction);
+                if (VoxelHammerClassifier.CountFaceCorners(face) != 3)
+                    continue;
+
+                if (!VoxelConstants.IsSolid(sampleWorldVoxel(worldPosition + direction)))
+                    return VoxelHammerState.FullBlock;
+            }
+
+            return state;
         }
 
         private void UnloadDistantChunks()
