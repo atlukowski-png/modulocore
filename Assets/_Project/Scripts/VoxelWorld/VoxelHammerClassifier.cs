@@ -88,6 +88,22 @@ namespace Reclaim.VoxelWorld
             bool ceiling,
             out VoxelHammerState state)
         {
+            return TryClassifyInnerCorner(
+                position, sampleWorldVoxel, null, ceiling, out state);
+        }
+
+        /// <summary>
+        /// Shape-aware inner-corner classification. Neighbor cells are tested at
+        /// the exact shared cube vertex, so a ramp or corner only counts as solid
+        /// when its retained mesh actually reaches that vertex.
+        /// </summary>
+        public static bool TryClassifyInnerCorner(
+            Vector3Int position,
+            Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState,
+            bool ceiling,
+            out VoxelHammerState state)
+        {
             if (sampleWorldVoxel == null)
                 throw new ArgumentNullException(nameof(sampleWorldVoxel));
 
@@ -99,13 +115,17 @@ namespace Reclaim.VoxelWorld
             Vector3Int holeA = default;
             Vector3Int holeB = default;
             Vector3Int surfaceDiagonalOffset = ceiling ? Down : Up;
-            CountDiagonalHole(position, North, East, surfaceDiagonalOffset, sampleWorldVoxel,
+            CountDiagonalHole(position, North, East, surfaceDiagonalOffset, ceiling,
+                sampleWorldVoxel, sampleWorldHammerState,
                 ref holeCount, ref holeA, ref holeB);
-            CountDiagonalHole(position, East, South, surfaceDiagonalOffset, sampleWorldVoxel,
+            CountDiagonalHole(position, East, South, surfaceDiagonalOffset, ceiling,
+                sampleWorldVoxel, sampleWorldHammerState,
                 ref holeCount, ref holeA, ref holeB);
-            CountDiagonalHole(position, South, West, surfaceDiagonalOffset, sampleWorldVoxel,
+            CountDiagonalHole(position, South, West, surfaceDiagonalOffset, ceiling,
+                sampleWorldVoxel, sampleWorldHammerState,
                 ref holeCount, ref holeA, ref holeB);
-            CountDiagonalHole(position, West, North, surfaceDiagonalOffset, sampleWorldVoxel,
+            CountDiagonalHole(position, West, North, surfaceDiagonalOffset, ceiling,
+                sampleWorldVoxel, sampleWorldHammerState,
                 ref holeCount, ref holeA, ref holeB);
 
             if (holeCount != 1)
@@ -158,33 +178,78 @@ namespace Reclaim.VoxelWorld
             Vector3Int first,
             Vector3Int second,
             Vector3Int surfaceDiagonalOffset,
+            bool ceiling,
             Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState,
             ref int holeCount,
             ref Vector3Int holeA,
             ref Vector3Int holeB)
         {
-            // A missing diagonal is an inner-corner candidate only when
-            // both cardinal voxels that border that diagonal are occupied.
-            // The two opposite cardinal directions are deliberately irrelevant.
+            // All tests are made at the same world-space corner, but with the
+            // corresponding local vertex in each neighboring voxel.
             Vector3Int diagonalOffset = first + second;
-            if (!VoxelConstants.IsSolid(sampleWorldVoxel(position + first)) ||
-                !VoxelConstants.IsSolid(sampleWorldVoxel(position + second)) ||
-                VoxelConstants.IsSolid(sampleWorldVoxel(position + diagonalOffset)) ||
-                // The cut corner must be clear through the entire exposed-side
-                // 2x2 patch. The diagonal cell alone is not enough: either
-                // cardinal side-neighbor in the next layer can still occupy
-                // part of the bevel and make the inner corner intersect solid.
-                VoxelConstants.IsSolid(sampleWorldVoxel(
-                    position + first + surfaceDiagonalOffset)) ||
-                VoxelConstants.IsSolid(sampleWorldVoxel(
-                    position + second + surfaceDiagonalOffset)) ||
-                VoxelConstants.IsSolid(sampleWorldVoxel(
-                    position + diagonalOffset + surfaceDiagonalOffset)))
+            Vector3Int firstCellCorner = new Vector3Int(
+                second.x - first.x, 0, second.z - first.z);
+            Vector3Int secondCellCorner = new Vector3Int(
+                first.x - second.x, 0, first.z - second.z);
+            Vector3Int diagonalCellCorner = new Vector3Int(
+                -first.x - second.x, 0, -first.z - second.z);
+
+            // At the target's exposed face, both cardinal neighbors must reach
+            // the corner while the diagonal cell must leave it unoccupied.
+            bool sameLayerUpperCorner = !ceiling;
+            if (!IsShapeCornerOccupied(
+                    position + first, firstCellCorner, sameLayerUpperCorner,
+                    sampleWorldVoxel, sampleWorldHammerState) ||
+                !IsShapeCornerOccupied(
+                    position + second, secondCellCorner, sameLayerUpperCorner,
+                    sampleWorldVoxel, sampleWorldHammerState) ||
+                IsShapeCornerOccupied(
+                    position + diagonalOffset, diagonalCellCorner, sameLayerUpperCorner,
+                    sampleWorldVoxel, sampleWorldHammerState))
+                return;
+
+            // The matching corner in the layer across the exposed face must also
+            // be clear. A shaped neighbor blocks this only if its mesh retains
+            // the exact shared vertex; full blocks always block it.
+            bool exposedLayerUpperCorner = ceiling;
+            if (IsShapeCornerOccupied(
+                    position + first + surfaceDiagonalOffset, firstCellCorner,
+                    exposedLayerUpperCorner, sampleWorldVoxel, sampleWorldHammerState) ||
+                IsShapeCornerOccupied(
+                    position + second + surfaceDiagonalOffset, secondCellCorner,
+                    exposedLayerUpperCorner, sampleWorldVoxel, sampleWorldHammerState) ||
+                IsShapeCornerOccupied(
+                    position + diagonalOffset + surfaceDiagonalOffset, diagonalCellCorner,
+                    exposedLayerUpperCorner, sampleWorldVoxel, sampleWorldHammerState))
                 return;
 
             holeCount++;
             holeA = first;
             holeB = second;
+        }
+
+        private static bool IsShapeCornerOccupied(
+            Vector3Int cellPosition,
+            Vector3Int horizontalCornerDirection,
+            bool upperCorner,
+            Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
+        {
+            if (!VoxelConstants.IsSolid(sampleWorldVoxel(cellPosition)))
+                return false;
+
+            // Keep the old conservative behavior for callers that supply raw
+            // occupancy only. The world pipeline supplies resolved hammer states.
+            if (sampleWorldHammerState == null)
+                return true;
+
+            int vertexIndex =
+                (horizontalCornerDirection.x > 0 ? 1 : 0) |
+                (upperCorner ? 1 << 1 : 0) |
+                (horizontalCornerDirection.z > 0 ? 1 << 2 : 0);
+            byte keptVertices = GetKeptVertexMask(sampleWorldHammerState(cellPosition));
+            return (keptVertices & (1 << vertexIndex)) != 0;
         }
 
         private static int Dot(Vector3Int a, Vector3Int b) =>

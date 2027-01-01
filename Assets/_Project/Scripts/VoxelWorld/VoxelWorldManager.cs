@@ -773,6 +773,26 @@ namespace Reclaim.VoxelWorld
 
             Func<Vector3Int, VoxelType> sampleWorldVoxel =
                 position => SampleWorldVoxelForHammerEdit(position, voxelCache);
+            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState = position =>
+            {
+                if (candidateStates.TryGetValue(
+                        position, out VoxelHammerState snapshotState))
+                    return snapshotState;
+                if (baseStates.TryGetValue(position, out VoxelHammerState candidateState))
+                    return candidateState;
+
+                Vector3Int neighborChunkCoordinate = WorldToChunkCoordinate(position);
+                if (_chunks.TryGetValue(
+                        neighborChunkCoordinate, out ChunkData neighborChunk))
+                {
+                    Vector3Int neighborLocal =
+                        WorldToLocalCoordinate(position, neighborChunkCoordinate);
+                    return neighborChunk.GetHammerState(
+                        neighborLocal.x, neighborLocal.y, neighborLocal.z);
+                }
+
+                return ClassifyUnloadedHammerNeighbor(position, sampleWorldVoxel);
+            };
 
             // First compute unmodified base states for the complete query set.
             // Neighbor comparisons must not read states after exposure rollback.
@@ -783,9 +803,12 @@ namespace Reclaim.VoxelWorld
                     ? VoxelHammerClassifier.ClassifyBaseState(position, sampleWorldVoxel)
                     : VoxelHammerState.FullBlock;
                 baseStates[position] = state;
+                candidateStates[position] = state;
             }
 
             // Apply the same point-triangle support exception as chunk generation.
+            // The candidateStates dictionary is a stable snapshot of PASS 1 shapes;
+            // do not let an earlier inner-corner conversion affect later neighbors.
             // An upper tetrahedron only contacts three corners, so a solid voxel
             // directly below it can still form an inner-corner notch.
             foreach (Vector3Int position in queries)
@@ -794,11 +817,11 @@ namespace Reclaim.VoxelWorld
                 if (state == VoxelHammerState.FullBlock &&
                     VoxelConstants.IsSolid(sampleWorldVoxel(position + Vector3Int.down)) &&
                     VoxelConstants.IsSolid(sampleWorldVoxel(position + Vector3Int.up)) &&
-                    baseStates.TryGetValue(
+                    candidateStates.TryGetValue(
                         position + Vector3Int.up, out VoxelHammerState aboveState) &&
                     VoxelHammerClassifier.IsPointTriangleState(aboveState) &&
                     VoxelHammerClassifier.TryClassifyInnerCorner(
-                        position, sampleWorldVoxel, false,
+                        position, sampleWorldVoxel, sampleWorldHammerState, false,
                         out VoxelHammerState innerState))
                 {
                     state = innerState;
@@ -1549,6 +1572,26 @@ namespace Reclaim.VoxelWorld
                 Array.Clear(baseStates, 0, baseStates.Length);
                 Array.Clear(rollback, 0, rollback.Length);
 
+                Func<Vector3Int, VoxelHammerState> sampleWorldHammerState = worldPosition =>
+                {
+                    int localX = worldPosition.x - origin.x;
+                    int localY = worldPosition.y - origin.y;
+                    int localZ = worldPosition.z - origin.z;
+                    if ((uint)localX < VoxelConstants.ChunkSize &&
+                        (uint)localY < VoxelConstants.ChunkSize &&
+                        (uint)localZ < VoxelConstants.ChunkSize)
+                    {
+                        return (VoxelHammerState)rollback[
+                            VoxelConstants.GetIndex(localX, localY, localZ)];
+                    }
+
+                    return TryGetHammerExposureNeighborState(
+                            worldPosition, coordinate, rollback, sampleWorldVoxel,
+                            neighborStateCache, out VoxelHammerState neighborState)
+                        ? neighborState
+                        : VoxelHammerState.FullBlock;
+                };
+
                 // PASS 1: apply the supplied per-voxel rules using original terrain.
                 // Vertical occupancy is checked first, so buried cells and the middle
                 // of a multi-block drop remain FullBlocks.
@@ -1564,6 +1607,11 @@ namespace Reclaim.VoxelWorld
                         (byte)VoxelHammerClassifier.ClassifyBaseState(
                             worldCell, sampleWorldVoxel);
                 }
+
+                // Keep the PASS 1 shapes stable while PASS 1B converts supported
+                // lower blocks to inner corners. The rollback buffer is reused after
+                // this pass for the ordinary exposure rollback markers.
+                Array.Copy(baseStates, rollback, baseStates.Length);
 
                 // PASS 1B: a solid voxel normally has no exposed floor when
                 // both vertical neighbors are occupied. There is one geometric
@@ -1586,17 +1634,19 @@ namespace Reclaim.VoxelWorld
 
                     Vector3Int abovePosition = worldCell + Vector3Int.up;
                     if (!TryGetHammerExposureNeighborState(
-                            abovePosition, coordinate, baseStates,
+                            abovePosition, coordinate, rollback,
                             sampleWorldVoxel, neighborStateCache,
                             out VoxelHammerState aboveState) ||
                         !VoxelHammerClassifier.IsPointTriangleState(aboveState))
                         continue;
 
                     if (VoxelHammerClassifier.TryClassifyInnerCorner(
-                            worldCell, sampleWorldVoxel, false,
+                            worldCell, sampleWorldVoxel, sampleWorldHammerState, false,
                             out VoxelHammerState innerState))
                         baseStates[index] = (byte)innerState;
                 }
+
+                Array.Clear(rollback, 0, rollback.Length);
 
                 // PASS 2A: reject every non-surface triangular face that is
                 // actually open to Air (or an unavailable saved chunk). Apply these
