@@ -1385,16 +1385,6 @@ namespace Reclaim.VoxelWorld
                 if (fullCount != 1)
                     continue;
 
-                Vector3Int candidateFullWorld = full00
-                    ? new Vector3Int(worldX, worldY, worldZ)
-                    : full10
-                        ? new Vector3Int(worldX + 1, worldY, worldZ)
-                        : full01
-                            ? new Vector3Int(worldX, worldY, worldZ + 1)
-                            : new Vector3Int(worldX + 1, worldY, worldZ + 1);
-                if (!IsAirOrPointTriangleAbove(candidateFullWorld, sampleCache))
-                    continue;
-
                 // Both detected ramps must face the same surface. The forced
                 // center-corner flag is applied only to these two ramp cells, not
                 // to every voxel sharing the lattice vertex. This preserves a
@@ -1429,6 +1419,57 @@ namespace Reclaim.VoxelWorld
                     rampLocalB = local01;
                     rampWorldB = new Vector3Int(worldX, worldY, worldZ + 1);
                 }
+
+                ChunkData fullChunk;
+                Vector3Int fullCoordinate;
+                Vector3Int fullLocal;
+                Vector3Int fullWorld;
+                if (full00)
+                {
+                    fullChunk = chunk00;
+                    fullCoordinate = coordinate00;
+                    fullLocal = local00;
+                    fullWorld = new Vector3Int(worldX, worldY, worldZ);
+                }
+                else if (full10)
+                {
+                    fullChunk = chunk10;
+                    fullCoordinate = coordinate10;
+                    fullLocal = local10;
+                    fullWorld = new Vector3Int(worldX + 1, worldY, worldZ);
+                }
+                else if (full01)
+                {
+                    fullChunk = chunk01;
+                    fullCoordinate = coordinate01;
+                    fullLocal = local01;
+                    fullWorld = new Vector3Int(worldX, worldY, worldZ + 1);
+                }
+                else
+                {
+                    fullChunk = chunk11;
+                    fullCoordinate = coordinate11;
+                    fullLocal = local11;
+                    fullWorld = new Vector3Int(worldX + 1, worldY, worldZ + 1);
+                }
+
+                Vector3Int airWorld = air00
+                    ? new Vector3Int(worldX, worldY, worldZ)
+                    : air10
+                        ? new Vector3Int(worldX + 1, worldY, worldZ)
+                        : air01
+                            ? new Vector3Int(worldX, worldY, worldZ + 1)
+                            : new Vector3Int(worldX + 1, worldY, worldZ + 1);
+
+                // Validate the vertical profile of the entire 2x2 footprint.
+                // A ramp cell with ordinary terrain stacked above it is part of
+                // a multi-block drop wall, not an exposed surface-corner pattern.
+                // The empty column must also remain open above the detected Air.
+                if (!IsAirOrPointTriangleAbove(fullWorld, sampleCache) ||
+                    !IsAirOrPointTriangleAbove(rampWorldA, sampleCache) ||
+                    !IsAirOrPointTriangleAbove(rampWorldB, sampleCache) ||
+                    !IsAirAbove(airWorld, sampleCache))
+                    continue;
 
                 bool ceilingA = IsCeilingDiagonalPatternRamp(rampChunkA, rampLocalA);
                 bool ceilingB = IsCeilingDiagonalPatternRamp(rampChunkB, rampLocalB);
@@ -1472,39 +1513,6 @@ namespace Reclaim.VoxelWorld
                     MarkPatternCellMeshesDirty(
                         rampWorldB, rampCoordinateB, rampLocalB, loadedCoordinate);
                     changedPattern = true;
-                }
-
-                ChunkData fullChunk;
-                Vector3Int fullCoordinate;
-                Vector3Int fullLocal;
-                Vector3Int fullWorld;
-                if (full00)
-                {
-                    fullChunk = chunk00;
-                    fullCoordinate = coordinate00;
-                    fullLocal = local00;
-                    fullWorld = new Vector3Int(worldX, worldY, worldZ);
-                }
-                else if (full10)
-                {
-                    fullChunk = chunk10;
-                    fullCoordinate = coordinate10;
-                    fullLocal = local10;
-                    fullWorld = new Vector3Int(worldX + 1, worldY, worldZ);
-                }
-                else if (full01)
-                {
-                    fullChunk = chunk01;
-                    fullCoordinate = coordinate01;
-                    fullLocal = local01;
-                    fullWorld = new Vector3Int(worldX, worldY, worldZ + 1);
-                }
-                else
-                {
-                    fullChunk = chunk11;
-                    fullCoordinate = coordinate11;
-                    fullLocal = local11;
-                    fullWorld = new Vector3Int(worldX + 1, worldY, worldZ + 1);
                 }
 
                 VoxelHammerState innerCornerState =
@@ -1910,11 +1918,32 @@ namespace Reclaim.VoxelWorld
         }
 
         /// <summary>
-        /// The diagonal 2x2 marker is valid only when the voxel above its
-        /// FullBlock is empty or is the four-vertex point-triangle shape.
-        /// An unloaded solid neighbor is rejected until its chunk loads and
-        /// the one-row vertical overlap retries this candidate.
+        /// A solid cell in a diagonal 2x2 pattern is eligible only when the cell
+        /// above it is Air or a point-triangle tetrahedron. This rejects ordinary
+        /// stacked terrain above either ramp or the candidate FullBlock.
         /// </summary>
+        /// <summary>
+        /// The Air corner of the 2x2 must remain vertically open. A solid cell
+        /// above it means this is an overhang/cavity cross-section, not an exposed
+        /// diagonal surface corner. Unknown saved chunks are not assumed to be Air.
+        /// </summary>
+        private bool IsAirAbove(
+            Vector3Int worldCell,
+            Dictionary<Vector3Int, VoxelType> sampleCache)
+        {
+            Vector3Int aboveWorld = worldCell + Vector3Int.up;
+            Vector3Int aboveCoordinate = WorldToChunkCoordinate(aboveWorld);
+            if (!_chunks.TryGetValue(aboveCoordinate, out ChunkData aboveChunk))
+            {
+                if (SampleWorldVoxelForHammerPattern(aboveWorld, sampleCache) != VoxelType.Air)
+                    return false;
+                return _saveStore == null || !_saveStore.HasChunk(aboveCoordinate);
+            }
+
+            Vector3Int aboveLocal = WorldToLocalCoordinate(aboveWorld, aboveCoordinate);
+            return aboveChunk.Get(aboveLocal.x, aboveLocal.y, aboveLocal.z) == VoxelType.Air;
+        }
+
         private bool IsAirOrPointTriangleAbove(
             Vector3Int fullBlockWorld,
             Dictionary<Vector3Int, VoxelType> sampleCache)
