@@ -1,38 +1,5 @@
 # Procedural Surface Smoothing Rules
 
-## Two-pass lattice-vertex classification
-
-Generated hammer states are assigned after voxel density is complete. The old centered 3x3x3 surface classifier is replaced by two simple passes over shared lattice vertices.
-
-### Pass 1 — mark vertices for smoothing
-
-A chunk samples an 18x18x18 occupancy halo: its 16x16x16 cells plus one neighboring voxel on every side. The halo is sampled through the same world-coordinate voxel sampler, so vertices on chunk faces, edges and corners still see their complete neighborhood.
-
-Every lattice vertex in the chunk's 17x17x17 vertex grid touches exactly eight voxels: the two cells on either side of the vertex along X, Y and Z. Count those eight cells. If **five or more are Air/non-solid**, mark that shared vertex `toBeSmoothed`. Otherwise leave it unchanged.
-
-The flag is calculated once per lattice vertex and reused by every voxel that shares it. This is important: adjacent chunks and adjacent voxels must not independently invent different versions of the same corner.
-
-### Pass 2 — resolve each voxel through a lookup table
-
-Each solid voxel gathers its eight vertex flags in the mesher's fixed corner order:
-
-- Bottom ring: SW, SE, NE, NW.
-- Top ring: SW, SE, NE, NW.
-
-Those eight booleans form one byte (0–255). The byte indexes a fixed 256-entry lookup table. The result is written to the voxel's existing `VoxelHammerState` byte.
-
-The initial table is deliberately conservative and contains 24 smoothing patterns:
-
-- One flagged vertex on the top or bottom ring.
-- Two adjacent flagged vertices on the same ring.
-- Three connected flagged vertices on the same ring.
-
-A flagged top vertex moves all the way to its matching bottom cube corner in a packed floor state. A flagged bottom vertex moves all the way to its matching top cube corner in a packed ceiling state. Unflagged corners stay at their original endpoints. Every generated coordinate is one of the voxel's original eight cube corners; no half-height point is added.
-
-All other masks resolve to `FullBlock`. That includes a completely flagged flat face (which should remain flat), opposite/diagonal-only pairs (which could create a saddle), and masks that request smoothing on both the top and bottom rings of one voxel. These conservative fallbacks can be expanded later by adding explicit lookup entries after visual tests.
-
-This classifier uses only solid/air occupancy. It does not inspect Perlin values, biome identity, surface heights, or terrain-layer metadata.
-
 ## Per-voxel hammer rules and triangle-face exposure
 
 Fresh procedural chunks are classified per voxel from original terrain occupancy. The sampler never reads hammer geometry when deciding whether a neighboring position is solid. A solid voxel is left FullBlock when the cells directly above and below have equal solidity; this keeps buried cells, vertical wall interiors, and isolated one-thick layers square. Otherwise the voxel is a floor surface when the cell below is solid, or a ceiling surface when the cell below is Air.
@@ -55,37 +22,35 @@ The four tetrahedron faces are wound outward. Faces on voxel boundaries still us
 
 ## Geometry and persistence
 
-Generated corner layouts retain the existing packed VoxelHammerState byte layout. New generated states use only endpoint codes 0 and 2; code 1 was the old half-height value and is now reserved for legacy-save conversion. On load or assignment, packed floor code 1 is normalized to 0 and packed ceiling code 1 is normalized to 2. Existing manual states 0-26 are unchanged. Generated floor and ceiling ranges remain values 27-188, so ChunkData still stores 4096 voxel bytes plus 4096 shape bytes and chunk save version 2 remains an 8192-byte payload.
+Legacy packed VoxelHammerState values 27-188 remain supported so existing chunk snapshots can still be loaded and meshed. They retain four endpoint codes in SW, SE, NE, NW order, and old midpoint code 1 is normalized on assignment or snapshot load (floor 1 to 0, ceiling 1 to 2). The new per-voxel procedural classifier writes existing manual wedge and corner states 0-26 instead; it does not generate packed states. ChunkData still stores 4096 voxel bytes plus 4096 hammer-state bytes, and chunk save version 2 remains an 8192-byte payload.
 
 The mesher deforms only eight spatial corner positions per block. Each exposed four-corner face uses a precomputed two-bit flag keyed by hammer shape and face orientation. The table is generated offline by selecting the split with the smaller sum of the two 3D triangle areas; equal-area choices use a fixed position-based tie-break. A face is marked collapsed only when neither diagonal contains a non-zero-area triangle. Some ramp side faces are genuinely triangular: their quad has one non-degenerate triangle and one zero-area triangle, so the mesher emits the valid triangle instead of discarding the entire side face. No triangle-area comparison or diagonal search runs during meshing. Each rendered triangle has three independent render vertices, copied from the block's original eight spatial corners, so normals and tangents stay flat per triangle rather than averaging across the ramp diagonal. UVs are projected using each triangle's own face normal. Neighbor faces are culled only when their opposing shape polygon fully covers the current face on the shared voxel boundary. Sloped ramp surfaces inside a cell are not treated as fully covered merely because the cell above/below is solid; half slabs and partial corner shapes keep their exposed faces.
 
-Manual H/middle-mouse hammer cycling stops at manual state 26. Hammering a generated packed surface resets it to FullBlock and starts the manual cycle; it never cycles through packed encoding values.
+Manual H/middle-mouse hammer cycling stops at manual state 26. Legacy packed states reset to FullBlock before entering the manual cycle; packed encoding values are never exposed as manual hammer choices.
 
-## Rule validation cases
+## Per-voxel rule validation cases
 
-The vertex classifier's deterministic cases are:
+The current deterministic classifier should satisfy these cases:
 
-- Eight solid neighbors -> vertex stays unchanged.
-- Three air neighbors -> vertex stays unchanged.
-- Four air neighbors -> vertex stays unchanged.
-- Five through eight air neighbors -> vertex is marked `toBeSmoothed`.
-- One flagged top vertex -> one-corner packed floor state with that corner at the lower cube endpoint.
-- Two adjacent flagged top vertices -> packed edge ramp using only cube endpoints.
-- Three connected flagged top vertices -> packed corner/edge slope using only cube endpoints.
-- The mirrored bottom-ring patterns -> equivalent packed cave-ceiling states with flagged corners at the upper cube endpoint.
-- Four flagged vertices on one ring -> FullBlock, preserving a flat exposed plane.
-- Two opposite flags, or flags on both top and bottom rings -> FullBlock until a specific safe shape is added to the lookup.
-- Shared vertices at chunk boundaries use the one-cell halo and the same world-coordinate occupancy samples as the neighboring chunk.
+- A non-solid voxel is FullBlock.
+- If the voxels directly above and below have equal solidity, the voxel is FullBlock. This includes buried wall cells and isolated/one-thick layers.
+- If exactly one vertical neighbor is solid, the voxel is an exposed floor or ceiling candidate; `flip = !below`.
+- One open cardinal side produces a wedge whose high edge is opposite the open side.
+- Two open adjacent cardinal sides produce an outer corner. Two opposite openings do not.
+- With no open cardinal sides, exactly one open diagonal among (N,E), (E,S), (S,W), and (W,N) produces an inner corner.
+- All remaining horizontal configurations are FullBlock.
+- For every shaped voxel, inspect all six faces except the main floor/ceiling surface. A face with exactly three retained cube corners must be fully covered by the neighbor's opposing face; otherwise revert the voxel to FullBlock.
+- Rollback decisions are simultaneous. Reverting any shape to FullBlock only increases face coverage, so a second exposure pass should find no additional gaps.
 
-The lookup table has 256 entries and intentionally resolves unsupported masks to FullBlock. Offline checks should verify table length, output-state ranges, ring symmetry and exact air-count threshold. These checks do not claim Unity mesh, collider, compile, or Play Mode validation.
+The classifier's direction convention is North=-Z, East=+X, South=+Z, West=-X, with Y up. These directions are explicitly translated to existing Unity hammer-state geometry, whose enum labels use North=+Z. The classifier reads original VoxelType occupancy only; it does not inspect hammer states when deciding solidity. Static rule/mask checks do not claim Unity mesh, collider, compile, or Play Mode validation.
 
 ## Ramp walkability
 
-The player CharacterController minimum slope limit remains 58 degrees; any higher serialized limit is preserved and the step offset is unchanged. The packed generated geometry now uses full cube-endpoint transitions instead of the old half-height corners, so walkability should be rechecked in Unity Play Mode. No runtime slope or collision test is claimed here.
+The player CharacterController minimum slope limit remains 58 degrees; any higher serialized limit is preserved and the step offset is unchanged. The current classifier emits existing wedge and inner/outer corner hammer states. Their ramp walkability and collision behavior should be rechecked in Unity Play Mode. No runtime slope or collision test is claimed here.
 
 ## Quad triangulation
 
-Manual hammer states continue to use the baked two-bit face triangulation table. Packed generated states calculate their six face flags once during ChunkMesher initialization from the final endpoint-only corner geometry. Each face evaluates both diagonals, chooses the split with the smaller combined 3D triangle area when both are valid, and marks a face collapsed only when neither split contains a non-degenerate triangle. These flags are cached per packed state, so there is no diagonal search during chunk meshing.
+Current generated wedge and corner states use the baked two-bit face triangulation table. Legacy packed states calculate their six face flags once during ChunkMesher initialization from their endpoint-only corner geometry. Each face evaluates both diagonals, chooses the split with the smaller combined 3D triangle area when both are valid, and marks a face collapsed only when neither split contains a non-degenerate triangle. These flags are cached per packed state, so there is no diagonal search during chunk meshing.
 
 Legacy packed states with code 1 are normalized before assignment or snapshot restoration, ensuring that no saved generated packed state reintroduces a half-height point. This is static geometry logic; it is not a Unity 6.7 compile or Play Mode test.
 
