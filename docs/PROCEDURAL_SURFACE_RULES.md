@@ -1,58 +1,47 @@
-# Procedural Surface Classification Rules
+# Procedural Surface Smoothing Rules
 
-## Six-face and twelve-edge hammer classification
+## Two-pass lattice-vertex classification
 
-Generated hammer states are assigned after voxel density is complete. The active classifier uses the six faces of each voxel and the twelve diagonal cells immediately outside its twelve cube edges. It does not use shared lattice-vertex smoothing or count air cells around a vertex.
+Generated hammer states are assigned after voxel density is complete. The old centered 3x3x3 surface classifier is replaced by two simple passes over shared lattice vertices.
 
-### Neighborhood signature
+### Pass 1 — mark vertices for smoothing
 
-The chunk samples an 18x18x18 occupancy halo: its 16x16x16 cells plus one neighboring voxel on every side. For each solid voxel, classification starts with six direct face neighbors:
+A chunk samples an 18x18x18 occupancy halo: its 16x16x16 cells plus one neighboring voxel on every side. The halo is sampled through the same world-coordinate voxel sampler, so vertices on chunk faces, edges and corners still see their complete neighborhood.
 
-- +X, -X, +Y, -Y, +Z, -Z.
+Every lattice vertex in the chunk's 17x17x17 vertex grid touches exactly eight voxels: the two cells on either side of the vertex along X, Y and Z. Count those eight cells. If **five or more are Air/non-solid**, mark that shared vertex `toBeSmoothed`. Otherwise leave it unchanged.
 
-Only a supported floor/ceiling candidate with at least one solid X-facing and one solid Z-facing neighbor proceeds to the twelve edge-diagonal samples:
+The flag is calculated once per lattice vertex and reused by every voxel that shares it. This is important: adjacent chunks and adjacent voxels must not independently invent different versions of the same corner.
 
-- Four XY diagonals.
-- Four XZ diagonals.
-- Four YZ diagonals.
+### Pass 2 — resolve each voxel through a lookup table
 
-The eight corner-diagonal cells, offset on all three axes, are not used.
+Each solid voxel gathers its eight vertex flags in the mesher's fixed corner order:
 
-### Build profiles around each face
+- Bottom ring: SW, SE, NE, NW.
+- Top ring: SW, SE, NE, NW.
 
-Each cube face has four perimeter edges. For an individual face:
+Those eight booleans form one byte (0–255). The byte indexes a fixed 256-entry lookup table. The result is written to the voxel's existing `VoxelHammerState` byte.
 
-- If the direct neighboring voxel across that face is Air, its profile requires a complete quad. It cannot request a triangular transition.
-- If that neighboring voxel is Solid, inspect the diagonal voxel just beyond each perimeter edge. An Air diagonal requests a transition along that edge; a Solid diagonal does not.
+The initial table is deliberately conservative and contains 24 smoothing patterns:
 
-Every cube edge belongs to two faces. Both faces must request the same transition along their shared edge. If one face requests a triangle while the other face is open to Air, the profiles disagree and the voxel remains FullBlock. This is the rule that prevents a triangular side from terminating directly against Air.
+- One flagged vertex on the top or bottom ring.
+- Two adjacent flagged vertices on the same ring.
+- Three connected flagged vertices on the same ring.
 
-### Resolve a hammer state
+A flagged top vertex moves all the way to its matching bottom cube corner in a packed floor state. A flagged bottom vertex moves all the way to its matching top cube corner in a packed ceiling state. Unflagged corners stay at their original endpoints. Every generated coordinate is one of the voxel's original eight cube corners; no half-height point is added.
 
-The classifier currently supports the generated packed floor and ceiling shapes:
+All other masks resolve to `FullBlock`. That includes a completely flagged flat face (which should remain flat), opposite/diagonal-only pairs (which could create a saddle), and masks that request smoothing on both the top and bottom rings of one voxel. These conservative fallbacks can be expanded later by adding explicit lookup entries after visual tests.
 
-- A floor candidate requires solid support below and Air above.
-- A ceiling candidate requires solid support above and Air below.
-- At least two horizontal face neighbors must be Solid to support a vertical edge transition.
-- The only collapsible edges supported by the current generated shape templates are the four vertical cube edges: 0-4, 1-5, 2-6, and 3-7.
-- Those four edge profiles map to surface corners SW, SE, NE, NW. The existing 256-entry lookup accepts one corner, two adjacent corners, or three connected corners on one surface ring.
-- Requests on horizontal top/bottom perimeter edges, inconsistent shared-edge requests, unsupported patterns, and all other configurations remain FullBlock.
+This classifier uses only solid/air occupancy. It does not inspect Perlin values, biome identity, surface heights, or terrain-layer metadata.
 
-The state remains in the existing one-byte VoxelHammerState field. Generated shapes use the original cube endpoints (0 and 1 spatial positions, encoded as 0 and 2); no midpoint vertices are introduced.
+## Temporary diagonal-ramp pattern marker
 
-### Conservative fallback cases
+After a fresh procedural chunk is registered, the diagnostic scans every horizontal 2x2 window that intersects it, including windows crossing X/Z chunk faces and corners. A match contains exactly one Air cell, exactly two terrain-forming ramp shapes on opposite diagonals, and exactly one terrain-forming FullBlock. Ramp shapes include generated packed floor/ceiling corners, cardinal ramps, and inner/outer L-corner ramps, including their ceiling variants.
 
-- An isolated block with all six face neighbors Air -> FullBlock.
-- A block without solid support above or below -> FullBlock.
-- Fewer than two horizontal solid face neighbors -> FullBlock.
-- A face whose direct neighbor is Air -> all four of its profile edges remain uncut.
-- If the two faces meeting at a cube edge disagree about a transition -> FullBlock.
-- A transition requested on a horizontal top/bottom edge -> FullBlock.
-- Opposite-only, disconnected, or four-corner patterns not present in the lookup -> FullBlock.
+The matching FullBlock is changed to the existing Brick block type as a temporary visual identifier. If that block belongs to a previously loaded neighboring chunk, that chunk is marked dirty so its mesh is rebuilt. A console message reports the matches found during the load. Windows touching any chunk restored from saved data are skipped, so the diagnostic does not rewrite player-edited snapshots. The marker remains transient: it is not added to the modified-chunk save set.
 
-### Classification cost
+## Manual L-corner orientation
 
-The occupancy halo sampling cost is unchanged. The classifier reads six direct face neighbors for every solid voxel and only reads the twelve edge diagonals for supported floor/ceiling candidates with at least one solid X-facing and one solid Z-facing neighbor. If S is the number of solid voxels and C is the number of these candidates, the classifier performs 6S + 12C neighbor reads, with a maximum of 73,728 at S=C=4,096. Isolated blocks, blocks without vertical support, and interior blocks stop after the six face reads. This is an operation-count comparison, not a Unity runtime benchmark; actual frame time must be measured in Unity.
+The four floor and four ceiling outer-corner states now target their named compass corner rather than the opposite corner. On a floor outer-corner shape, the named top corner rises while the other three top corners remain at the lower endpoint. The ceiling outer-corner states mirror this vertically: the named bottom corner lowers while the other three remain at the upper endpoint. Inner-corner states keep their complementary three-high/one-low topology. This preserves the eight original cube-corner positions; no midpoint vertices are introduced.
 
 ## Geometry and persistence
 
@@ -64,24 +53,21 @@ Manual H/middle-mouse hammer cycling stops at manual state 26. Hammering a gener
 
 ## Rule validation cases
 
-The edge-profile classifier's deterministic cases are:
+The vertex classifier's deterministic cases are:
 
-- Six face neighbors Air -> FullBlock, regardless of the twelve edge-diagonal values.
-- A block without solid support above or below -> FullBlock.
-- A block without at least one solid X-facing and one solid Z-facing neighbor -> FullBlock.
-- A face with an Air direct neighbor always has a zero transition-edge profile (full quad).
-- A cube edge requests a transition only when its edge-diagonal voxel is Air and both faces incident to that edge have Solid direct neighbors.
-- If the two incident face profiles disagree about an edge -> FullBlock.
-- Only the four vertical cube edges 0-4, 1-5, 2-6, and 3-7 can become packed surface-corner transitions.
-- One vertical transition edge -> one-corner packed floor/ceiling state using only original cube endpoints.
-- Two adjacent vertical transition edges -> packed edge ramp using only original cube endpoints.
-- Three connected vertical transition edges -> packed corner/edge slope using only original cube endpoints.
-- A transition requested along a horizontal top/bottom perimeter edge -> FullBlock until a supported shape template is defined.
-- Opposite-only, disconnected, four-corner, and otherwise unsupported vertical-edge combinations -> FullBlock.
-- Floor candidates require solid -Y support and Air +Y; ceiling candidates require solid +Y support and Air -Y.
-- The same occupancy halo is used for chunks, edges and corners, so face and edge-diagonal samples remain in world coordinates across chunk boundaries.
+- Eight solid neighbors -> vertex stays unchanged.
+- Three air neighbors -> vertex stays unchanged.
+- Four air neighbors -> vertex stays unchanged.
+- Five through eight air neighbors -> vertex is marked `toBeSmoothed`.
+- One flagged top vertex -> one-corner packed floor state with that corner at the lower cube endpoint.
+- Two adjacent flagged top vertices -> packed edge ramp using only cube endpoints.
+- Three connected flagged top vertices -> packed corner/edge slope using only cube endpoints.
+- The mirrored bottom-ring patterns -> equivalent packed cave-ceiling states with flagged corners at the upper cube endpoint.
+- Four flagged vertices on one ring -> FullBlock, preserving a flat exposed plane.
+- Two opposite flags, or flags on both top and bottom rings -> FullBlock until a specific safe shape is added to the lookup.
+- Shared vertices at chunk boundaries use the one-cell halo and the same world-coordinate occupancy samples as the neighboring chunk.
 
-The existing 256-entry state lookup intentionally resolves unsupported surface-corner combinations to FullBlock. Static exhaustive checks should verify the 256-entry table, all 12 edge-to-face mappings, that no accepted transition touches an Air-facing face, that isolated blocks remain FullBlock for every edge-diagonal combination, and that only valid packed floor/ceiling state values are emitted. These are classifier checks, not Unity mesh, collider, compile, or Play Mode validation.
+The lookup table has 256 entries and intentionally resolves unsupported masks to FullBlock. Offline checks should verify table length, output-state ranges, ring symmetry and exact air-count threshold. These checks do not claim Unity mesh, collider, compile, or Play Mode validation.
 
 ## Ramp walkability
 
