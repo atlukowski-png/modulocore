@@ -197,14 +197,15 @@ namespace Reclaim.VoxelWorld
             int sourceCapacity = VoxelFluidGeometry.GetCapacity(sourceType, sourceState);
 
             // If a hammer edit shrank the void, keep the excess until there is room
-            // in an adjacent loaded cell. This forced displacement ignores portals:
-            // the changed geometry itself is what pushed the water out.
+            // in an adjacent loaded cell. The geometry edit itself caused this overflow.
             if (sourceAmount > sourceCapacity)
             {
                 DisplaceOverflow(position, sourceAmount, sourceCapacity);
                 return;
             }
 
+            // A cell may drain downward and still retain enough water to feed its
+            // horizontal outlets. Do not return after the first successful transfer.
             Vector3Int below = position + Vector3Int.down;
             if (_world.IsChunkLoadedAt(below))
             {
@@ -223,19 +224,19 @@ namespace Reclaim.VoxelWorld
                     int transfer = Mathf.Min(sourceAmount, room);
                     if (transfer > 0 &&
                         ApplyTransfer(position, below, sourceAmount, belowAmount, transfer))
-                        return;
+                    {
+                        sourceAmount = (byte)(sourceAmount - transfer);
+                        if (sourceAmount == 0)
+                            return;
+                    }
                 }
             }
 
-            float sourceSurface = position.y +
-                VoxelFluidGeometry.GetSurfaceHeight(sourceType, sourceState, sourceAmount);
-            Vector3Int bestDestination = default;
-            byte bestDestinationAmount = 0;
-            float bestDestinationSurface = sourceSurface;
-            bool foundDestination = false;
+            // Give every open side an opportunity to receive water. This removes the
+            // old single-best-destination bottleneck, so a broad water column can feed
+            // multiple neighboring ramp/corner cells during one source update.
             int rotation = (position.x * 17 + position.z * 31 + position.y * 13) & 3;
-
-            for (int i = 0; i < HorizontalDirections.Length; i++)
+            for (int i = 0; i < HorizontalDirections.Length && sourceAmount > 0; i++)
             {
                 Vector3Int direction = HorizontalDirections[(i + rotation) & 3];
                 Vector3Int destination = position + direction;
@@ -247,40 +248,38 @@ namespace Reclaim.VoxelWorld
                 byte destinationAmount = _world.GetWaterAmount(destination);
                 int destinationCapacity =
                     VoxelFluidGeometry.GetCapacity(destinationType, destinationState);
-                if (destinationAmount >= destinationCapacity ||
+                int destinationRoom = destinationCapacity - destinationAmount;
+                if (destinationRoom <= 0 ||
                     !VoxelFluidGeometry.CanFlowAcross(
                         sourceType, sourceState, sourceAmount,
                         destinationType, destinationState, direction))
                     continue;
 
-                // Compare against the destination's entry edge, not its center.
-                // This lets shallow water enter the low end of a ramp even when
-                // the ramp's center is physically higher than the waterline.
+                // Re-evaluate the source level after every transfer. A ramp's entry
+                // edge is still used for the destination so low ramp lips stay reachable.
+                float sourceSurface = position.y +
+                    VoxelFluidGeometry.GetSurfaceHeight(
+                        sourceType, sourceState, sourceAmount);
                 float destinationSurface = destination.y +
                     VoxelFluidGeometry.GetEntrySurfaceHeight(
                         destinationType, destinationState, destinationAmount, direction);
-                if (destinationSurface + 0.005f >= bestDestinationSurface)
+                float head = sourceSurface - destinationSurface;
+                if (head <= 0.005f)
                     continue;
 
-                bestDestination = destination;
-                bestDestinationAmount = destinationAmount;
-                bestDestinationSurface = destinationSurface;
-                foundDestination = true;
-            }
+                int desiredTransfer =
+                    Mathf.Clamp(Mathf.CeilToInt(head * 64f), 1, 64);
+                int transferAmount = Mathf.Min(
+                    Mathf.Min(sourceAmount, destinationRoom), desiredTransfer);
+                if (transferAmount <= 0)
+                    continue;
 
-            if (!foundDestination)
-                return;
-
-            float head = sourceSurface - bestDestinationSurface;
-            int desiredTransfer = Mathf.Clamp(Mathf.CeilToInt(head * 64f), 1, 64);
-            int destinationRoom = VoxelFluidGeometry.GetCapacity(
-                _world.GetVoxel(bestDestination), _world.GetHammerState(bestDestination)) -
-                bestDestinationAmount;
-            int transferAmount = Mathf.Min(Mathf.Min(sourceAmount, destinationRoom), desiredTransfer);
-            if (transferAmount > 0)
-            {
-                ApplyTransfer(position, bestDestination,
-                    sourceAmount, bestDestinationAmount, transferAmount);
+                if (ApplyTransfer(
+                        position, destination,
+                        sourceAmount, destinationAmount, transferAmount))
+                {
+                    sourceAmount = (byte)(sourceAmount - transferAmount);
+                }
             }
         }
 
