@@ -32,14 +32,14 @@ namespace Reclaim.VoxelWorld
         private readonly HashSet<Vector3Int> _queuedCells = new HashSet<Vector3Int>();
         private readonly HashSet<Vector3Int> _processedThisTick = new HashSet<Vector3Int>();
         private readonly HashSet<Vector3Int> _deferredUntilNextTick = new HashSet<Vector3Int>();
-        // A receiving cell may accept liquid from only one donor per simulation tick.
-        private readonly HashSet<Vector3Int> _claimedReceiversThisTick = new HashSet<Vector3Int>();
-        private readonly HashSet<Vector3Int> _receivedWaterThisTick = new HashSet<Vector3Int>();
+        // Each voxel can participate in at most one transfer, as donor or receiver,
+        // during a simulation tick. This makes every flow step a disjoint cell pair.
+        private readonly HashSet<Vector3Int> _transferredThisTick = new HashSet<Vector3Int>();
 
         private const int MaxVerticalTransferPerTick = 128;
         private const float HorizontalFlowFraction = 0.25f;
         private const float HorizontalFlowDeadband = 0.02f;
-        private const int MaxHorizontalTransferPerEdge = 32;
+        private const int MaxHorizontalTransferPerTick = 32;
 
         public int PendingCellCount => _activeCells.Count;
         public int LastProcessedCount { get; private set; }
@@ -89,9 +89,7 @@ namespace Reclaim.VoxelWorld
                 position => VoxelWorldManager.WorldToChunkCoordinate(position) == coordinate);
             _deferredUntilNextTick.RemoveWhere(
                 position => VoxelWorldManager.WorldToChunkCoordinate(position) == coordinate);
-            _claimedReceiversThisTick.RemoveWhere(
-                position => VoxelWorldManager.WorldToChunkCoordinate(position) == coordinate);
-            _receivedWaterThisTick.RemoveWhere(
+            _transferredThisTick.RemoveWhere(
                 position => VoxelWorldManager.WorldToChunkCoordinate(position) == coordinate);
         }
 
@@ -110,8 +108,7 @@ namespace Reclaim.VoxelWorld
 
             _processedThisTick.Clear();
             _deferredUntilNextTick.Clear();
-            _claimedReceiversThisTick.Clear();
-            _receivedWaterThisTick.Clear();
+            _transferredThisTick.Clear();
 
             // Sequential, bounded CA updates are intentionally retained. A cell
             // that has received water this tick waits until the next tick to move it.
@@ -126,7 +123,7 @@ namespace Reclaim.VoxelWorld
                     _world.GetWaterAmount(position) == 0)
                     continue;
 
-                if (_receivedWaterThisTick.Contains(position) ||
+                if (_transferredThisTick.Contains(position) ||
                     !_processedThisTick.Add(position))
                 {
                     _deferredUntilNextTick.Add(position);
@@ -149,8 +146,7 @@ namespace Reclaim.VoxelWorld
 
             _deferredUntilNextTick.Clear();
             _processedThisTick.Clear();
-            _claimedReceiversThisTick.Clear();
-            _receivedWaterThisTick.Clear();
+            _transferredThisTick.Clear();
             return LastProcessedCount;
         }
 
@@ -161,7 +157,7 @@ namespace Reclaim.VoxelWorld
                 return;
 
             if (_processedThisTick.Contains(position) ||
-                _receivedWaterThisTick.Contains(position))
+                _transferredThisTick.Contains(position))
             {
                 _deferredUntilNextTick.Add(position);
                 return;
@@ -214,8 +210,8 @@ namespace Reclaim.VoxelWorld
             VoxelHammerState sourceState = _world.GetHammerState(position);
             int sourceCapacity = VoxelFluidGeometry.GetCapacity(sourceType, sourceState);
 
-            // A changed hammer shape can leave the cell over capacity. Move only
-            // the excess, and honor the same one-donor receiver lock as normal flow.
+            // A hammer-shape change can leave water above the new capacity.
+            // Displace it through one pair, then continue on a later tick if needed.
             if (sourceAmount > sourceCapacity)
             {
                 DisplaceOverflow(position, sourceAmount, sourceCapacity);
@@ -224,11 +220,11 @@ namespace Reclaim.VoxelWorld
                 return;
             }
 
-            // Gravity remains first. Only one donor may fill any given destination
-            // during this tick, including when the destination is a shaped ramp cell.
+            // Gravity is authoritative. One source/receiver pair is updated, and
+            // neither cell may participate in another transfer during this tick.
             Vector3Int below = position + Vector3Int.down;
             if (_world.IsChunkLoadedAt(below) &&
-                !_claimedReceiversThisTick.Contains(below))
+                !_transferredThisTick.Contains(below))
             {
                 VoxelType belowType = _world.GetVoxel(below);
                 VoxelHammerState belowState = _world.GetHammerState(below);
@@ -246,24 +242,30 @@ namespace Reclaim.VoxelWorld
                         Mathf.Min(sourceAmount, room), MaxVerticalTransferPerTick);
                     if (transfer > 0 &&
                         ApplyTransfer(position, below, sourceAmount, belowAmount, transfer))
-                    {
-                        sourceAmount = (byte)(sourceAmount - transfer);
-                        if (sourceAmount == 0)
-                            return;
-                    }
+                        return;
                 }
             }
 
-            // Horizontal flow uses pair-wise relaxation, not a four-neighbor
-            // snapshot solve. A destination can accept from one donor this tick,
-            // which prevents several upstream cells from alternately overfilling it.
+            // Pick exactly one horizontal receiver: the reachable neighbor with the
+            // lowest entry waterline. Do not spread one cell's water across several
+            // neighbors in one tick.
+            Vector3Int bestDestination = default;
+            VoxelType bestDestinationType = VoxelType.Air;
+            VoxelHammerState bestDestinationState = VoxelHammerState.FullBlock;
+            byte bestDestinationAmount = 0;
+            int bestDestinationRoom = 0;
+            float bestDestinationSurface = float.PositiveInfinity;
             int rotation = (position.x * 17 + position.z * 31 + position.y * 13) & 3;
-            for (int i = 0; i < HorizontalDirections.Length && sourceAmount > 0; i++)
+
+            float sourceSurface = position.y +
+                VoxelFluidGeometry.GetSurfaceHeight(sourceType, sourceState, sourceAmount);
+
+            for (int i = 0; i < HorizontalDirections.Length; i++)
             {
                 Vector3Int direction = HorizontalDirections[(i + rotation) & 3];
                 Vector3Int destination = position + direction;
                 if (!_world.IsChunkLoadedAt(destination) ||
-                    _claimedReceiversThisTick.Contains(destination))
+                    _transferredThisTick.Contains(destination))
                     continue;
 
                 VoxelType destinationType = _world.GetVoxel(destination);
@@ -278,36 +280,36 @@ namespace Reclaim.VoxelWorld
                         destinationType, destinationState, direction))
                     continue;
 
-                float sourceSurface = position.y +
-                    VoxelFluidGeometry.GetSurfaceHeight(
-                        sourceType, sourceState, sourceAmount);
                 float destinationSurface = destination.y +
                     VoxelFluidGeometry.GetEntrySurfaceHeight(
-                        destinationType, destinationState,
-                        destinationAmount, direction);
-                float head = sourceSurface - destinationSurface;
-                if (head <= HorizontalFlowDeadband)
+                        destinationType, destinationState, destinationAmount, direction);
+                if (destinationSurface + HorizontalFlowDeadband >= sourceSurface ||
+                    destinationSurface >= bestDestinationSurface)
                     continue;
 
-                // For equal-capacity air cells this transfers one quarter of the
-                // level difference, moving both cells toward equilibrium without
-                // overshooting. The small cap keeps irregular ramp capacities tame.
-                int desiredTransfer = Mathf.FloorToInt(
-                    head * byte.MaxValue * HorizontalFlowFraction);
-                int transfer = Mathf.Min(
-                    Mathf.Min(sourceAmount, destinationRoom),
-                    Mathf.Min(MaxHorizontalTransferPerEdge, desiredTransfer));
-                if (transfer <= 0)
-                    continue;
+                bestDestination = destination;
+                bestDestinationType = destinationType;
+                bestDestinationState = destinationState;
+                bestDestinationAmount = destinationAmount;
+                bestDestinationRoom = destinationRoom;
+                bestDestinationSurface = destinationSurface;
+            }
 
-                if (ApplyTransfer(
-                        position, destination,
-                        sourceAmount, destinationAmount, transfer))
-                {
-                    sourceAmount = (byte)(sourceAmount - transfer);
-                    if (sourceAmount == 0)
-                        return;
-                }
+            if (bestDestinationRoom <= 0)
+                return;
+
+            float head = sourceSurface - bestDestinationSurface;
+            int desiredTransfer = Mathf.FloorToInt(
+                head * byte.MaxValue * HorizontalFlowFraction);
+            int transferAmount = Mathf.Min(
+                Mathf.Min(sourceAmount, bestDestinationRoom),
+                Mathf.Min(MaxHorizontalTransferPerTick, desiredTransfer));
+
+            if (transferAmount > 0)
+            {
+                ApplyTransfer(
+                    position, bestDestination,
+                    sourceAmount, bestDestinationAmount, transferAmount);
             }
         }
 
@@ -315,13 +317,15 @@ namespace Reclaim.VoxelWorld
             Vector3Int position, byte sourceAmount, int capacity)
         {
             int excess = sourceAmount - capacity;
-            int startDirection = (position.x * 13 + position.y * 7 + position.z * 19) & 7;
+            int startDirection =
+                (position.x * 13 + position.y * 7 + position.z * 19) & 7;
+
             for (int i = 0; i < AllDirections.Length && excess > 0; i++)
             {
                 Vector3Int destination =
                     position + AllDirections[(i + startDirection) % AllDirections.Length];
                 if (!_world.IsChunkLoadedAt(destination) ||
-                    _claimedReceiversThisTick.Contains(destination))
+                    _transferredThisTick.Contains(destination))
                     continue;
 
                 VoxelType destinationType = _world.GetVoxel(destination);
@@ -335,12 +339,8 @@ namespace Reclaim.VoxelWorld
 
                 int transfer = Mathf.Min(excess, destinationRoom);
                 if (ApplyTransfer(
-                        position, destination,
-                        sourceAmount, destinationAmount, transfer))
-                {
-                    sourceAmount = (byte)(sourceAmount - transfer);
-                    excess -= transfer;
-                }
+                        position, destination, sourceAmount, destinationAmount, transfer))
+                    return;
             }
         }
 
@@ -351,9 +351,13 @@ namespace Reclaim.VoxelWorld
             byte destinationAmount,
             int transfer)
         {
+            // A cell is locked in either role. This prevents an already-processed
+            // donor from later being filled, and prevents a newly-filled receiver
+            // from immediately draining or accepting a second donor in this tick.
             if (transfer <= 0 || transfer > sourceAmount ||
                 transfer + destinationAmount > byte.MaxValue ||
-                _claimedReceiversThisTick.Contains(destination))
+                _transferredThisTick.Contains(source) ||
+                _transferredThisTick.Contains(destination))
                 return false;
 
             byte newSourceAmount = (byte)(sourceAmount - transfer);
@@ -364,14 +368,13 @@ namespace Reclaim.VoxelWorld
                     newSourceAmount, newDestinationAmount))
                 return false;
 
-            // Lock the receiver to this donor for the remainder of the tick and
-            // defer its own update, so incoming liquid cannot immediately flow back.
-            _claimedReceiversThisTick.Add(destination);
-            _receivedWaterThisTick.Add(destination);
+            _transferredThisTick.Add(source);
+            _transferredThisTick.Add(destination);
             EnqueueNeighborhood(source);
             EnqueueNeighborhood(destination);
             return true;
         }
+
 
     }
 }
