@@ -61,29 +61,30 @@ namespace Reclaim.VoxelWorld
                 openCount++;
             }
 
+            // Preserve a simple one-sided wedge. For inner corners, however,
+            // the diagonal void only needs its two bordering cardinal cells to
+            // be solid; the other two cardinal sides may be open. Requiring all
+            // four cardinal neighbors to be solid misses concave 2x2 patterns.
             if (openCount == 1)
                 return GetWedgeState(openA, ceiling);
 
+            int holeCount = 0;
+            Vector3Int holeA = default;
+            Vector3Int holeB = default;
+            CountDiagonalHole(position, North, East, sampleWorldVoxel,
+                ref holeCount, ref holeA, ref holeB);
+            CountDiagonalHole(position, East, South, sampleWorldVoxel,
+                ref holeCount, ref holeA, ref holeB);
+            CountDiagonalHole(position, South, West, sampleWorldVoxel,
+                ref holeCount, ref holeA, ref holeB);
+            CountDiagonalHole(position, West, North, sampleWorldVoxel,
+                ref holeCount, ref holeA, ref holeB);
+
+            if (holeCount == 1)
+                return GetInnerCornerState(holeA, holeB, ceiling);
+
             if (openCount == 2 && Dot(openA, openB) == 0)
                 return GetOuterCornerState(openA, openB, ceiling);
-
-            if (openCount == 0)
-            {
-                int holeCount = 0;
-                Vector3Int holeA = default;
-                Vector3Int holeB = default;
-                CountDiagonalHole(position, North, East, sampleWorldVoxel,
-                    ref holeCount, ref holeA, ref holeB);
-                CountDiagonalHole(position, East, South, sampleWorldVoxel,
-                    ref holeCount, ref holeA, ref holeB);
-                CountDiagonalHole(position, South, West, sampleWorldVoxel,
-                    ref holeCount, ref holeA, ref holeB);
-                CountDiagonalHole(position, West, North, sampleWorldVoxel,
-                    ref holeCount, ref holeA, ref holeB);
-
-                if (holeCount == 1)
-                    return GetInnerCornerState(holeA, holeB, ceiling);
-            }
 
             return VoxelHammerState.FullBlock;
         }
@@ -97,7 +98,12 @@ namespace Reclaim.VoxelWorld
             ref Vector3Int holeA,
             ref Vector3Int holeB)
         {
-            if (VoxelConstants.IsSolid(
+            // A missing diagonal is an inner-corner candidate only when
+            // both cardinal voxels that border that diagonal are occupied.
+            // The two opposite cardinal directions are deliberately irrelevant.
+            if (!VoxelConstants.IsSolid(sampleWorldVoxel(position + first)) ||
+                !VoxelConstants.IsSolid(sampleWorldVoxel(position + second)) ||
+                VoxelConstants.IsSolid(
                     sampleWorldVoxel(position + first + second)))
                 return;
 

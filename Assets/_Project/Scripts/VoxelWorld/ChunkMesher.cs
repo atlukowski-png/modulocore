@@ -1098,15 +1098,9 @@ namespace Reclaim.VoxelWorld
                         if ((shapeCheck & bit) != 0)
                         {
                             Vector3Int worldCell = origin + new Vector3Int(x, y, z);
-                            Vector3Int neighborPosition = worldCell + FaceDirections[face];
-
-                            // A FullBlock's entire shared face is internal whenever
-                            // the adjacent voxel is solid, even when that neighbor's
-                            // hammer shape has only a triangular face. Testing the
-                            // triangle's polygon here left the complementary part of
-                            // this FullBlock face visible, making enclosed blocks
-                            // peek through surrounding wedges/corners.
-                            if (VoxelConstants.IsSolid(sampleWorldVoxel(neighborPosition)))
+                            if (IsFaceFullyOccludedByNeighbor(
+                                    FaceCorners[face], face, worldCell, chunk,
+                                    x, y, z, sampleWorldVoxel, sampleWorldHammerState))
                                 continue;
                         }
 
