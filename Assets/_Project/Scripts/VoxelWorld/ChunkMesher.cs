@@ -1485,12 +1485,16 @@ namespace Reclaim.VoxelWorld
             int baseRingStart = floorFacing ? 0 : 4;
             apex = corners[floorFacing ? 4 + apexCorner : apexCorner];
 
-            // Use the three consecutive base corners beginning at the apex's
-            // matching horizontal corner. For apex vertex 4 (corner 0), this is
-            // exactly vertices 0, 1 and 2; vertex 3 is deliberately excluded.
+            // Exclude the base-ring corner diagonally opposite the raised/lowered
+            // apex. For upper vertex 4 (horizontal corner 0), omit bottom vertex 2
+            // and use bottom vertices 0, 1 and 3. The other orientations rotate
+            // this same diagonal exclusion.
             int baseIndex = 0;
-            for (int offset = 0; offset < 3; offset++)
+            for (int offset = 0; offset < 4; offset++)
             {
+                if (offset == 2)
+                    continue;
+
                 int corner = (apexCorner + offset) & 3;
                 Vector3 point = corners[baseRingStart + corner];
                 if (baseIndex == 0) baseA = point;
