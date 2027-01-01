@@ -212,6 +212,7 @@ namespace Reclaim.VoxelWorld
             // The two cardinal neighbors must reach the same shared corner.
             // Full blocks retain it, while ramps/inner/outer corners contribute
             // only when their actual hammer geometry retains this vertex.
+            bool sameLayerUpperCorner = !ceiling;
             if (!IsShapeCornerOccupied(
                     position + first, firstCellCorner, sameLayerUpperCorner,
                     sampleWorldVoxel, sampleWorldHammerState) ||
@@ -222,7 +223,6 @@ namespace Reclaim.VoxelWorld
 
             // The diagonal opening must remain clear at the shared corner. A
             // shaped diagonal neighbor counts only if its mesh actually reaches it.
-            bool sameLayerUpperCorner = !ceiling;
             if (IsShapeCornerOccupied(
                     position + diagonalOffset, diagonalCellCorner, sameLayerUpperCorner,
                     sampleWorldVoxel, sampleWorldHammerState))
