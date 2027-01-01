@@ -9,10 +9,11 @@ using UnityEngine.Rendering;
 namespace Reclaim.VoxelWorld
 {
     /// <summary>
-    /// Builds face-culled voxel meshes. Every hammered shape is a deformation of the
-    /// original eight cube corners; no subdivided grids or extra geometric control points
-    /// are introduced. Render vertices are duplicated per triangle so normals and tangents
-    /// stay flat across non-planar diagonals; UV projection follows each triangle face.
+    /// Builds face-culled voxel meshes. Generated packed terrain states move only the
+    /// original eight cube corners between their cube endpoints; they never add halfway
+    /// geometry. Explicit manual half-slab states remain intentional manual shapes.
+    /// Render vertices are duplicated per triangle so normals and tangents stay flat across
+    /// non-planar diagonals; UV projection follows each triangle face.
     /// </summary>
     public static class ChunkMesher
     {
@@ -1426,10 +1427,10 @@ namespace Reclaim.VoxelWorld
                 bool packedCeiling = VoxelHammerStateEncoding.IsPackedCeiling(state);
                 int surfaceRing = packedCeiling ? 0 : 4;
                 SetRingHeight(p, packedCeiling ? 4 : 0, packedCeiling ? 1f : 0f);
-                SetCornerHeight(p, surfaceRing, sw * 0.5f);
-                SetCornerHeight(p, surfaceRing + 1, se * 0.5f);
-                SetCornerHeight(p, surfaceRing + 2, ne * 0.5f);
-                SetCornerHeight(p, surfaceRing + 3, nw * 0.5f);
+                SetCornerHeight(p, surfaceRing, GetPackedCornerHeight(sw, packedCeiling));
+                SetCornerHeight(p, surfaceRing + 1, GetPackedCornerHeight(se, packedCeiling));
+                SetCornerHeight(p, surfaceRing + 2, GetPackedCornerHeight(ne, packedCeiling));
+                SetCornerHeight(p, surfaceRing + 3, GetPackedCornerHeight(nw, packedCeiling));
                 return p;
             }
 
@@ -1493,6 +1494,16 @@ namespace Reclaim.VoxelWorld
             }
 
             return p;
+        }
+
+        private static float GetPackedCornerHeight(int encodedHeight, bool packedCeiling)
+        {
+            // Packed floor code 0 is the lower endpoint and code 2 is the upper.
+            // Packed ceiling uses the same endpoints from the opposite surface.
+            // Legacy code 1 is snapped to the corresponding endpoint, never 0.5.
+            if (packedCeiling)
+                return encodedHeight == 0 ? 0f : 1f;
+            return encodedHeight == 2 ? 1f : 0f;
         }
 
         private static void SetRingHeight(Vector3[] corners, int firstIndex, float height)
@@ -1908,8 +1919,8 @@ namespace Reclaim.VoxelWorld
         }
 
         // Two bits per face: 0 = primary diagonal, 1 = alternate diagonal,
-        // 2 = collapsed face. Generated offline from the eight-corner hammer
-        // shapes; no area comparison or diagonal search runs during meshing.
+        // 2 = collapsed face. The baked table remains for manual states; packed
+        // states build their cached flags once from their final endpoint geometry.
         private static readonly ushort[] QuadTriangulationFlagsByShape =
         {
             0x114, 0x114, 0x114, 0x911, 0x418, 0x204, 0x116, 0x214, 0x116,
@@ -1935,15 +1946,81 @@ namespace Reclaim.VoxelWorld
             0x214, 0x214, 0x618, 0x254, 0x214, 0x618, 0x256, 0x256, 0xa1a
         };
 
+        private const float TriangleAreaEpsilonSqr = 0.0000001f;
+
+        private static readonly byte[][] PackedCornerTriangulationFlagsByShape =
+            BuildPackedCornerTriangulationFlags();
+
+        private static byte[][] BuildPackedCornerTriangulationFlags()
+        {
+            var flagsByShape = new byte[ShapeCornerCache.Length][];
+            for (int shape = 0; shape < flagsByShape.Length; shape++)
+            {
+                VoxelHammerState state = (VoxelHammerState)shape;
+                if (!VoxelHammerStateEncoding.IsPackedFloor(state) &&
+                    !VoxelHammerStateEncoding.IsPackedCeiling(state))
+                    continue;
+
+                byte[] faceFlags = new byte[FaceDirections.Length];
+                for (int face = 0; face < FaceDirections.Length; face++)
+                    faceFlags[face] = CalculateQuadTriangulationFlags(
+                        ShapeFaceCache[shape][face]);
+                flagsByShape[shape] = faceFlags;
+            }
+
+            return flagsByShape;
+        }
+
+        private static byte CalculateQuadTriangulationFlags(Vector3[] polygon)
+        {
+            if (polygon == null || polygon.Length < 4)
+                return 0x2;
+
+            Vector3 a = polygon[0];
+            Vector3 b = polygon[1];
+            Vector3 c = polygon[2];
+            Vector3 d = polygon[3];
+
+            float primaryFirst = GetTriangleArea(a, b, c, out bool primaryFirstValid);
+            float primarySecond = GetTriangleArea(a, c, d, out bool primarySecondValid);
+            float alternateFirst = GetTriangleArea(a, b, d, out bool alternateFirstValid);
+            float alternateSecond = GetTriangleArea(b, c, d, out bool alternateSecondValid);
+
+            bool primaryValid = primaryFirstValid || primarySecondValid;
+            bool alternateValid = alternateFirstValid || alternateSecondValid;
+            if (!primaryValid && !alternateValid)
+                return 0x2;
+            if (!primaryValid)
+                return 0x1;
+            if (!alternateValid)
+                return 0x0;
+
+            float primaryArea = primaryFirst + primarySecond;
+            float alternateArea = alternateFirst + alternateSecond;
+            return alternateArea + 0.000001f < primaryArea ? (byte)0x1 : (byte)0x0;
+        }
+
+        private static float GetTriangleArea(
+            Vector3 a, Vector3 b, Vector3 c, out bool valid)
+        {
+            Vector3 cross = Vector3.Cross(b - a, c - a);
+            valid = cross.sqrMagnitude > TriangleAreaEpsilonSqr;
+            return valid ? cross.magnitude * 0.5f : 0f;
+        }
+
         private static byte GetQuadTriangulationFlags(VoxelHammerState state, int face)
         {
             int shape = (byte)state;
             if ((uint)shape >= QuadTriangulationFlagsByShape.Length ||
                 (uint)face >= FaceDirections.Length)
                 return 0;
+
+            byte[] packedFlags = PackedCornerTriangulationFlagsByShape[shape];
+            if (packedFlags != null)
+                return packedFlags[face];
+
             return (byte)((QuadTriangulationFlagsByShape[shape] >> (face * 2)) & 0x3);
         }
-        private const float TriangleAreaEpsilonSqr = 0.0000001f;
 
         private static void AddPolygon(
             List<Vector3> vertices, List<Vector2> uvs,
