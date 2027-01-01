@@ -2004,27 +2004,64 @@ namespace Reclaim.VoxelWorld
 
             Vector3Int direction = FaceDirections[face];
             Vector3 translation = (Vector3)direction;
-            // ShapeFaceCache arrays are shared by every voxel of a given hammer
-            // state. Never translate a cached polygon in place: doing so permanently
-            // corrupts the ramp/corner geometry used by later occlusion and render calls.
-            Vector3[] neighborFace = GetShapeFace(
-                neighborState, OppositeFace[face]);
-
-            if (!AllTranslatedPointsOnFaceBoundary(
-                    neighborFace, translation, face, boundary))
-                return false;
-
+            int neighborFaceIndex = OppositeFace[face];
             Vector2[] coverage = FaceCoverageScratch;
-            for (int i = 0; i < neighborFace.Length; i++)
-                coverage[i] = ProjectToFacePlane(neighborFace[i] + translation, face);
+            int coverageCount = 4;
 
-            if (!HasUsablePolygonArea(coverage))
+            // The custom outer-ramp tetrahedron has a triangular base, not the
+            // square base returned by the regular eight-corner shape cache. Use
+            // its actual three-point contact face when deciding whether this
+            // neighbor covers the current face. Otherwise a block under the ramp
+            // can lose its entire top face and leave a slit beside the triangle.
+            if (TryGetPackedDiagonalRampTetra(
+                    neighborState, GetShapeCorners(neighborState),
+                    out Vector3 baseA, out Vector3 baseB, out Vector3 baseC, out _))
+            {
+                int tetraBaseFace = IsCeilingState(neighborState) ? 2 : 3;
+                if (neighborFaceIndex == tetraBaseFace)
+                {
+                    if (!IsTranslatedPointOnFaceBoundary(baseA, translation, face, boundary) ||
+                        !IsTranslatedPointOnFaceBoundary(baseB, translation, face, boundary) ||
+                        !IsTranslatedPointOnFaceBoundary(baseC, translation, face, boundary))
+                        return false;
+
+                    coverage[0] = ProjectToFacePlane(baseA + translation, face);
+                    coverage[1] = ProjectToFacePlane(baseB + translation, face);
+                    coverage[2] = ProjectToFacePlane(baseC + translation, face);
+                    coverageCount = 3;
+                }
+                else
+                {
+                    Vector3[] neighborFace = GetShapeFace(neighborState, neighborFaceIndex);
+                    if (!AllTranslatedPointsOnFaceBoundary(
+                            neighborFace, translation, face, boundary))
+                        return false;
+
+                    for (int i = 0; i < neighborFace.Length; i++)
+                        coverage[i] = ProjectToFacePlane(neighborFace[i] + translation, face);
+                }
+            }
+            else
+            {
+                // ShapeFaceCache arrays are shared by every voxel of a given hammer
+                // state. Never translate a cached polygon in place: doing so permanently
+                // corrupts the ramp/corner geometry used by later occlusion and render calls.
+                Vector3[] neighborFace = GetShapeFace(neighborState, neighborFaceIndex);
+                if (!AllTranslatedPointsOnFaceBoundary(
+                        neighborFace, translation, face, boundary))
+                    return false;
+
+                for (int i = 0; i < neighborFace.Length; i++)
+                    coverage[i] = ProjectToFacePlane(neighborFace[i] + translation, face);
+            }
+
+            if (!HasUsablePolygonArea(coverage, coverageCount))
                 return false;
 
             for (int i = 0; i < currentFace.Length; i++)
             {
                 Vector2 point = ProjectToFacePlane(currentFace[i], face);
-                if (!PointInsideConvexPolygon(point, coverage))
+                if (!PointInsideConvexPolygon(point, coverage, coverageCount))
                     return false;
             }
 
@@ -2074,27 +2111,43 @@ namespace Reclaim.VoxelWorld
             return new Vector2(point.x, point.y);
         }
 
-        private static bool HasUsablePolygonArea(Vector2[] polygon)
+        private static bool IsTranslatedPointOnFaceBoundary(
+            Vector3 point, Vector3 translation, int face, float boundary)
         {
+            const float epsilon = 0.0001f;
+            float coordinate = face == 0 || face == 1
+                ? point.x + translation.x
+                : (face == 2 || face == 3
+                    ? point.y + translation.y
+                    : point.z + translation.z);
+            return Mathf.Abs(coordinate - boundary) <= epsilon;
+        }
+
+        private static bool HasUsablePolygonArea(Vector2[] polygon, int pointCount)
+        {
+            if (pointCount < 3 || pointCount > polygon.Length)
+                return false;
+
             float twiceArea = 0f;
-            for (int i = 0; i < polygon.Length; i++)
+            for (int i = 0; i < pointCount; i++)
             {
                 Vector2 a = polygon[i];
-                Vector2 b = polygon[(i + 1) % polygon.Length];
+                Vector2 b = polygon[(i + 1) % pointCount];
                 twiceArea += a.x * b.y - b.x * a.y;
             }
 
             return Mathf.Abs(twiceArea) > 0.000001f;
         }
 
-        private static bool PointInsideConvexPolygon(Vector2 point, Vector2[] polygon)
+        private static bool PointInsideConvexPolygon(
+            Vector2 point, Vector2[] polygon, int pointCount)
         {
             const float epsilon = 0.0001f;
             float orientation = 0f;
-            for (int i = 0; i < polygon.Length; i++)
+            for (int i = 0; i < pointCount; i++)
             {
                 Vector2 a = polygon[i];
-                Vector2 b = polygon[(i + 1) % polygon.Length];
+                Vector2 b = polygon[(i + 1) % pointCount];
                 float cross = (b.x - a.x) * (point.y - a.y) -
                               (b.y - a.y) * (point.x - a.x);
                 if (Mathf.Abs(cross) <= epsilon)
