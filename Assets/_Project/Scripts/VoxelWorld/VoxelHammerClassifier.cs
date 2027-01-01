@@ -33,19 +33,6 @@ namespace Reclaim.VoxelWorld
             Vector3Int position,
             Func<Vector3Int, VoxelType> sampleWorldVoxel)
         {
-            return ClassifyBaseState(position, sampleWorldVoxel, null);
-        }
-
-        /// <summary>
-        /// Classifies a voxel using a stable snapshot of its neighbors' hammer
-        /// shapes. This is used after the occupancy-only candidate pass so inner
-        /// corners cannot be decided without checking the actual adjacent geometry.
-        /// </summary>
-        public static VoxelHammerState ClassifyBaseState(
-            Vector3Int position,
-            Func<Vector3Int, VoxelType> sampleWorldVoxel,
-            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
-        {
             if (sampleWorldVoxel == null)
                 throw new ArgumentNullException(nameof(sampleWorldVoxel));
 
@@ -75,11 +62,10 @@ namespace Reclaim.VoxelWorld
             }
 
             // A bounded diagonal notch defines an inner corner even when one
-            // of the other two cardinal sides is also open. Use the shape-aware
-            // sampler whenever the world pipeline has a stable neighbor snapshot.
+            // of the other two cardinal sides is also open. Test it before the
+            // one-sided wedge and two-sided outer-corner fallbacks.
             if (TryClassifyInnerCorner(
-                    position, sampleWorldVoxel, sampleWorldHammerState,
-                    ceiling, out VoxelHammerState innerState))
+                    position, sampleWorldVoxel, ceiling, out VoxelHammerState innerState))
                 return innerState;
 
             if (openCount == 1)
@@ -209,20 +195,18 @@ namespace Reclaim.VoxelWorld
             Vector3Int diagonalCellCorner = new Vector3Int(
                 -first.x - second.x, 0, -first.z - second.z);
 
-            // The two cardinal neighbors must reach the same shared corner.
-            // Full blocks retain it, while ramps/inner/outer corners contribute
-            // only when their actual hammer geometry retains this vertex.
-            bool sameLayerUpperCorner = !ceiling;
-            if (!IsShapeCornerOccupied(
-                    position + first, firstCellCorner, sameLayerUpperCorner,
-                    sampleWorldVoxel, sampleWorldHammerState) ||
-                !IsShapeCornerOccupied(
-                    position + second, secondCellCorner, sameLayerUpperCorner,
-                    sampleWorldVoxel, sampleWorldHammerState))
+            // The two cardinal neighbors must be occupied, but do not require
+            // either one's individual mesh to retain this exact vertex here.
+            // Their actual shared-face coverage is validated symmetrically in the
+            // later triangle-coverage pass. Requiring the vertex at this stage
+            // incorrectly rejected compatible corner-to-corner arrangements.
+            if (!VoxelConstants.IsSolid(sampleWorldVoxel(position + first)) ||
+                !VoxelConstants.IsSolid(sampleWorldVoxel(position + second)))
                 return;
 
             // The diagonal opening must remain clear at the shared corner. A
             // shaped diagonal neighbor counts only if its mesh actually reaches it.
+            bool sameLayerUpperCorner = !ceiling;
             if (IsShapeCornerOccupied(
                     position + diagonalOffset, diagonalCellCorner, sameLayerUpperCorner,
                     sampleWorldVoxel, sampleWorldHammerState))

@@ -806,22 +806,9 @@ namespace Reclaim.VoxelWorld
                 candidateStates[position] = state;
             }
 
-            // Reclassify surface states against the stable first-pass neighbor
-            // geometry. The ordinary base classifier previously used only raw voxel
-            // occupancy, which could choose an inner corner without noticing a full
-            // block or a shaped neighbor at the relevant shared vertex.
-            foreach (Vector3Int position in queries)
-            {
-                if (!VoxelConstants.IsSolid(sampleWorldVoxel(position)))
-                    continue;
-
-                baseStates[position] = VoxelHammerClassifier.ClassifyBaseState(
-                    position, sampleWorldVoxel, sampleWorldHammerState);
-            }
-
             // Apply the same point-triangle support exception as chunk generation.
-            // candidateStates remains the immutable snapshot of PASS 1 shapes, so
-            // earlier reclassifications cannot affect later inner-corner decisions.
+            // The candidateStates dictionary is a stable snapshot of PASS 1 shapes;
+            // do not let an earlier inner-corner conversion affect later neighbors.
             // An upper tetrahedron only contacts three corners, so a solid voxel
             // directly below it can still form an inner-corner notch.
             foreach (Vector3Int position in queries)
@@ -1620,26 +1607,10 @@ namespace Reclaim.VoxelWorld
                             worldCell, sampleWorldVoxel);
                 }
 
-                // Keep the PASS 1 shapes stable while the shape-aware refinement
-                // pass and PASS 1B convert candidate states. The rollback buffer is
-                // reused after these passes for ordinary exposure rollback markers.
+                // Keep the PASS 1 shapes stable while PASS 1B converts supported
+                // lower blocks to inner corners. The rollback buffer is reused after
+                // this pass for the ordinary exposure rollback markers.
                 Array.Copy(baseStates, rollback, baseStates.Length);
-
-                // PASS 1A: resolve every ordinary surface candidate using the
-                // immutable PASS 1 neighbor-shape snapshot. This ensures full blocks
-                // and shaped neighbors are checked at the actual shared vertex.
-                for (int y = 0; y < VoxelConstants.ChunkSize; y++)
-                for (int z = 0; z < VoxelConstants.ChunkSize; z++)
-                for (int x = 0; x < VoxelConstants.ChunkSize; x++)
-                {
-                    int index = VoxelConstants.GetIndex(x, y, z);
-                    if (!VoxelConstants.IsSolid(chunk.Get(x, y, z)))
-                        continue;
-
-                    Vector3Int worldCell = origin + new Vector3Int(x, y, z);
-                    baseStates[index] = (byte)VoxelHammerClassifier.ClassifyBaseState(
-                        worldCell, sampleWorldVoxel, sampleWorldHammerState);
-                }
 
                 // PASS 1B: a solid voxel normally has no exposed floor when
                 // both vertical neighbors are occupied. There is one geometric
@@ -1943,21 +1914,8 @@ namespace Reclaim.VoxelWorld
             Vector3Int worldPosition,
             Func<Vector3Int, VoxelType> sampleWorldVoxel)
         {
-            // This neighbor has no stored hammer state, but its cardinal supports
-            // still need their candidate ramp/corner geometry. Build a non-recursive
-            // occupancy-derived snapshot for those adjacent cells, then classify
-            // the requested neighbor against that snapshot.
-            Func<Vector3Int, VoxelHammerState> sampleCandidateHammerState = position =>
-            {
-                if (!VoxelConstants.IsSolid(sampleWorldVoxel(position)))
-                    return VoxelHammerState.FullBlock;
-
-                return VoxelHammerClassifier.ClassifyBaseState(
-                    position, sampleWorldVoxel);
-            };
-
-            VoxelHammerState state = VoxelHammerClassifier.ClassifyBaseState(
-                worldPosition, sampleWorldVoxel, sampleCandidateHammerState);
+            VoxelHammerState state =
+                VoxelHammerClassifier.ClassifyBaseState(worldPosition, sampleWorldVoxel);
             if (state == VoxelHammerState.FullBlock)
                 return state;
 
