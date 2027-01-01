@@ -155,9 +155,19 @@ namespace Reclaim.VoxelWorld
             float boundary = SampleSurfaceHeight(SurfaceProfiles[index], x, z);
 
             if (CeilingProfiles[index])
+            {
+                // Ceiling-shaped solids hold liquid below the roof profile.
                 upper = Mathf.Min(surface, boundary);
+            }
             else
+            {
+                // Floor-shaped solids hold liquid above their sloped surface.
+                // The previous code set only the lower bound and left upper at zero,
+                // making every non-ceiling shaped cell appear to contain no flowable
+                // liquid even when its waterline was above the shape.
                 lower = boundary;
+                upper = surface;
+            }
 
             return upper > lower + Epsilon;
         }
