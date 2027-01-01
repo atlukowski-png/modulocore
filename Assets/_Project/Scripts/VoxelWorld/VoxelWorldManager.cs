@@ -1330,7 +1330,14 @@ namespace Reclaim.VoxelWorld
                 _shapeSampleCacheScratch;
             sampleCache.Clear();
 
-            for (int worldY = firstY; worldY <= lastY; worldY++)
+            // A converted FullBlock can become a ramp in an overlapping 2x2
+            // whose scan origin was already visited. Repeat the local scan until
+            // no pattern changes, allowing accumulated vertex bits to propagate.
+            int maximumPatternPasses = VoxelConstants.ChunkSize * 2 + 2;
+            for (int pass = 0; pass < maximumPatternPasses; pass++)
+            {
+                int changedThisPass = 0;
+                for (int worldY = firstY; worldY <= lastY; worldY++)
             for (int worldZ = firstZ; worldZ <= lastZ; worldZ++)
             for (int worldX = firstX; worldX <= lastX; worldX++)
             {
@@ -1503,7 +1510,14 @@ namespace Reclaim.VoxelWorld
                 }
 
                 if (changedPattern)
+                {
                     markedCount++;
+                    changedThisPass++;
+                }
+                }
+
+                if (changedThisPass == 0)
+                    break;
             }
 
             return markedCount;
@@ -1587,23 +1601,61 @@ namespace Reclaim.VoxelWorld
                     vertexMask |= (byte)(1 << corner);
             }
 
-            // Manual cardinal ramps are not occupancy-generated packed states.
-            // Preserve their existing two-corner slope in the mask so the forced
-            // center vertex extends that slope instead of treating the cell as
-            // though it were a FullBlock.
-            if (TryGetCardinalRampVertexMask(existingState, out byte cardinalMask))
-                vertexMask |= cardinalMask;
+            // A pattern cell can be hit by more than one overlapping 2x2.
+            // Preserve its already-applied shape bits, including intermediate
+            // packed ramps, before adding this pattern's next center corner.
+            if (TryGetExistingHammerStateVertexMask(
+                    existingState, out byte existingShapeMask))
+                vertexMask |= existingShapeMask;
 
             return VoxelHammerClassifier.ResolveHammerState(vertexMask);
+        }
+
+        private static bool TryGetExistingHammerStateVertexMask(
+            VoxelHammerState state,
+            out byte vertexMask)
+        {
+            vertexMask = 0;
+
+            if (VoxelHammerStateEncoding.IsPackedFloor(state))
+            {
+                VoxelHammerStateEncoding.Decode(
+                    state, out int sw, out int se, out int ne, out int nw);
+                // Floor packed code 0 is the lower/flagged top endpoint.
+                if (sw != 2) vertexMask |= 1 << 4;
+                if (se != 2) vertexMask |= 1 << 5;
+                if (ne != 2) vertexMask |= 1 << 6;
+                if (nw != 2) vertexMask |= 1 << 7;
+                return vertexMask != 0;
+            }
+
+            if (VoxelHammerStateEncoding.IsPackedCeiling(state))
+            {
+                VoxelHammerStateEncoding.Decode(
+                    state, out int sw, out int se, out int ne, out int nw);
+                // Ceiling packed code 2 is the raised/flagged bottom endpoint.
+                if (sw == 2) vertexMask |= 1 << 0;
+                if (se == 2) vertexMask |= 1 << 1;
+                if (ne == 2) vertexMask |= 1 << 2;
+                if (nw == 2) vertexMask |= 1 << 3;
+                return vertexMask != 0;
+            }
+
+            if (TryGetCardinalRampVertexMask(state, out vertexMask))
+                return true;
+
+            if (TryGetManualCornerRampVertexMask(state, out vertexMask))
+                return true;
+
+            return false;
         }
 
         private static bool TryGetCardinalRampVertexMask(
             VoxelHammerState state,
             out byte vertexMask)
         {
-            // Floor cardinal ramps have a low side on the edge opposite their
-            // raised direction. Those two low top corners are flagged in the
-            // packed-floor representation. Ceiling ramps mirror this on bottom.
+            // Floor cardinal ramps encode their existing low top edge.
+            // Ceiling cardinal ramps encode their existing high bottom edge.
             switch (state)
             {
                 case VoxelHammerState.RampNorth:
@@ -1636,6 +1688,83 @@ namespace Reclaim.VoxelWorld
                     vertexMask = 0;
                     return false;
             }
+        }
+
+        private static bool TryGetManualCornerRampVertexMask(
+            VoxelHammerState state,
+            out byte vertexMask)
+        {
+            switch (state)
+            {
+                // Floor inner corners retain their single lowered top corner.
+                case VoxelHammerState.RampInnerNorthEast:
+                    vertexMask = BuildManualCornerRampVertexMask(2, true, false);
+                    return true;
+                case VoxelHammerState.RampInnerSouthEast:
+                    vertexMask = BuildManualCornerRampVertexMask(1, true, false);
+                    return true;
+                case VoxelHammerState.RampInnerSouthWest:
+                    vertexMask = BuildManualCornerRampVertexMask(0, true, false);
+                    return true;
+                case VoxelHammerState.RampInnerNorthWest:
+                    vertexMask = BuildManualCornerRampVertexMask(3, true, false);
+                    return true;
+
+                // Floor outer corners retain the other three lowered top corners.
+                case VoxelHammerState.RampOuterNorthEast:
+                    vertexMask = BuildManualCornerRampVertexMask(0, false, false);
+                    return true;
+                case VoxelHammerState.RampOuterSouthEast:
+                    vertexMask = BuildManualCornerRampVertexMask(3, false, false);
+                    return true;
+                case VoxelHammerState.RampOuterSouthWest:
+                    vertexMask = BuildManualCornerRampVertexMask(2, false, false);
+                    return true;
+                case VoxelHammerState.RampOuterNorthWest:
+                    vertexMask = BuildManualCornerRampVertexMask(1, false, false);
+                    return true;
+
+                // Ceiling inner corners retain their single raised bottom corner.
+                case VoxelHammerState.RampCeilingInnerNorthEast:
+                    vertexMask = BuildManualCornerRampVertexMask(2, true, true);
+                    return true;
+                case VoxelHammerState.RampCeilingInnerSouthEast:
+                    vertexMask = BuildManualCornerRampVertexMask(1, true, true);
+                    return true;
+                case VoxelHammerState.RampCeilingInnerSouthWest:
+                    vertexMask = BuildManualCornerRampVertexMask(0, true, true);
+                    return true;
+                case VoxelHammerState.RampCeilingInnerNorthWest:
+                    vertexMask = BuildManualCornerRampVertexMask(3, true, true);
+                    return true;
+
+                // Ceiling outer corners retain the other three raised bottom corners.
+                case VoxelHammerState.RampCeilingOuterNorthEast:
+                    vertexMask = BuildManualCornerRampVertexMask(0, false, true);
+                    return true;
+                case VoxelHammerState.RampCeilingOuterSouthEast:
+                    vertexMask = BuildManualCornerRampVertexMask(3, false, true);
+                    return true;
+                case VoxelHammerState.RampCeilingOuterSouthWest:
+                    vertexMask = BuildManualCornerRampVertexMask(2, false, true);
+                    return true;
+                case VoxelHammerState.RampCeilingOuterNorthWest:
+                    vertexMask = BuildManualCornerRampVertexMask(1, false, true);
+                    return true;
+
+                default:
+                    vertexMask = 0;
+                    return false;
+            }
+        }
+
+        private static byte BuildManualCornerRampVertexMask(
+            int horizontalCorner, bool inner, bool ceiling)
+        {
+            int ringStart = ceiling ? 0 : 4;
+            byte ringMask = (byte)(0x0F << ringStart);
+            byte apexBit = (byte)(1 << (ringStart + horizontalCorner));
+            return inner ? apexBit : (byte)(ringMask & ~apexBit);
         }
 
         private bool IsWorldVertexToBeSmoothed(
