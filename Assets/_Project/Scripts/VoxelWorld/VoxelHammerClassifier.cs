@@ -25,6 +25,20 @@ namespace Reclaim.VoxelWorld
         private static readonly Vector3Int West = new Vector3Int(-1, 0, 0);
         private static readonly Vector3Int[] CardinalDirections = { North, East, South, West };
 
+        // Hammer geometry is immutable for each state. Build its vertex and face
+        // masks once instead of reconstructing them for every voxel/face during
+        // chunk classification, exposure rollback, and meshing.
+        private static readonly byte[] KeptVertexMaskByState = BuildKeptVertexMaskCache();
+        private static readonly byte[,] FaceCornerMaskByState = BuildFaceCornerMaskCache();
+        private static readonly byte[] FaceCornerCountByMask =
+        {
+            0, 1, 1, 2,
+            1, 2, 2, 3,
+            1, 2, 2, 3,
+            2, 3, 3, 4
+        };
+        private static readonly bool[] CeilingFacingByState = BuildCeilingFacingCache();
+
         /// <summary>
         /// Implements the reference base_state rules. The sampler must report
         /// original voxel occupancy and must not inspect already-hammered geometry.
@@ -331,7 +345,19 @@ namespace Reclaim.VoxelWorld
         /// Returns the original cube-corner vertices retained by a hammer state.
         /// Vertex index bits are X=1, Y=2, Z=4; zero is the negative side.
         /// </summary>
+        /// <summary>
+        /// Returns the original cube-corner vertices retained by a hammer state.
+        /// Vertex index bits are X=1, Y=2, Z=4; zero is the negative side.
+        /// </summary>
         public static byte GetKeptVertexMask(VoxelHammerState state)
+        {
+            int stateIndex = (byte)state;
+            return (uint)stateIndex < (uint)KeptVertexMaskByState.Length
+                ? KeptVertexMaskByState[stateIndex]
+                : byte.MaxValue;
+        }
+
+        private static byte ComputeKeptVertexMask(VoxelHammerState state)
         {
             if (state == VoxelHammerState.FullBlock)
                 return byte.MaxValue;
@@ -487,47 +513,80 @@ namespace Reclaim.VoxelWorld
                 return 0;
 
             int expected = direction.x + direction.y + direction.z > 0 ? 1 : 0;
-            byte keptVertices = GetKeptVertexMask(state);
-            byte faceMask = 0;
+            int stateIndex = (byte)state;
+            if ((uint)stateIndex >= (uint)VoxelHammerState.Count)
+                stateIndex = (int)VoxelHammerState.FullBlock;
 
-            for (int vertex = 0; vertex < 8; vertex++)
-            {
-                if ((keptVertices & (1 << vertex)) == 0)
-                    continue;
-
-                int x = vertex & 1;
-                int y = (vertex >> 1) & 1;
-                int z = (vertex >> 2) & 1;
-                int normalCoordinate = axis == 0 ? x : axis == 1 ? y : z;
-                if (normalCoordinate != expected)
-                    continue;
-
-                int firstProjected = axis == 0 ? y : x;
-                int secondProjected = axis == 2 ? y : z;
-                int projectedIndex = firstProjected | (secondProjected << 1);
-                faceMask |= (byte)(1 << projectedIndex);
-            }
-
-            return faceMask;
+            return FaceCornerMaskByState[stateIndex, axis * 2 + expected];
         }
 
-        public static int CountFaceCorners(byte faceMask)
-        {
-            int count = 0;
-            for (int bit = 0; bit < 4; bit++)
-                if ((faceMask & (1 << bit)) != 0)
-                    count++;
-            return count;
-        }
+        public static int CountFaceCorners(byte faceMask) =>
+            FaceCornerCountByMask[faceMask & 0x0F];
 
         public static bool IsCeilingFacing(VoxelHammerState state)
         {
-            if (VoxelHammerStateEncoding.IsPackedCeiling(state) ||
-                state == VoxelHammerState.HalfSlabTop)
-                return true;
+            int stateIndex = (byte)state;
+            return (uint)stateIndex < (uint)CeilingFacingByState.Length &&
+                   CeilingFacingByState[stateIndex];
+        }
 
-            return TryGetRuleShape(
-                state, out _, out _, out _, out bool ceiling) && ceiling;
+        private static byte[] BuildKeptVertexMaskCache()
+        {
+            var masks = new byte[(int)VoxelHammerState.Count];
+            for (int state = 0; state < masks.Length; state++)
+                masks[state] = ComputeKeptVertexMask((VoxelHammerState)state);
+            return masks;
+        }
+
+        private static byte[,] BuildFaceCornerMaskCache()
+        {
+            var masks = new byte[(int)VoxelHammerState.Count, 6];
+            for (int state = 0; state < masks.GetLength(0); state++)
+            {
+                byte keptVertices = KeptVertexMaskByState[state];
+                for (int axis = 0; axis < 3; axis++)
+                for (int expected = 0; expected <= 1; expected++)
+                {
+                    byte faceMask = 0;
+                    for (int vertex = 0; vertex < 8; vertex++)
+                    {
+                        if ((keptVertices & (1 << vertex)) == 0)
+                            continue;
+
+                        int x = vertex & 1;
+                        int y = (vertex >> 1) & 1;
+                        int z = (vertex >> 2) & 1;
+                        int normalCoordinate = axis == 0 ? x : axis == 1 ? y : z;
+                        if (normalCoordinate != expected)
+                            continue;
+
+                        int firstProjected = axis == 0 ? y : x;
+                        int secondProjected = axis == 2 ? y : z;
+                        int projectedIndex = firstProjected | (secondProjected << 1);
+                        faceMask |= (byte)(1 << projectedIndex);
+                    }
+
+                    masks[state, axis * 2 + expected] = faceMask;
+                }
+            }
+
+            return masks;
+        }
+
+        private static bool[] BuildCeilingFacingCache()
+        {
+            var facing = new bool[(int)VoxelHammerState.Count];
+            for (int state = 0; state < facing.Length; state++)
+            {
+                VoxelHammerState hammerState = (VoxelHammerState)state;
+                facing[state] =
+                    VoxelHammerStateEncoding.IsPackedCeiling(hammerState) ||
+                    hammerState == VoxelHammerState.HalfSlabTop ||
+                    (TryGetRuleShape(
+                        hammerState, out _, out _, out _, out bool ceiling) && ceiling);
+            }
+
+            return facing;
         }
     }
 }
