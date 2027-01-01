@@ -1264,22 +1264,20 @@ namespace Reclaim.VoxelWorld
             _knownEmptyChunkCoordinates.Remove(coordinate);
             _chunks.Add(coordinate, chunk);
             if (hasSavedData)
-            {
                 _chunksWithSavedData.Add(coordinate);
-            }
             else
-            {
                 _chunksWithSavedData.Remove(coordinate);
-                if (!chunk.IsEmpty)
-                {
-                    int markedPatterns = MarkNearbyDiagonalRampAirFullBlockPatterns(coordinate);
-                    if (markedPatterns > 0)
-                    {
-                        Debug.Log(
-                            $"Project Reclaim: converted {markedPatterns} diagonal-ramp 2x2 FullBlocks to matching inner corners in loaded neighborhood of chunk {coordinate}, including chunk boundaries.",
-                            this);
-                    }
-                }
+
+            // Run the pattern scan for every newly loaded vertical neighbor,
+            // including empty and saved chunks. Saved cells remain read-only in
+            // TryGetProceduralPatternCell, but an upper saved chunk can still
+            // provide the Air/point-triangle state needed to validate the row below.
+            int markedPatterns = MarkNearbyDiagonalRampAirFullBlockPatterns(coordinate);
+            if (markedPatterns > 0)
+            {
+                Debug.Log(
+                    $"Project Reclaim: converted {markedPatterns} diagonal-ramp 2x2 FullBlocks to matching inner corners in loaded neighborhood of chunk {coordinate}, including chunk boundaries.",
+                    this);
             }
             if (hasSavedData)
             {
@@ -1314,8 +1312,7 @@ namespace Reclaim.VoxelWorld
         /// </summary>
         private int MarkNearbyDiagonalRampAirFullBlockPatterns(Vector3Int loadedCoordinate)
         {
-            if (_chunksWithSavedData.Contains(loadedCoordinate) ||
-                !_chunks.ContainsKey(loadedCoordinate))
+            if (!_chunks.ContainsKey(loadedCoordinate))
                 return 0;
 
             Vector3Int origin = loadedCoordinate * VoxelConstants.ChunkSize;
