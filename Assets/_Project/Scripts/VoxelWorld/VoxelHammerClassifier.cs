@@ -98,13 +98,14 @@ namespace Reclaim.VoxelWorld
             int holeCount = 0;
             Vector3Int holeA = default;
             Vector3Int holeB = default;
-            CountDiagonalHole(position, North, East, sampleWorldVoxel,
+            Vector3Int surfaceDiagonalOffset = ceiling ? Down : Up;
+            CountDiagonalHole(position, North, East, surfaceDiagonalOffset, sampleWorldVoxel,
                 ref holeCount, ref holeA, ref holeB);
-            CountDiagonalHole(position, East, South, sampleWorldVoxel,
+            CountDiagonalHole(position, East, South, surfaceDiagonalOffset, sampleWorldVoxel,
                 ref holeCount, ref holeA, ref holeB);
-            CountDiagonalHole(position, South, West, sampleWorldVoxel,
+            CountDiagonalHole(position, South, West, surfaceDiagonalOffset, sampleWorldVoxel,
                 ref holeCount, ref holeA, ref holeB);
-            CountDiagonalHole(position, West, North, sampleWorldVoxel,
+            CountDiagonalHole(position, West, North, surfaceDiagonalOffset, sampleWorldVoxel,
                 ref holeCount, ref holeA, ref holeB);
 
             if (holeCount != 1)
@@ -156,6 +157,7 @@ namespace Reclaim.VoxelWorld
             Vector3Int position,
             Vector3Int first,
             Vector3Int second,
+            Vector3Int surfaceDiagonalOffset,
             Func<Vector3Int, VoxelType> sampleWorldVoxel,
             ref int holeCount,
             ref Vector3Int holeA,
@@ -164,10 +166,16 @@ namespace Reclaim.VoxelWorld
             // A missing diagonal is an inner-corner candidate only when
             // both cardinal voxels that border that diagonal are occupied.
             // The two opposite cardinal directions are deliberately irrelevant.
+            Vector3Int diagonalOffset = first + second;
             if (!VoxelConstants.IsSolid(sampleWorldVoxel(position + first)) ||
                 !VoxelConstants.IsSolid(sampleWorldVoxel(position + second)) ||
-                VoxelConstants.IsSolid(
-                    sampleWorldVoxel(position + first + second)))
+                VoxelConstants.IsSolid(sampleWorldVoxel(position + diagonalOffset)) ||
+                // The corner point is on the exposed top for a floor ramp and
+                // the exposed bottom for a ceiling ramp. A solid voxel in that
+                // diagonal octant means the apparent 2D air notch is not an
+                // actual 3D opening, so do not aim an inner corner into it.
+                VoxelConstants.IsSolid(sampleWorldVoxel(
+                    position + diagonalOffset + surfaceDiagonalOffset)))
                 return;
 
             holeCount++;
