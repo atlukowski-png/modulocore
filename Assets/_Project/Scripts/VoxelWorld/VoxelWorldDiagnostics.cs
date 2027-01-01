@@ -92,6 +92,23 @@ namespace Reclaim.VoxelWorld
             MinimumChunkWorkSpacingMs = minimumSpacingSeconds * 1000f;
         }
 
+        public static int WaterCellUpdatesLastTick { get; private set; }
+        public static int WaterQueuedCellCount { get; private set; }
+        public static int WaterCellUpdateBudget { get; private set; }
+        public static int WaterMeshQueueCount { get; private set; }
+        public static float WaterSimulationMilliseconds { get; private set; }
+
+        public static void RecordWaterSimulation(
+            int processedCells, int queuedCells, int updateBudget,
+            float milliseconds, int dirtyWaterMeshes)
+        {
+            WaterCellUpdatesLastTick = processedCells;
+            WaterQueuedCellCount = queuedCells;
+            WaterCellUpdateBudget = updateBudget;
+            WaterSimulationMilliseconds = milliseconds;
+            WaterMeshQueueCount = dirtyWaterMeshes;
+        }
+
         private static long _frameStart;
         private static float _frameStreamingMs;
         private static float _frameRefreshStreamingMs;

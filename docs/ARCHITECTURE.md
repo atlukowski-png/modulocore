@@ -115,3 +115,14 @@ Do not allocate a GameObject per voxel. Keep one object per loaded chunk and sta
 - Machine Facing is the orange output direction. On placement, choose the cardinal Facing toward the player. R rotates an already placed machine clockwise; top-down build mode limits rotation to the selected layer.
 - A conveyor's L-shaped corner mesh is shown only when exactly one incoming belt approaches from a perpendicular side. Visuals are refreshed around a changed machine and after chunk loads.
 - Placement ghosts use 80% scale and 50% opacity. Standard blocks clone their real voxel material/texture; factory ghosts reuse the model builders. Ghosts have no colliders or shadows.
+
+
+## Cellular water simulation
+
+Liquid is stored separately from block identity as one byte per cell (0–255). Air cells hold arbitrary amounts; hammered solids retain water in their cut-away free volume without losing the underlying block. A per-hammer-state capacity and waterline lookup is derived from the same eight corner heights used by the terrain mesher. Sampled face openings prevent liquid from passing through closed hammer faces.
+
+The solver is a sparse cellular automaton: only wet coordinates enter its deduplicated active queue. Each update attempts downward transfer first, then moves a bounded amount toward the lowest connected horizontal neighbor. Settled cells sleep until nearby liquid, a solid/shape edit, or a chunk load wakes them. There is no upward-pressure model or infinite source mode in this first pass.
+
+Work is limited by `maxWaterCellUpdatesPerTick` (default 96) and `waterTickIntervalSeconds` (default 0.08). At most one tick runs per rendered frame, so a hitch cannot trigger catch-up work. Queue visits and valid wet-cell processing are both bounded by the same tick budget. Water-only changes use a separate dirty set, limited by `maxWaterMeshRebuildsPerFrame` (default 2); they do not rebuild the terrain mesh or MeshCollider. Unloaded chunks are closed to flow, and border cells are awakened when a neighboring chunk loads.
+
+Chunk snapshot format v3 appends 4096 liquid-volume bytes after voxel IDs and hammer states. v1/v2 snapshots remain readable; legacy `VoxelType.Water` markers migrate to full-volume liquid. Normal flow conserves total volume. If a shape edit reduces capacity and adjacent cells cannot accept the excess immediately, the excess remains stored until space becomes available. Shape volumes and surface clipping use sampled corner profiles, so this is a fast approximate cellular solver, not a pressure-based fluid solver.

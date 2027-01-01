@@ -187,6 +187,7 @@ namespace Reclaim.VoxelWorld
             new ushort[VoxelMaterialCatalog.Count * VoxelConstants.ChunkSize];
         private static readonly Vector3[] GreedyQuadScratch = new Vector3[4];
         private static readonly Vector3[] TetraTriangleScratch = new Vector3[3];
+        private static readonly Vector3[] WaterQuadScratch = new Vector3[4];
         private static NativeArray<byte> BurstBlockKinds;
         private static NativeArray<uint> BurstFaceRows;
         private static bool _burstPathDisabled;
@@ -236,6 +237,23 @@ namespace Reclaim.VoxelWorld
             return (uint)index < ShapeCornerCache.Length
                 ? ShapeCornerCache[index]
                 : ShapeCornerCache[0];
+        }
+
+        /// <summary>
+        /// Returns the four vertical boundary heights used by a hammer shape,
+        /// ordered south-west, south-east, north-east, north-west.
+        /// </summary>
+        public static Vector4 GetWaterSurfaceProfile(
+            VoxelHammerState state, out bool ceilingFacing)
+        {
+            Vector3[] corners = GetShapeCorners(state);
+            ceilingFacing = VoxelHammerClassifier.IsCeilingFacing(state);
+            int ring = ceilingFacing ? 0 : 4;
+            return new Vector4(
+                corners[ring + 3].y,
+                corners[ring + 2].y,
+                corners[ring + 1].y,
+                corners[ring].y);
         }
 
         private static readonly Vector3[][][] ShapeFaceCache = BuildShapeFaceCache();
@@ -1314,10 +1332,15 @@ namespace Reclaim.VoxelWorld
         /// The water renderer has no MeshCollider, so it cannot act as solid ground.
         /// </summary>
         public static Mesh BuildWater(
-            ChunkData chunk, Func<Vector3Int, VoxelType> sampleWorldVoxel)
+            ChunkData chunk,
+            System.Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            System.Func<Vector3Int, VoxelHammerState> sampleWorldHammerState,
+            System.Func<Vector3Int, byte> sampleWorldWaterAmount)
         {
             if (chunk == null) throw new ArgumentNullException(nameof(chunk));
             if (sampleWorldVoxel == null) throw new ArgumentNullException(nameof(sampleWorldVoxel));
+            if (sampleWorldHammerState == null) throw new ArgumentNullException(nameof(sampleWorldHammerState));
+            if (sampleWorldWaterAmount == null) throw new ArgumentNullException(nameof(sampleWorldWaterAmount));
 
             WaterBuffers.Clear();
             List<Vector3> vertices = WaterBuffers.Vertices;
@@ -1331,19 +1354,175 @@ namespace Reclaim.VoxelWorld
             for (int z = 0; z < VoxelConstants.ChunkSize; z++)
             for (int x = 0; x < VoxelConstants.ChunkSize; x++)
             {
-                if (chunk.Get(x, y, z) != VoxelType.Water)
+                byte amount = chunk.GetWaterAmount(x, y, z);
+                if (amount == 0)
                     continue;
 
+                VoxelType voxelType = chunk.GetSolidVoxelType(x, y, z);
+                VoxelHammerState shape = chunk.GetHammerState(x, y, z);
+                float surface = VoxelFluidGeometry.GetSurfaceHeight(voxelType, shape, amount);
                 Vector3Int worldCell = origin + new Vector3Int(x, y, z);
-                for (int face = 0; face < FaceDirections.Length; face++)
+                Vector3Int above = worldCell + Vector3Int.up;
+                VoxelType aboveType = sampleWorldVoxel(above);
+                VoxelHammerState aboveShape = sampleWorldHammerState(above);
+                byte aboveAmount = sampleWorldWaterAmount(above);
+
+                // A solid hammered cell above can still have a bottom opening.
+                // Expose the water surface through that opening instead of hiding it
+                // merely because the neighboring cell contains some solid geometry.
+                if (aboveAmount == 0)
                 {
-                    if (face == 3 ||
-                        sampleWorldVoxel(worldCell + FaceDirections[face]) != VoxelType.Air)
+                    if (!VoxelConstants.IsSolid(voxelType))
+                    {
+                        // Regular air/water cells have a flat liquid surface. Emit one
+                        // quad instead of sixteen clipping patches.
+                        WaterQuadScratch[0] = new Vector3(x, y + surface, z + 1f);
+                        WaterQuadScratch[1] = new Vector3(x + 1f, y + surface, z + 1f);
+                        WaterQuadScratch[2] = new Vector3(x + 1f, y + surface, z);
+                        WaterQuadScratch[3] = new Vector3(x, y + surface, z);
+                        AddPlanarQuad(vertices, uvs, normals, tangents, triangles,
+                            Vector3.zero, WaterQuadScratch, 0);
+                    }
+                    else
+                    {
+                    const int topResolution = 4;
+                    for (int patchZ = 0; patchZ < topResolution; patchZ++)
+                    for (int patchX = 0; patchX < topResolution; patchX++)
+                    {
+                        float x0 = patchX / (float)topResolution;
+                        float x1 = (patchX + 1) / (float)topResolution;
+                        float z0 = patchZ / (float)topResolution;
+                        float z1 = (patchZ + 1) / (float)topResolution;
+                        float cx = (x0 + x1) * 0.5f;
+                        float cz = (z0 + z1) * 0.5f;
+
+                        if (VoxelConstants.IsSolid(aboveType) &&
+                            (!VoxelFluidGeometry.TryGetFreeInterval(
+                                aboveType, aboveShape, cx, cz,
+                                out float aboveLow, out float aboveHigh) ||
+                             aboveLow > 0.001f || aboveHigh <= 0.001f))
+                            continue;
+
+                        if (!VoxelFluidGeometry.TryGetFluidInterval(
+                                voxelType, shape, amount, cx, cz, out _, out float centerHigh) ||
+                            centerHigh < surface - 0.01f)
+                            continue;
+
+                        if (!VoxelFluidGeometry.TryGetFluidInterval(
+                                voxelType, shape, amount, x0, z0, out _, out float h00) ||
+                            !VoxelFluidGeometry.TryGetFluidInterval(
+                                voxelType, shape, amount, x1, z0, out _, out float h10) ||
+                            !VoxelFluidGeometry.TryGetFluidInterval(
+                                voxelType, shape, amount, x1, z1, out _, out float h11) ||
+                            !VoxelFluidGeometry.TryGetFluidInterval(
+                                voxelType, shape, amount, x0, z1, out _, out float h01) ||
+                            Mathf.Min(Mathf.Min(h00, h10), Mathf.Min(h11, h01)) <
+                                surface - 0.015f)
+                            continue;
+
+                        WaterQuadScratch[0] = new Vector3(x + x0, y + surface, z + z1);
+                        WaterQuadScratch[1] = new Vector3(x + x1, y + surface, z + z1);
+                        WaterQuadScratch[2] = new Vector3(x + x1, y + surface, z + z0);
+                        WaterQuadScratch[3] = new Vector3(x + x0, y + surface, z + z0);
+                        AddPlanarQuad(vertices, uvs, normals, tangents, triangles,
+                            Vector3.zero, WaterQuadScratch, 0);
+                    }
+                    }
+                }
+
+                // Only render a shoreline where the neighbor face has a real opening.
+                // Higher adjacent water raises the lower edge and hides shared walls.
+                for (int side = 0; side < 4; side++)
+                {
+                    int face = side == 0 ? 0 : side == 1 ? 1 : side == 2 ? 4 : 5;
+                    Vector3Int direction = FaceDirections[face];
+                    Vector3Int neighborPosition = worldCell + direction;
+                    VoxelType neighborType = sampleWorldVoxel(neighborPosition);
+                    VoxelHammerState neighborShape =
+                        sampleWorldHammerState(neighborPosition);
+                    byte neighborAmount = sampleWorldWaterAmount(neighborPosition);
+
+                    if (VoxelConstants.IsSolid(neighborType) &&
+                        !VoxelFluidGeometry.CanFlowAcross(
+                            voxelType, shape, amount,
+                            neighborType, neighborShape, direction))
                         continue;
 
-                    AddPlanarQuad(vertices, uvs, normals, tangents, triangles,
-                        new Vector3(x, y, z), FaceCorners[face],
-                        GetQuadTriangulationFlags(VoxelHammerState.FullBlock, face));
+                    int sideResolution =
+                        VoxelConstants.IsSolid(voxelType) ||
+                        VoxelConstants.IsSolid(neighborType) ? 4 : 1;
+                    for (int segment = 0; segment < sideResolution; segment++)
+                    {
+                        float t0 = segment / (float)sideResolution;
+                        float t1 = (segment + 1) / (float)sideResolution;
+
+                        float sx0 = face == 0 ? 1f : face == 1 ? 0f : t0;
+                        float sx1 = face == 0 ? 1f : face == 1 ? 0f : t1;
+                        float sz0 = face == 4 ? 1f : face == 5 ? 0f : t0;
+                        float sz1 = face == 4 ? 1f : face == 5 ? 0f : t1;
+
+                        if (!VoxelFluidGeometry.TryGetFluidInterval(
+                                voxelType, shape, amount, sx0, sz0,
+                                out float low0, out float high0) ||
+                            !VoxelFluidGeometry.TryGetFluidInterval(
+                                voxelType, shape, amount, sx1, sz1,
+                                out float low1, out float high1))
+                            continue;
+
+                        float neighborHigh0 = float.NegativeInfinity;
+                        float neighborHigh1 = float.NegativeInfinity;
+                        if (neighborAmount > 0)
+                        {
+                            float nx0 = face == 0 ? 0f : face == 1 ? 1f : t0;
+                            float nx1 = face == 0 ? 0f : face == 1 ? 1f : t1;
+                            float nz0 = face == 4 ? 0f : face == 5 ? 1f : t0;
+                            float nz1 = face == 4 ? 0f : face == 5 ? 1f : t1;
+                            if (VoxelFluidGeometry.TryGetFluidInterval(
+                                    neighborType, neighborShape, neighborAmount,
+                                    nx0, nz0, out _, out float adjacent0))
+                                neighborHigh0 = adjacent0;
+                            if (VoxelFluidGeometry.TryGetFluidInterval(
+                                    neighborType, neighborShape, neighborAmount,
+                                    nx1, nz1, out _, out float adjacent1))
+                                neighborHigh1 = adjacent1;
+                        }
+
+                        low0 = Mathf.Max(low0, neighborHigh0);
+                        low1 = Mathf.Max(low1, neighborHigh1);
+                        if (high0 <= low0 + 0.001f || high1 <= low1 + 0.001f)
+                            continue;
+
+                        switch (face)
+                        {
+                            case 0:
+                                WaterQuadScratch[0] = new Vector3(x + 1f, y + low0, z + t0);
+                                WaterQuadScratch[1] = new Vector3(x + 1f, y + high0, z + t0);
+                                WaterQuadScratch[2] = new Vector3(x + 1f, y + high1, z + t1);
+                                WaterQuadScratch[3] = new Vector3(x + 1f, y + low1, z + t1);
+                                break;
+                            case 1:
+                                WaterQuadScratch[0] = new Vector3(x, y + low1, z + t1);
+                                WaterQuadScratch[1] = new Vector3(x, y + high1, z + t1);
+                                WaterQuadScratch[2] = new Vector3(x, y + high0, z + t0);
+                                WaterQuadScratch[3] = new Vector3(x, y + low0, z + t0);
+                                break;
+                            case 4:
+                                WaterQuadScratch[0] = new Vector3(x + t1, y + low1, z + 1f);
+                                WaterQuadScratch[1] = new Vector3(x + t1, y + high1, z + 1f);
+                                WaterQuadScratch[2] = new Vector3(x + t0, y + high0, z + 1f);
+                                WaterQuadScratch[3] = new Vector3(x + t0, y + low0, z + 1f);
+                                break;
+                            default:
+                                WaterQuadScratch[0] = new Vector3(x + t0, y + low0, z);
+                                WaterQuadScratch[1] = new Vector3(x + t0, y + high0, z);
+                                WaterQuadScratch[2] = new Vector3(x + t1, y + high1, z);
+                                WaterQuadScratch[3] = new Vector3(x + t1, y + low1, z);
+                                break;
+                        }
+
+                        AddPlanarQuad(vertices, uvs, normals, tangents, triangles,
+                            Vector3.zero, WaterQuadScratch, 0);
+                    }
                 }
             }
 

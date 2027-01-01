@@ -4,19 +4,22 @@ using UnityEngine;
 namespace Reclaim.VoxelWorld
 {
     /// <summary>
-    /// One 16-cubed chunk stores voxel type bytes and independent hammer-state bytes.
-    /// Shape variants therefore do not consume block IDs.
+    /// One 16-cubed chunk stores solid voxel IDs, independent hammer states and
+    /// one byte of conserved liquid volume per cell. Water is an overlay, not a block ID.
     /// </summary>
     public sealed class ChunkData
     {
         private readonly byte[] _voxels;
         private readonly byte[] _hammerStates;
+        private readonly byte[] _waterAmounts;
         private int _waterVoxelCount;
         private int _nonAirVoxelCount;
 
         public bool HasWater => _waterVoxelCount > 0;
-        public bool IsEmpty => _nonAirVoxelCount == 0;
-        public bool IsCompletelySolid => _nonAirVoxelCount == VoxelConstants.ChunkVolume && _waterVoxelCount == 0;
+        public int WaterCellCount => _waterVoxelCount;
+        public bool IsEmpty => _nonAirVoxelCount == 0 && _waterVoxelCount == 0;
+        public bool IsCompletelySolid =>
+            _nonAirVoxelCount == VoxelConstants.ChunkVolume && _waterVoxelCount == 0;
         public Vector3Int Coordinate { get; }
         public Vector3Int WorldOrigin => Coordinate * VoxelConstants.ChunkSize;
         public int VoxelCount => _voxels.Length;
@@ -26,34 +29,105 @@ namespace Reclaim.VoxelWorld
             Coordinate = coordinate;
             _voxels = new byte[VoxelConstants.ChunkVolume];
             _hammerStates = new byte[VoxelConstants.ChunkVolume];
+            _waterAmounts = new byte[VoxelConstants.ChunkVolume];
         }
 
+        /// <summary>
+        /// Returns the solid block type, or Water for a wet cell with no solid block.
+        /// A shaped solid can therefore contain water without losing its block identity.
+        /// </summary>
         public VoxelType Get(int x, int y, int z)
+        {
+            ValidateLocalCoordinate(x, y, z);
+            int index = VoxelConstants.GetIndex(x, y, z);
+            byte solid = _voxels[index];
+            return solid == (byte)VoxelType.Air && _waterAmounts[index] > 0
+                ? VoxelType.Water
+                : (VoxelType)solid;
+        }
+
+        /// <summary>Returns the underlying solid block identity without the water overlay.</summary>
+        public VoxelType GetSolidVoxelType(int x, int y, int z)
         {
             ValidateLocalCoordinate(x, y, z);
             return (VoxelType)_voxels[VoxelConstants.GetIndex(x, y, z)];
         }
 
+        public byte GetWaterAmount(int x, int y, int z)
+        {
+            ValidateLocalCoordinate(x, y, z);
+            return _waterAmounts[VoxelConstants.GetIndex(x, y, z)];
+        }
+
+        /// <summary>
+        /// Sets a voxel's solid identity. Setting Water creates a full water cell;
+        /// removing a water-only cell empties it. Removing a solid preserves any
+        /// liquid stored in its carved-out hammer volume.
+        /// </summary>
         public bool Set(int x, int y, int z, VoxelType type)
         {
             ValidateLocalCoordinate(x, y, z);
             int index = VoxelConstants.GetIndex(x, y, z);
-            byte value = (byte)type;
+
+            if (type == VoxelType.Water)
+            {
+                bool solidChanged = _voxels[index] != (byte)VoxelType.Air;
+                bool waterChanged = _waterAmounts[index] != byte.MaxValue;
+                if (!solidChanged && !waterChanged)
+                    return false;
+
+                if (solidChanged)
+                    _nonAirVoxelCount--;
+                if (_waterAmounts[index] == 0)
+                    _waterVoxelCount++;
+
+                _voxels[index] = (byte)VoxelType.Air;
+                _waterAmounts[index] = byte.MaxValue;
+                _hammerStates[index] = (byte)VoxelHammerState.FullBlock;
+                return true;
+            }
+
             byte previousValue = _voxels[index];
-            bool changed = previousValue != value;
-            bool shapeReset = changed && _hammerStates[index] != (byte)VoxelHammerState.FullBlock;
-            if (!changed && !shapeReset)
+            if (type == VoxelType.Air && previousValue == (byte)VoxelType.Air)
+            {
+                // Explicitly setting Air on a water-only cell keeps the old removal
+                // behavior. Air edits on carved solids preserve their water overlay.
+                if (_waterAmounts[index] == 0)
+                    return false;
+                _waterAmounts[index] = 0;
+                _waterVoxelCount--;
+                return true;
+            }
+
+            byte value = (byte)type;
+            if (previousValue == value)
                 return false;
 
+            if (previousValue != (byte)VoxelType.Air)
+                _nonAirVoxelCount--;
+            if (value != (byte)VoxelType.Air)
+                _nonAirVoxelCount++;
+
             _voxels[index] = value;
-            if (changed)
-            {
-                if (previousValue != (byte)VoxelType.Air) _nonAirVoxelCount--;
-                if (value != (byte)VoxelType.Air) _nonAirVoxelCount++;
-                if (previousValue == (byte)VoxelType.Water) _waterVoxelCount--;
-                if (value == (byte)VoxelType.Water) _waterVoxelCount++;
-                _hammerStates[index] = (byte)VoxelHammerState.FullBlock;
-            }
+            _hammerStates[index] = (byte)VoxelHammerState.FullBlock;
+            return true;
+        }
+
+        /// <summary>Changes only liquid quantity. Callers must enforce shape capacity.</summary>
+        public bool SetWaterAmount(int x, int y, int z, byte amount)
+        {
+            ValidateLocalCoordinate(x, y, z);
+            int index = VoxelConstants.GetIndex(x, y, z);
+            byte previous = _waterAmounts[index];
+            if (previous == amount)
+                return false;
+
+            if (previous == 0 && amount > 0)
+                _waterVoxelCount++;
+            else if (previous > 0 && amount == 0)
+                _waterVoxelCount--;
+
+            _waterAmounts[index] = amount;
             return true;
         }
 
@@ -77,24 +151,43 @@ namespace Reclaim.VoxelWorld
             return true;
         }
 
-        /// <summary>Legacy type-only snapshot API; hammer states default to full blocks.</summary>
-        public byte[] CopyRawData() => (byte[])_voxels.Clone();
+        /// <summary>
+        /// Legacy type-only snapshot API. Wet air cells are written as Water markers
+        /// so older callers retain the previous visible representation.
+        /// </summary>
+        public byte[] CopyRawData()
+        {
+            byte[] copy = (byte[])_voxels.Clone();
+            for (int i = 0; i < copy.Length; i++)
+            {
+                if (copy[i] == (byte)VoxelType.Air && _waterAmounts[i] > 0)
+                    copy[i] = (byte)VoxelType.Water;
+            }
+            return copy;
+        }
 
         public void LoadRawData(byte[] data)
         {
             if (data == null || data.Length != VoxelConstants.ChunkVolume)
-                throw new ArgumentException("A legacy chunk snapshot must contain 4096 voxel bytes.", nameof(data));
+                throw new ArgumentException(
+                    "A legacy chunk snapshot must contain 4096 voxel bytes.", nameof(data));
+
             Buffer.BlockCopy(data, 0, _voxels, 0, _voxels.Length);
             Array.Clear(_hammerStates, 0, _hammerStates.Length);
-            RecountVoxelCounts();
+            Array.Clear(_waterAmounts, 0, _waterAmounts.Length);
+            RecountVoxelCountsAndMigrateWater();
         }
 
-        /// <summary>8192-byte payload: voxel types followed by hammer states; accepts legacy 4096-byte payloads.</summary>
+        /// <summary>
+        /// v3 payload: 4096 solid voxel bytes, 4096 hammer-state bytes,
+        /// then 4096 liquid-volume bytes. Older 4096/8192-byte snapshots migrate.
+        /// </summary>
         public byte[] CopySnapshotData()
         {
-            byte[] snapshot = new byte[VoxelConstants.ChunkVolume * 2];
+            byte[] snapshot = new byte[VoxelConstants.ChunkVolume * 3];
             Buffer.BlockCopy(_voxels, 0, snapshot, 0, _voxels.Length);
             Buffer.BlockCopy(_hammerStates, 0, snapshot, _voxels.Length, _hammerStates.Length);
+            Buffer.BlockCopy(_waterAmounts, 0, snapshot, _voxels.Length * 2, _waterAmounts.Length);
             return snapshot;
         }
 
@@ -102,23 +195,35 @@ namespace Reclaim.VoxelWorld
         {
             if (data == null ||
                 (data.Length != VoxelConstants.ChunkVolume &&
-                 data.Length != VoxelConstants.ChunkVolume * 2))
-                throw new ArgumentException("A chunk snapshot must contain 4096 or 8192 bytes.", nameof(data));
-
-            Buffer.BlockCopy(data, 0, _voxels, 0, _voxels.Length);
-            if (data.Length == VoxelConstants.ChunkVolume)
+                 data.Length != VoxelConstants.ChunkVolume * 2 &&
+                 data.Length != VoxelConstants.ChunkVolume * 3))
             {
-                Array.Clear(_hammerStates, 0, _hammerStates.Length);
-                RecountVoxelCounts();
-                return;
+                throw new ArgumentException(
+                    "A chunk snapshot must contain 4096, 8192 or 12288 bytes.", nameof(data));
             }
 
-            Buffer.BlockCopy(data, _voxels.Length, _hammerStates, 0, _hammerStates.Length);
+            Buffer.BlockCopy(data, 0, _voxels, 0, _voxels.Length);
+            Array.Clear(_hammerStates, 0, _hammerStates.Length);
+            Array.Clear(_waterAmounts, 0, _waterAmounts.Length);
+
+            if (data.Length >= VoxelConstants.ChunkVolume * 2)
+            {
+                Buffer.BlockCopy(
+                    data, _voxels.Length, _hammerStates, 0, _hammerStates.Length);
+            }
+
+            if (data.Length == VoxelConstants.ChunkVolume * 3)
+            {
+                Buffer.BlockCopy(
+                    data, _voxels.Length * 2, _waterAmounts, 0, _waterAmounts.Length);
+            }
+
+            RecountVoxelCountsAndMigrateWater();
+
             for (int i = 0; i < _hammerStates.Length; i++)
             {
                 if (_hammerStates[i] >= (byte)VoxelHammerState.Count ||
-                    _voxels[i] == (byte)VoxelType.Air ||
-                    _voxels[i] == (byte)VoxelType.Water)
+                    _voxels[i] == (byte)VoxelType.Air)
                 {
                     _hammerStates[i] = (byte)VoxelHammerState.FullBlock;
                 }
@@ -128,18 +233,28 @@ namespace Reclaim.VoxelWorld
                         (VoxelHammerState)_hammerStates[i]);
                 }
             }
-            RecountVoxelCounts();
         }
 
-        private void RecountVoxelCounts()
+        private void RecountVoxelCountsAndMigrateWater()
         {
             _nonAirVoxelCount = 0;
             _waterVoxelCount = 0;
+
             for (int i = 0; i < _voxels.Length; i++)
             {
                 byte voxel = _voxels[i];
-                if (voxel != (byte)VoxelType.Air) _nonAirVoxelCount++;
-                if (voxel == (byte)VoxelType.Water) _waterVoxelCount++;
+                if (voxel == (byte)VoxelType.Water)
+                {
+                    _voxels[i] = (byte)VoxelType.Air;
+                    if (_waterAmounts[i] == 0)
+                        _waterAmounts[i] = byte.MaxValue;
+                    voxel = (byte)VoxelType.Air;
+                }
+
+                if (voxel != (byte)VoxelType.Air)
+                    _nonAirVoxelCount++;
+                if (_waterAmounts[i] > 0)
+                    _waterVoxelCount++;
             }
         }
 
@@ -148,8 +263,10 @@ namespace Reclaim.VoxelWorld
             if ((uint)x >= VoxelConstants.ChunkSize ||
                 (uint)y >= VoxelConstants.ChunkSize ||
                 (uint)z >= VoxelConstants.ChunkSize)
+            {
                 throw new ArgumentOutOfRangeException(
                     nameof(x), $"Local voxel coordinate ({x}, {y}, {z}) is outside a chunk.");
+            }
         }
     }
 }

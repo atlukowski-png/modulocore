@@ -13,7 +13,7 @@ namespace Reclaim.Game
     {
         private const float RefreshInterval = 0.20f;
         private const float PanelWidth = 790f;
-        private const float PanelHeight = 482f;
+        private const float PanelHeight = 503f;
         private const float LineHeight = 21f;
 
         private bool _visible = true;
@@ -24,7 +24,7 @@ namespace Reclaim.Game
         private GUIStyle _headerStyle;
         private GUIStyle _bodyStyle;
         private GUIStyle _footerStyle;
-        private readonly string[] _lines = new string[19];
+        private readonly string[] _lines = new string[20];
 
         private ProfilerRecorder _mainThread;
         private ProfilerRecorder _renderThread;
@@ -116,6 +116,7 @@ namespace Reclaim.Game
             _lines[18] = _worldManager != null
                 ? $"HANDOFF  3x3 {(_worldManager.IsPriorityNeighborhoodReady ? "READY" : "loading")} | Q {_worldManager.PriorityChunkQueueCount:N0} | LOD {_worldManager.DirtyDistantTileCount:N0} | Hold {_worldManager.DeferredChunkUnloadCount:N0}"
                 : "PRIORITY    World manager not available";
+            _lines[19] = $"WATER CA  Updates {VoxelWorldDiagnostics.WaterCellUpdatesLastTick}/{VoxelWorldDiagnostics.WaterCellUpdateBudget} per tick | Active {VoxelWorldDiagnostics.WaterQueuedCellCount:N0} | MeshQ {VoxelWorldDiagnostics.WaterMeshQueueCount:N0} | Sim {VoxelWorldDiagnostics.WaterSimulationMilliseconds:F3} ms";
         }
 
         private static string FormatTime(ProfilerRecorder recorder)

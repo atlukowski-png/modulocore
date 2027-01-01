@@ -12,7 +12,7 @@ namespace Reclaim.VoxelWorld
     public sealed class ChunkSaveStore
     {
         private const int FileMagic = 0x52434C4D; // RCLM
-        private const int FileVersion = 2;
+        private const int FileVersion = 3;
         private readonly string _worldDirectory;
         private readonly int _worldSeed;
 
@@ -51,7 +51,7 @@ namespace Reclaim.VoxelWorld
                     int magic = reader.ReadInt32();
                     int version = reader.ReadInt32();
                     if (magic != FileMagic ||
-                        (version != 1 && version != FileVersion) ||
+                        (version < 1 || version > FileVersion) ||
                         reader.ReadInt32() != _worldSeed ||
                         reader.ReadInt32() != coordinate.x ||
                         reader.ReadInt32() != coordinate.y ||
@@ -65,10 +65,10 @@ namespace Reclaim.VoxelWorld
                     uint checksum = reader.ReadUInt32();
                     int compressedLength = reader.ReadInt32();
 
-                    bool validRawLength = version == 1
-                        ? rawLength == VoxelConstants.ChunkVolume
-                        : rawLength == VoxelConstants.ChunkVolume ||
-                          rawLength == VoxelConstants.ChunkVolume * 2;
+                    bool validRawLength =
+                        rawLength == VoxelConstants.ChunkVolume ||
+                        (version >= 2 && rawLength == VoxelConstants.ChunkVolume * 2) ||
+                        (version >= 3 && rawLength == VoxelConstants.ChunkVolume * 3);
                     if (!validRawLength || compressedLength <= 0 ||
                         compressedLength > 1024 * 1024 ||
                         compressedLength > stream.Length - stream.Position)
@@ -113,8 +113,9 @@ namespace Reclaim.VoxelWorld
         {
             if (voxelData == null ||
                 (voxelData.Length != VoxelConstants.ChunkVolume &&
-                 voxelData.Length != VoxelConstants.ChunkVolume * 2))
-                throw new ArgumentException("Chunk snapshots must contain 4096 or 8192 bytes.", nameof(voxelData));
+                 voxelData.Length != VoxelConstants.ChunkVolume * 2 &&
+                 voxelData.Length != VoxelConstants.ChunkVolume * 3))
+                throw new ArgumentException("Chunk snapshots must contain 4096, 8192 or 12288 bytes.", nameof(voxelData));
 
             Directory.CreateDirectory(_worldDirectory);
 
