@@ -195,16 +195,19 @@ namespace Reclaim.VoxelWorld
             Vector3Int diagonalCellCorner = new Vector3Int(
                 -first.x - second.x, 0, -first.z - second.z);
 
-            // At the target's exposed face, both cardinal neighbors must reach
-            // the corner while the diagonal cell must leave it unoccupied.
+            // The two cardinal neighbors must be occupied, but do not require
+            // either one's individual mesh to retain this exact vertex here.
+            // Their actual shared-face coverage is validated symmetrically in the
+            // later triangle-coverage pass. Requiring the vertex at this stage
+            // incorrectly rejected compatible corner-to-corner arrangements.
+            if (!VoxelConstants.IsSolid(sampleWorldVoxel(position + first)) ||
+                !VoxelConstants.IsSolid(sampleWorldVoxel(position + second)))
+                return;
+
+            // The diagonal opening must remain clear at the shared corner. A
+            // shaped diagonal neighbor counts only if its mesh actually reaches it.
             bool sameLayerUpperCorner = !ceiling;
-            if (!IsShapeCornerOccupied(
-                    position + first, firstCellCorner, sameLayerUpperCorner,
-                    sampleWorldVoxel, sampleWorldHammerState) ||
-                !IsShapeCornerOccupied(
-                    position + second, secondCellCorner, sameLayerUpperCorner,
-                    sampleWorldVoxel, sampleWorldHammerState) ||
-                IsShapeCornerOccupied(
+            if (IsShapeCornerOccupied(
                     position + diagonalOffset, diagonalCellCorner, sameLayerUpperCorner,
                     sampleWorldVoxel, sampleWorldHammerState))
                 return;
