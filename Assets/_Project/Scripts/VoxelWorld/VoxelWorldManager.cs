@@ -1943,8 +1943,21 @@ namespace Reclaim.VoxelWorld
             Vector3Int worldPosition,
             Func<Vector3Int, VoxelType> sampleWorldVoxel)
         {
-            VoxelHammerState state =
-                VoxelHammerClassifier.ClassifyBaseState(worldPosition, sampleWorldVoxel);
+            // This neighbor has no stored hammer state, but its cardinal supports
+            // still need their candidate ramp/corner geometry. Build a non-recursive
+            // occupancy-derived snapshot for those adjacent cells, then classify
+            // the requested neighbor against that snapshot.
+            Func<Vector3Int, VoxelHammerState> sampleCandidateHammerState = position =>
+            {
+                if (!VoxelConstants.IsSolid(sampleWorldVoxel(position)))
+                    return VoxelHammerState.FullBlock;
+
+                return VoxelHammerClassifier.ClassifyBaseState(
+                    position, sampleWorldVoxel);
+            };
+
+            VoxelHammerState state = VoxelHammerClassifier.ClassifyBaseState(
+                worldPosition, sampleWorldVoxel, sampleCandidateHammerState);
             if (state == VoxelHammerState.FullBlock)
                 return state;
 
