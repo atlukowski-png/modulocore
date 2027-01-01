@@ -37,11 +37,17 @@ This classifier uses only solid/air occupancy. It does not inspect Perlin values
 
 After a fresh procedural chunk is registered, the diagnostic scans every horizontal 2x2 window that intersects it, including windows crossing X/Z chunk faces and corners. A match contains exactly one Air cell, exactly two terrain-forming ramp shapes on opposite diagonals, and exactly one terrain-forming FullBlock. Ramp shapes include generated packed floor/ceiling corners, cardinal ramps, and inner/outer L-corner ramps, including their ceiling variants.
 
-The matching FullBlock is changed to the existing Brick block type as a temporary visual identifier. If that block belongs to a previously loaded neighboring chunk, that chunk is marked dirty so its mesh is rebuilt. A console message reports the matches found during the load. Windows touching any chunk restored from saved data are skipped, so the diagnostic does not rewrite player-edited snapshots. The marker remains transient: it is not added to the modified-chunk save set.
+The matching FullBlock retains its original terrain voxel type and receives an inner-corner hammer state through SetHammerState. The inner corner points diagonally from the FullBlock toward the Air cell. A floor-facing pair of ramps creates the matching floor inner-corner state; a ceiling-facing pair creates its mirrored ceiling state. Both detected ramps must agree on floor/ceiling orientation. A neighboring chunk is marked dirty when its FullBlock is converted so its mesh is rebuilt. A console message reports the conversions found during the load. Windows touching any chunk restored from saved data are skipped, so the diagnostic does not rewrite player-edited snapshots. The conversion remains transient and is not added to the modified-chunk save set.
 
 ## Manual L-corner orientation
 
 The four floor and four ceiling outer-corner states now target their named compass corner rather than the opposite corner. On a floor outer-corner shape, the named top corner rises while the other three top corners remain at the lower endpoint. The ceiling outer-corner states mirror this vertically: the named bottom corner lowers while the other three remain at the upper endpoint. Inner-corner states keep their complementary three-high/one-low topology. This preserves the eight original cube-corner positions; no midpoint vertices are introduced.
+
+## Four-vertex diagonal and outer-corner geometry
+
+A generated packed floor state with exactly one raised top corner, its mirrored packed ceiling state with exactly one lowered bottom corner, and each manual outer-corner ramp use a four-vertex tetrahedron path. The apex is the raised/lowered original cube corner. The base contains the three original corners on the opposite ring after excluding the base corner diagonally opposite the apex. For example, an upper apex at vertex 4 uses base vertices 0, 1, and 3; bottom vertex 2 is excluded. Other orientations rotate this same rule.
+
+The four tetrahedron faces are wound outward. Faces on voxel boundaries still use shape-aware neighbor coverage. The floor/ceiling base is treated as its actual three-point triangle during culling, so a supporting solid block below/above is not incorrectly stripped of its entire quad and does not leave a slit. This geometry uses only four original cube vertices and does not introduce midpoint vertices.
 
 ## Geometry and persistence
 

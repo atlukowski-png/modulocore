@@ -37,8 +37,6 @@ namespace Reclaim.VoxelWorld
         private float minimumChunkWorkSpacingSeconds = 0.001f;
         private int priorityChunkWorkOperationsPerFrame = 8;
         private float priorityChunkWorkBudgetMilliseconds = 6f;
-        // Temporary visual marker used to verify the generated diagonal-ramp 2x2 detector.
-        private const VoxelType DiagonalRampAirFullBlockDebugMarker = VoxelType.Brick;
 
         private const int DistantRootTileSizeChunks = 512;
         private const int DistantMinimumTileSizeChunks = 16;
@@ -1269,7 +1267,7 @@ namespace Reclaim.VoxelWorld
                     if (markedPatterns > 0)
                     {
                         Debug.Log(
-                            $"Project Reclaim: marked {markedPatterns} diagonal-ramp 2x2 pattern(s) in loaded neighborhood of chunk {coordinate}, including chunk boundaries.",
+                            $"Project Reclaim: converted {markedPatterns} diagonal-ramp 2x2 FullBlocks to matching inner corners in loaded neighborhood of chunk {coordinate}, including chunk boundaries.",
                             this);
                     }
                 }
@@ -1368,7 +1366,33 @@ namespace Reclaim.VoxelWorld
                 if (fullCount != 1)
                     continue;
 
-                // Change only the FullBlock cell; Brick stays solid for occlusion.
+                // Both detected ramps must face the same surface. Keep the
+                // actual ramp cells paired by their diagonal, even when all four
+                // cells happen to belong to the same ChunkData instance.
+                ChunkData rampChunkA;
+                Vector3Int rampLocalA;
+                ChunkData rampChunkB;
+                Vector3Int rampLocalB;
+                if (ramp00 && ramp11)
+                {
+                    rampChunkA = chunk00;
+                    rampLocalA = local00;
+                    rampChunkB = chunk11;
+                    rampLocalB = local11;
+                }
+                else
+                {
+                    rampChunkA = chunk10;
+                    rampLocalA = local10;
+                    rampChunkB = chunk01;
+                    rampLocalB = local01;
+                }
+
+                bool ceilingA = IsCeilingDiagonalPatternRamp(rampChunkA, rampLocalA);
+                bool ceilingB = IsCeilingDiagonalPatternRamp(rampChunkB, rampLocalB);
+                if (ceilingA != ceilingB)
+                    continue;
+
                 ChunkData fullChunk;
                 Vector3Int fullCoordinate;
                 Vector3Int fullLocal;
@@ -1377,12 +1401,18 @@ namespace Reclaim.VoxelWorld
                 else if (full01) { fullChunk = chunk01; fullCoordinate = coordinate01; fullLocal = local01; }
                 else { fullChunk = chunk11; fullCoordinate = coordinate11; fullLocal = local11; }
 
-                fullChunk.Set(fullLocal.x, fullLocal.y, fullLocal.z,
-                    DiagonalRampAirFullBlockDebugMarker);
-                if (fullCoordinate != loadedCoordinate)
-                    MarkChunkDirty(fullCoordinate);
+                VoxelHammerState innerCornerState =
+                    GetDiagonalPatternInnerCornerState(
+                        ceilingA, full00, full10, full01, full11);
 
-                markedCount++;
+                if (fullChunk.SetHammerState(
+                        fullLocal.x, fullLocal.y, fullLocal.z, innerCornerState))
+                {
+                    if (fullCoordinate != loadedCoordinate)
+                        MarkChunkDirty(fullCoordinate);
+
+                    markedCount++;
+                }
             }
 
             return markedCount;
@@ -1447,6 +1477,64 @@ namespace Reclaim.VoxelWorld
                 default:
                     return false;
             }
+        }
+
+        private static bool IsCeilingDiagonalPatternRamp(
+            ChunkData chunk, Vector3Int local)
+        {
+            VoxelHammerState state = chunk.GetHammerState(local.x, local.y, local.z);
+            if (VoxelHammerStateEncoding.IsPackedCeiling(state))
+                return true;
+            if (VoxelHammerStateEncoding.IsPackedFloor(state))
+                return false;
+
+            switch (state)
+            {
+                case VoxelHammerState.RampCeilingNorth:
+                case VoxelHammerState.RampCeilingEast:
+                case VoxelHammerState.RampCeilingSouth:
+                case VoxelHammerState.RampCeilingWest:
+                case VoxelHammerState.RampCeilingInnerNorthEast:
+                case VoxelHammerState.RampCeilingInnerSouthEast:
+                case VoxelHammerState.RampCeilingInnerSouthWest:
+                case VoxelHammerState.RampCeilingInnerNorthWest:
+                case VoxelHammerState.RampCeilingOuterNorthEast:
+                case VoxelHammerState.RampCeilingOuterSouthEast:
+                case VoxelHammerState.RampCeilingOuterSouthWest:
+                case VoxelHammerState.RampCeilingOuterNorthWest:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private static VoxelHammerState GetDiagonalPatternInnerCornerState(
+            bool ceiling,
+            bool full00,
+            bool full10,
+            bool full01,
+            bool full11)
+        {
+            // Grid positions are 00=SW, 10=SE, 01=NW, 11=NE. The inner
+            // corner points diagonally from the FullBlock toward the Air cell.
+            if (full00)
+                return ceiling
+                    ? VoxelHammerState.RampCeilingInnerNorthEast
+                    : VoxelHammerState.RampInnerNorthEast;
+            if (full10)
+                return ceiling
+                    ? VoxelHammerState.RampCeilingInnerNorthWest
+                    : VoxelHammerState.RampInnerNorthWest;
+            if (full01)
+                return ceiling
+                    ? VoxelHammerState.RampCeilingInnerSouthEast
+                    : VoxelHammerState.RampInnerSouthEast;
+            if (full11)
+                return ceiling
+                    ? VoxelHammerState.RampCeilingInnerSouthWest
+                    : VoxelHammerState.RampInnerSouthWest;
+
+            return VoxelHammerState.FullBlock;
         }
 
         private static bool IsFullTerrainBlock(ChunkData chunk, Vector3Int local)

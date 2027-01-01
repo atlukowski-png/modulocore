@@ -186,6 +186,7 @@ namespace Reclaim.VoxelWorld
         private static readonly ushort[] GreedyMaterialRows =
             new ushort[VoxelMaterialCatalog.Count * VoxelConstants.ChunkSize];
         private static readonly Vector3[] GreedyQuadScratch = new Vector3[4];
+        private static readonly Vector3[] TetraTriangleScratch = new Vector3[3];
         private static NativeArray<byte> BurstBlockKinds;
         private static NativeArray<uint> BurstFaceRows;
         private static bool _burstPathDisabled;
@@ -1382,6 +1383,18 @@ namespace Reclaim.VoxelWorld
             Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
         {
             Vector3[] corners = GetShapeCorners(state);
+            if (TryGetPackedDiagonalRampTetra(
+                    state, corners,
+                    out Vector3 baseA, out Vector3 baseB, out Vector3 baseC, out Vector3 apex))
+            {
+                AddFourVertexCornerTetra(
+                    vertices, uvs, normals, tangents, triangles,
+                    origin, worldCell, chunk, localX, localY, localZ,
+                    baseA, baseB, baseC, apex,
+                    sampleWorldVoxel, sampleWorldHammerState);
+                return;
+            }
+
             int exposedSurfaceFace = IsCeilingState(state) ? 3 : 2;
 
             // Shared faces between solid voxels are internal, regardless of shape.
@@ -1403,6 +1416,184 @@ namespace Reclaim.VoxelWorld
                     localX, localY, localZ, sampleWorldVoxel, sampleWorldHammerState))
                 AddCornerFace(vertices, uvs, normals, tangents, triangles,
                     origin, corners, exposedSurfaceFace, state);
+        }
+
+        /// <summary>
+        /// Detects the one-raised/three-base floor corner and its inverse:
+        /// one-low/three-high ceiling corner. Only four original cube corners
+        /// are used: the three base points and the single raised/lowered point.
+        /// </summary>
+        private static bool TryGetPackedDiagonalRampTetra(
+            VoxelHammerState state,
+            Vector3[] corners,
+            out Vector3 baseA,
+            out Vector3 baseB,
+            out Vector3 baseC,
+            out Vector3 apex)
+        {
+            baseA = baseB = baseC = apex = Vector3.zero;
+            int apexCorner = -1;
+            bool floorFacing = false;
+            bool ceilingFacing = false;
+
+            if (VoxelHammerStateEncoding.IsPackedFloor(state))
+            {
+                VoxelHammerStateEncoding.Decode(
+                    state, out int sw, out int se, out int ne, out int nw);
+                int highCount = (sw == 2 ? 1 : 0) + (se == 2 ? 1 : 0) +
+                                (ne == 2 ? 1 : 0) + (nw == 2 ? 1 : 0);
+                if (highCount != 1)
+                    return false;
+
+                if (sw == 2) apexCorner = 0;
+                else if (se == 2) apexCorner = 1;
+                else if (ne == 2) apexCorner = 2;
+                else apexCorner = 3;
+                floorFacing = true;
+            }
+            else if (VoxelHammerStateEncoding.IsPackedCeiling(state))
+            {
+                VoxelHammerStateEncoding.Decode(
+                    state, out int sw, out int se, out int ne, out int nw);
+                int lowCount = (sw == 0 ? 1 : 0) + (se == 0 ? 1 : 0) +
+                               (ne == 0 ? 1 : 0) + (nw == 0 ? 1 : 0);
+                if (lowCount != 1)
+                    return false;
+
+                if (sw == 0) apexCorner = 0;
+                else if (se == 0) apexCorner = 1;
+                else if (ne == 0) apexCorner = 2;
+                else apexCorner = 3;
+                ceilingFacing = true;
+            }
+
+            else if (TryGetCornerShape(
+                         state, out bool inner, out bool ceiling, out int cornerIndex) &&
+                     !inner)
+            {
+                // Manual outer-corner ramps use the same four original cube
+                // vertices as the packed diagonal-ramp states.
+                apexCorner = cornerIndex - 4;
+                floorFacing = !ceiling;
+                ceilingFacing = ceiling;
+            }
+
+
+            if (apexCorner < 0 || (!floorFacing && !ceilingFacing))
+                return false;
+
+            int baseRingStart = floorFacing ? 0 : 4;
+            apex = corners[floorFacing ? 4 + apexCorner : apexCorner];
+
+            // Exclude the base-ring corner diagonally opposite the raised/lowered
+            // apex. For upper vertex 4 (horizontal corner 0), omit bottom vertex 2
+            // and use bottom vertices 0, 1 and 3. The other orientations rotate
+            // this same diagonal exclusion.
+            int baseIndex = 0;
+            for (int offset = 0; offset < 4; offset++)
+            {
+                if (offset == 2)
+                    continue;
+
+                int corner = (apexCorner + offset) & 3;
+                Vector3 point = corners[baseRingStart + corner];
+                if (baseIndex == 0) baseA = point;
+                else if (baseIndex == 1) baseB = point;
+                else baseC = point;
+                baseIndex++;
+            }
+
+            return baseIndex == 3;
+        }
+
+        private static void AddFourVertexCornerTetra(
+            List<Vector3> vertices,
+            List<Vector2> uvs,
+            List<Vector3> normals,
+            List<Vector4> tangents,
+            List<int> triangles,
+            Vector3 origin,
+            Vector3Int worldCell,
+            ChunkData chunk,
+            int localX,
+            int localY,
+            int localZ,
+            Vector3 baseA,
+            Vector3 baseB,
+            Vector3 baseC,
+            Vector3 apex,
+            Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
+        {
+            Vector3 tetraCenter = (baseA + baseB + baseC + apex) * 0.25f;
+            AddTetrahedronTriangle(
+                vertices, uvs, normals, tangents, triangles, origin,
+                worldCell, chunk, localX, localY, localZ,
+                baseA, baseB, baseC, tetraCenter, sampleWorldVoxel, sampleWorldHammerState);
+            AddTetrahedronTriangle(
+                vertices, uvs, normals, tangents, triangles, origin,
+                worldCell, chunk, localX, localY, localZ,
+                apex, baseA, baseB, tetraCenter, sampleWorldVoxel, sampleWorldHammerState);
+            AddTetrahedronTriangle(
+                vertices, uvs, normals, tangents, triangles, origin,
+                worldCell, chunk, localX, localY, localZ,
+                apex, baseB, baseC, tetraCenter, sampleWorldVoxel, sampleWorldHammerState);
+            AddTetrahedronTriangle(
+                vertices, uvs, normals, tangents, triangles, origin,
+                worldCell, chunk, localX, localY, localZ,
+                apex, baseC, baseA, tetraCenter, sampleWorldVoxel, sampleWorldHammerState);
+        }
+
+        private static void AddTetrahedronTriangle(
+            List<Vector3> vertices,
+            List<Vector2> uvs,
+            List<Vector3> normals,
+            List<Vector4> tangents,
+            List<int> triangles,
+            Vector3 origin,
+            Vector3Int worldCell,
+            ChunkData chunk,
+            int localX,
+            int localY,
+            int localZ,
+            Vector3 a,
+            Vector3 b,
+            Vector3 c,
+            Vector3 tetraCenter,
+            Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
+        {
+            Vector3 faceCenter = (a + b + c) / 3f;
+            if (Vector3.Dot(Vector3.Cross(b - a, c - a), faceCenter - tetraCenter) < 0f)
+            {
+                Vector3 swap = b;
+                b = c;
+                c = swap;
+            }
+
+            TetraTriangleScratch[0] = a;
+            TetraTriangleScratch[1] = b;
+            TetraTriangleScratch[2] = c;
+
+            int boundaryFace = -1;
+            for (int face = 0; face < FaceDirections.Length; face++)
+            {
+                float boundary = IsPositiveFace(face) ? 1f : 0f;
+                if (!AllPointsOnFaceBoundary(TetraTriangleScratch, face, boundary))
+                    continue;
+                boundaryFace = face;
+                break;
+            }
+
+            // Boundary triangles still respect shape-aware neighbor culling. The
+            // diagonal tetrahedron face is internal to the voxel.
+            if (boundaryFace >= 0 &&
+                IsFaceFullyOccludedByNeighbor(
+                    TetraTriangleScratch, boundaryFace, worldCell, chunk,
+                    localX, localY, localZ, sampleWorldVoxel, sampleWorldHammerState))
+                return;
+
+            AddTriangle(vertices, uvs, normals, tangents, triangles, origin, a, b, c);
         }
 
         /// <summary>
@@ -1579,19 +1770,19 @@ namespace Reclaim.VoxelWorld
                 case VoxelHammerState.RampInnerSouthEast: inner = true; cornerIndex = 5; return true;
                 case VoxelHammerState.RampInnerSouthWest: inner = true; cornerIndex = 4; return true;
                 case VoxelHammerState.RampInnerNorthWest: inner = true; cornerIndex = 7; return true;
-                case VoxelHammerState.RampOuterNorthEast: cornerIndex = 6; return true;
-                case VoxelHammerState.RampOuterSouthEast: cornerIndex = 5; return true;
-                case VoxelHammerState.RampOuterSouthWest: cornerIndex = 4; return true;
-                case VoxelHammerState.RampOuterNorthWest: cornerIndex = 7; return true;
+                case VoxelHammerState.RampOuterNorthEast: cornerIndex = 4; return true;
+                case VoxelHammerState.RampOuterSouthEast: cornerIndex = 7; return true;
+                case VoxelHammerState.RampOuterSouthWest: cornerIndex = 6; return true;
+                case VoxelHammerState.RampOuterNorthWest: cornerIndex = 5; return true;
 
                 case VoxelHammerState.RampCeilingInnerNorthEast: inner = true; ceiling = true; cornerIndex = 6; return true;
                 case VoxelHammerState.RampCeilingInnerSouthEast: inner = true; ceiling = true; cornerIndex = 5; return true;
                 case VoxelHammerState.RampCeilingInnerSouthWest: inner = true; ceiling = true; cornerIndex = 4; return true;
                 case VoxelHammerState.RampCeilingInnerNorthWest: inner = true; ceiling = true; cornerIndex = 7; return true;
-                case VoxelHammerState.RampCeilingOuterNorthEast: ceiling = true; cornerIndex = 6; return true;
-                case VoxelHammerState.RampCeilingOuterSouthEast: ceiling = true; cornerIndex = 5; return true;
-                case VoxelHammerState.RampCeilingOuterSouthWest: ceiling = true; cornerIndex = 4; return true;
-                case VoxelHammerState.RampCeilingOuterNorthWest: ceiling = true; cornerIndex = 7; return true;
+                case VoxelHammerState.RampCeilingOuterNorthEast: ceiling = true; cornerIndex = 4; return true;
+                case VoxelHammerState.RampCeilingOuterSouthEast: ceiling = true; cornerIndex = 7; return true;
+                case VoxelHammerState.RampCeilingOuterSouthWest: ceiling = true; cornerIndex = 6; return true;
+                case VoxelHammerState.RampCeilingOuterNorthWest: ceiling = true; cornerIndex = 5; return true;
                 default:
                     return false;
             }
@@ -1813,27 +2004,64 @@ namespace Reclaim.VoxelWorld
 
             Vector3Int direction = FaceDirections[face];
             Vector3 translation = (Vector3)direction;
-            // ShapeFaceCache arrays are shared by every voxel of a given hammer
-            // state. Never translate a cached polygon in place: doing so permanently
-            // corrupts the ramp/corner geometry used by later occlusion and render calls.
-            Vector3[] neighborFace = GetShapeFace(
-                neighborState, OppositeFace[face]);
-
-            if (!AllTranslatedPointsOnFaceBoundary(
-                    neighborFace, translation, face, boundary))
-                return false;
-
+            int neighborFaceIndex = OppositeFace[face];
             Vector2[] coverage = FaceCoverageScratch;
-            for (int i = 0; i < neighborFace.Length; i++)
-                coverage[i] = ProjectToFacePlane(neighborFace[i] + translation, face);
+            int coverageCount = 4;
 
-            if (!HasUsablePolygonArea(coverage))
+            // The custom outer-ramp tetrahedron has a triangular base, not the
+            // square base returned by the regular eight-corner shape cache. Use
+            // its actual three-point contact face when deciding whether this
+            // neighbor covers the current face. Otherwise a block under the ramp
+            // can lose its entire top face and leave a slit beside the triangle.
+            if (TryGetPackedDiagonalRampTetra(
+                    neighborState, GetShapeCorners(neighborState),
+                    out Vector3 baseA, out Vector3 baseB, out Vector3 baseC, out _))
+            {
+                int tetraBaseFace = IsCeilingState(neighborState) ? 2 : 3;
+                if (neighborFaceIndex == tetraBaseFace)
+                {
+                    if (!IsTranslatedPointOnFaceBoundary(baseA, translation, face, boundary) ||
+                        !IsTranslatedPointOnFaceBoundary(baseB, translation, face, boundary) ||
+                        !IsTranslatedPointOnFaceBoundary(baseC, translation, face, boundary))
+                        return false;
+
+                    coverage[0] = ProjectToFacePlane(baseA + translation, face);
+                    coverage[1] = ProjectToFacePlane(baseB + translation, face);
+                    coverage[2] = ProjectToFacePlane(baseC + translation, face);
+                    coverageCount = 3;
+                }
+                else
+                {
+                    Vector3[] neighborFace = GetShapeFace(neighborState, neighborFaceIndex);
+                    if (!AllTranslatedPointsOnFaceBoundary(
+                            neighborFace, translation, face, boundary))
+                        return false;
+
+                    for (int i = 0; i < neighborFace.Length; i++)
+                        coverage[i] = ProjectToFacePlane(neighborFace[i] + translation, face);
+                }
+            }
+            else
+            {
+                // ShapeFaceCache arrays are shared by every voxel of a given hammer
+                // state. Never translate a cached polygon in place: doing so permanently
+                // corrupts the ramp/corner geometry used by later occlusion and render calls.
+                Vector3[] neighborFace = GetShapeFace(neighborState, neighborFaceIndex);
+                if (!AllTranslatedPointsOnFaceBoundary(
+                        neighborFace, translation, face, boundary))
+                    return false;
+
+                for (int i = 0; i < neighborFace.Length; i++)
+                    coverage[i] = ProjectToFacePlane(neighborFace[i] + translation, face);
+            }
+
+            if (!HasUsablePolygonArea(coverage, coverageCount))
                 return false;
 
             for (int i = 0; i < currentFace.Length; i++)
             {
                 Vector2 point = ProjectToFacePlane(currentFace[i], face);
-                if (!PointInsideConvexPolygon(point, coverage))
+                if (!PointInsideConvexPolygon(point, coverage, coverageCount))
                     return false;
             }
 
@@ -1883,27 +2111,43 @@ namespace Reclaim.VoxelWorld
             return new Vector2(point.x, point.y);
         }
 
-        private static bool HasUsablePolygonArea(Vector2[] polygon)
+        private static bool IsTranslatedPointOnFaceBoundary(
+            Vector3 point, Vector3 translation, int face, float boundary)
         {
+            const float epsilon = 0.0001f;
+            float coordinate = face == 0 || face == 1
+                ? point.x + translation.x
+                : (face == 2 || face == 3
+                    ? point.y + translation.y
+                    : point.z + translation.z);
+            return Mathf.Abs(coordinate - boundary) <= epsilon;
+        }
+
+        private static bool HasUsablePolygonArea(Vector2[] polygon, int pointCount)
+        {
+            if (pointCount < 3 || pointCount > polygon.Length)
+                return false;
+
             float twiceArea = 0f;
-            for (int i = 0; i < polygon.Length; i++)
+            for (int i = 0; i < pointCount; i++)
             {
                 Vector2 a = polygon[i];
-                Vector2 b = polygon[(i + 1) % polygon.Length];
+                Vector2 b = polygon[(i + 1) % pointCount];
                 twiceArea += a.x * b.y - b.x * a.y;
             }
 
             return Mathf.Abs(twiceArea) > 0.000001f;
         }
 
-        private static bool PointInsideConvexPolygon(Vector2 point, Vector2[] polygon)
+        private static bool PointInsideConvexPolygon(
+            Vector2 point, Vector2[] polygon, int pointCount)
         {
             const float epsilon = 0.0001f;
             float orientation = 0f;
-            for (int i = 0; i < polygon.Length; i++)
+            for (int i = 0; i < pointCount; i++)
             {
                 Vector2 a = polygon[i];
-                Vector2 b = polygon[(i + 1) % polygon.Length];
+                Vector2 b = polygon[(i + 1) % pointCount];
                 float cross = (b.x - a.x) * (point.y - a.y) -
                               (b.y - a.y) * (point.x - a.x);
                 if (Mathf.Abs(cross) <= epsilon)
