@@ -1,121 +1,374 @@
 using System;
+using UnityEngine;
 
 namespace Reclaim.VoxelWorld
 {
     /// <summary>
-    /// Two-pass terrain shape classifier. Pass one marks shared lattice vertices
-    /// with five or more air neighbors. Pass two resolves each voxel's eight-bit
-    /// vertex mask through a fixed 256-entry hammer-state lookup table.
+    /// Per-voxel hammer classification based on the original terrain occupancy.
+    /// The direction convention matches the reference rules: North is -Z,
+    /// East is +X, South is +Z, West is -X, and Y is up.
     /// </summary>
     public static class VoxelHammerClassifier
     {
-        public const int OccupancyGridSize = VoxelConstants.ChunkSize + 2;
-        public const int VertexGridSize = VoxelConstants.ChunkSize + 1;
-        public const int OccupancySampleCount =
-            OccupancyGridSize * OccupancyGridSize * OccupancyGridSize;
-        public const int VertexCount = VertexGridSize * VertexGridSize * VertexGridSize;
-
-        // Mask bits follow the mesher's corner order:
-        // bottom SW, SE, NE, NW, then top SW, SE, NE, NW.
-        //
-        // The 24 non-zero entries cover one, two-adjacent, or three-connected
-        // smoothed vertices on exactly one horizontal ring. Top-ring patterns
-        // become packed floor states; bottom-ring patterns become packed ceiling
-        // states. Flat faces, diagonal-only pairs, mixed top/bottom patterns and
-        // all unlisted combinations remain FullBlock.
-        //
-        // Generated corners use only the voxel's original eight cube-corner
-        // positions. A flagged top corner moves to its matching bottom endpoint;
-        // a flagged bottom corner moves to its matching top endpoint. No
-        // half-height control points are introduced.
-        private static readonly byte[] VertexMaskToHammerState =
+        private enum RuleShapeKind : byte
         {
-            0, 110, 114, 116, 126, 0, 132, 134, 162, 164, 0, 170, 180, 182, 186, 0,
-            105, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            101, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            99, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            89, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            83, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            81, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            53, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            51, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            45, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            35, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            33, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            29, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-        };
-
-        /// <summary>
-        /// Occupancy coordinates are local voxel coordinates from -1 through 16.
-        /// The one-cell halo lets boundary vertices inspect all eight neighbors.
-        /// </summary>
-        public static int GetOccupancyIndex(int localX, int localY, int localZ)
-        {
-            int x = localX + 1;
-            int y = localY + 1;
-            int z = localZ + 1;
-            return x + z * OccupancyGridSize + y * OccupancyGridSize * OccupancyGridSize;
+            Wedge,
+            OuterCorner,
+            InnerCorner
         }
 
-        /// <summary>Index a chunk-local lattice vertex in the 17-cubed flag grid.</summary>
-        public static int GetVertexIndex(int x, int y, int z) =>
-            x + z * VertexGridSize + y * VertexGridSize * VertexGridSize;
+        private static readonly Vector3Int Up = Vector3Int.up;
+        private static readonly Vector3Int Down = Vector3Int.down;
+        private static readonly Vector3Int North = new Vector3Int(0, 0, -1);
+        private static readonly Vector3Int East = new Vector3Int(1, 0, 0);
+        private static readonly Vector3Int South = new Vector3Int(0, 0, 1);
+        private static readonly Vector3Int West = new Vector3Int(-1, 0, 0);
+        private static readonly Vector3Int[] CardinalDirections = { North, East, South, West };
 
         /// <summary>
-        /// PASS 1. occupancy contains 1 for solid and 0 for air. A shared vertex
-        /// is flagged exactly when at least five of its eight incident voxels are air.
+        /// Implements the reference base_state rules. The sampler must report
+        /// original voxel occupancy and must not inspect already-hammered geometry.
         /// </summary>
-        public static void BuildVertexSmoothingFlags(byte[] occupancy, byte[] output)
+        public static VoxelHammerState ClassifyBaseState(
+            Vector3Int position,
+            Func<Vector3Int, VoxelType> sampleWorldVoxel)
         {
-            if (occupancy == null || occupancy.Length < OccupancySampleCount)
-                throw new ArgumentException("The occupancy halo must contain 18x18x18 samples.", nameof(occupancy));
-            if (output == null || output.Length < VertexCount)
-                throw new ArgumentException("The vertex flag buffer must contain 17x17x17 entries.", nameof(output));
+            if (sampleWorldVoxel == null)
+                throw new ArgumentNullException(nameof(sampleWorldVoxel));
 
-            for (int y = 0; y < VertexGridSize; y++)
-            for (int z = 0; z < VertexGridSize; z++)
-            for (int x = 0; x < VertexGridSize; x++)
+            if (!VoxelConstants.IsSolid(sampleWorldVoxel(position)))
+                return VoxelHammerState.FullBlock;
+
+            bool above = VoxelConstants.IsSolid(sampleWorldVoxel(position + Up));
+            bool below = VoxelConstants.IsSolid(sampleWorldVoxel(position + Down));
+
+            // Both solid: buried/wall voxel. Both air: isolated or one-thick layer.
+            if (above == below)
+                return VoxelHammerState.FullBlock;
+
+            bool ceiling = !below;
+            int openCount = 0;
+            Vector3Int openA = default;
+            Vector3Int openB = default;
+            for (int i = 0; i < CardinalDirections.Length; i++)
             {
-                int solidCount =
-                    occupancy[GetOccupancyIndex(x - 1, y - 1, z - 1)] +
-                    occupancy[GetOccupancyIndex(x,     y - 1, z - 1)] +
-                    occupancy[GetOccupancyIndex(x - 1, y,     z - 1)] +
-                    occupancy[GetOccupancyIndex(x,     y,     z - 1)] +
-                    occupancy[GetOccupancyIndex(x - 1, y - 1, z)] +
-                    occupancy[GetOccupancyIndex(x,     y - 1, z)] +
-                    occupancy[GetOccupancyIndex(x - 1, y,     z)] +
-                    occupancy[GetOccupancyIndex(x,     y,     z)];
+                Vector3Int direction = CardinalDirections[i];
+                if (VoxelConstants.IsSolid(sampleWorldVoxel(position + direction)))
+                    continue;
 
-                output[GetVertexIndex(x, y, z)] = solidCount <= 3 ? (byte)1 : (byte)0;
+                if (openCount == 0) openA = direction;
+                else if (openCount == 1) openB = direction;
+                openCount++;
+            }
+
+            if (openCount == 1)
+                return GetWedgeState(openA, ceiling);
+
+            if (openCount == 2 && Dot(openA, openB) == 0)
+                return GetOuterCornerState(openA, openB, ceiling);
+
+            if (openCount == 0)
+            {
+                int holeCount = 0;
+                Vector3Int holeA = default;
+                Vector3Int holeB = default;
+                CountDiagonalHole(position, North, East, sampleWorldVoxel,
+                    ref holeCount, ref holeA, ref holeB);
+                CountDiagonalHole(position, East, South, sampleWorldVoxel,
+                    ref holeCount, ref holeA, ref holeB);
+                CountDiagonalHole(position, South, West, sampleWorldVoxel,
+                    ref holeCount, ref holeA, ref holeB);
+                CountDiagonalHole(position, West, North, sampleWorldVoxel,
+                    ref holeCount, ref holeA, ref holeB);
+
+                if (holeCount == 1)
+                    return GetInnerCornerState(holeA, holeB, ceiling);
+            }
+
+            return VoxelHammerState.FullBlock;
+        }
+
+        private static void CountDiagonalHole(
+            Vector3Int position,
+            Vector3Int first,
+            Vector3Int second,
+            Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            ref int holeCount,
+            ref Vector3Int holeA,
+            ref Vector3Int holeB)
+        {
+            if (VoxelConstants.IsSolid(
+                    sampleWorldVoxel(position + first + second)))
+                return;
+
+            holeCount++;
+            holeA = first;
+            holeB = second;
+        }
+
+        private static int Dot(Vector3Int a, Vector3Int b) =>
+            a.x * b.x + a.y * b.y + a.z * b.z;
+
+        private static bool IsPair(
+            Vector3Int a, Vector3Int b, Vector3Int first, Vector3Int second) =>
+            (a == first && b == second) || (a == second && b == first);
+
+        private static VoxelHammerState GetWedgeState(
+            Vector3Int openSide, bool ceiling)
+        {
+            // Ramp enum directions describe the high edge in Unity's +Z North
+            // convention. The reference's open side is the opposite edge.
+            if (openSide == North)
+                return ceiling ? VoxelHammerState.RampCeilingNorth : VoxelHammerState.RampNorth;
+            if (openSide == East)
+                return ceiling ? VoxelHammerState.RampCeilingWest : VoxelHammerState.RampWest;
+            if (openSide == South)
+                return ceiling ? VoxelHammerState.RampCeilingSouth : VoxelHammerState.RampSouth;
+            if (openSide == West)
+                return ceiling ? VoxelHammerState.RampCeilingEast : VoxelHammerState.RampEast;
+            return VoxelHammerState.FullBlock;
+        }
+
+        private static VoxelHammerState GetOuterCornerState(
+            Vector3Int first, Vector3Int second, bool ceiling)
+        {
+            // The reference uses North=-Z. Translate its open-side pair to the
+            // existing enum's +Z North naming without mirroring the geometry.
+            if (IsPair(first, second, North, East))
+                return ceiling
+                    ? VoxelHammerState.RampCeilingOuterSouthEast
+                    : VoxelHammerState.RampOuterSouthEast;
+            if (IsPair(first, second, East, South))
+                return ceiling
+                    ? VoxelHammerState.RampCeilingOuterNorthEast
+                    : VoxelHammerState.RampOuterNorthEast;
+            if (IsPair(first, second, South, West))
+                return ceiling
+                    ? VoxelHammerState.RampCeilingOuterNorthWest
+                    : VoxelHammerState.RampOuterNorthWest;
+            if (IsPair(first, second, West, North))
+                return ceiling
+                    ? VoxelHammerState.RampCeilingOuterSouthWest
+                    : VoxelHammerState.RampOuterSouthWest;
+            return VoxelHammerState.FullBlock;
+        }
+
+        private static VoxelHammerState GetInnerCornerState(
+            Vector3Int first, Vector3Int second, bool ceiling)
+        {
+            if (IsPair(first, second, North, East))
+                return ceiling
+                    ? VoxelHammerState.RampCeilingInnerSouthEast
+                    : VoxelHammerState.RampInnerSouthEast;
+            if (IsPair(first, second, East, South))
+                return ceiling
+                    ? VoxelHammerState.RampCeilingInnerNorthEast
+                    : VoxelHammerState.RampInnerNorthEast;
+            if (IsPair(first, second, South, West))
+                return ceiling
+                    ? VoxelHammerState.RampCeilingInnerNorthWest
+                    : VoxelHammerState.RampInnerNorthWest;
+            if (IsPair(first, second, West, North))
+                return ceiling
+                    ? VoxelHammerState.RampCeilingInnerSouthWest
+                    : VoxelHammerState.RampInnerSouthWest;
+            return VoxelHammerState.FullBlock;
+        }
+
+        /// <summary>
+        /// Returns the original cube-corner vertices retained by a hammer state.
+        /// Vertex index bits are X=1, Y=2, Z=4; zero is the negative side.
+        /// </summary>
+        public static byte GetKeptVertexMask(VoxelHammerState state)
+        {
+            if (state == VoxelHammerState.FullBlock ||
+                state == VoxelHammerState.HalfSlabBottom ||
+                state == VoxelHammerState.HalfSlabTop)
+                return byte.MaxValue;
+
+            if (VoxelHammerStateEncoding.IsPackedFloor(state) ||
+                VoxelHammerStateEncoding.IsPackedCeiling(state))
+                return GetPackedKeptVertexMask(state);
+
+            if (!TryGetRuleShape(
+                    state, out RuleShapeKind kind,
+                    out Vector3Int first, out Vector3Int second,
+                    out bool ceiling))
+                return byte.MaxValue;
+
+            byte kept = 0;
+            for (int z = 0; z <= 1; z++)
+            for (int y = 0; y <= 1; y++)
+            for (int x = 0; x <= 1; x++)
+            {
+                int signedX = x == 1 ? 1 : -1;
+                int signedY = y == 1 ? 1 : -1;
+                int signedZ = z == 1 ? 1 : -1;
+                bool onFirst = signedX * first.x + signedZ * first.z == 1;
+                bool onSecond = signedX * second.x + signedZ * second.z == 1;
+                bool keep;
+
+                switch (kind)
+                {
+                    case RuleShapeKind.Wedge:
+                        keep = !(y == 1 && onFirst);
+                        break;
+                    case RuleShapeKind.InnerCorner:
+                        keep = !(y == 1 && onFirst && onSecond);
+                        break;
+                    default:
+                        keep = y == 1
+                            ? !(onFirst || onSecond)
+                            : !(onFirst && onSecond);
+                        break;
+                }
+
+                if (!keep)
+                    continue;
+
+                int finalY = ceiling ? 1 - y : y;
+                int vertexIndex = x | (finalY << 1) | (z << 2);
+                kept |= (byte)(1 << vertexIndex);
+            }
+
+            return kept;
+        }
+
+        private static byte GetPackedKeptVertexMask(VoxelHammerState state)
+        {
+            VoxelHammerStateEncoding.Decode(
+                state, out int sw, out int se, out int ne, out int nw);
+            bool ceiling = VoxelHammerStateEncoding.IsPackedCeiling(state);
+            byte kept = 0;
+
+            AddPackedCorner(ref kept, 0, 0, sw, ceiling);
+            AddPackedCorner(ref kept, 1, 0, se, ceiling);
+            AddPackedCorner(ref kept, 1, 1, ne, ceiling);
+            AddPackedCorner(ref kept, 0, 1, nw, ceiling);
+            return kept;
+        }
+
+        private static void AddPackedCorner(
+            ref byte kept, int x, int z, int encodedHeight, bool ceiling)
+        {
+            int bottomIndex = x | (z << 2);
+            int topIndex = bottomIndex | (1 << 1);
+            if (ceiling)
+            {
+                kept |= (byte)(1 << topIndex);
+                if (encodedHeight == 0)
+                    kept |= (byte)(1 << bottomIndex);
+            }
+            else
+            {
+                kept |= (byte)(1 << bottomIndex);
+                if (encodedHeight == 2)
+                    kept |= (byte)(1 << topIndex);
+            }
+        }
+
+        private static bool TryGetRuleShape(
+            VoxelHammerState state,
+            out RuleShapeKind kind,
+            out Vector3Int first,
+            out Vector3Int second,
+            out bool ceiling)
+        {
+            ceiling = false;
+
+            switch (state)
+            {
+                // Cardinal enum names describe the high edge. The corresponding
+                // open side is the opposite direction in the reference rules.
+                case VoxelHammerState.RampNorth: kind = RuleShapeKind.Wedge; first = North; second = default; return true;
+                case VoxelHammerState.RampEast: kind = RuleShapeKind.Wedge; first = West; second = default; return true;
+                case VoxelHammerState.RampSouth: kind = RuleShapeKind.Wedge; first = South; second = default; return true;
+                case VoxelHammerState.RampWest: kind = RuleShapeKind.Wedge; first = East; second = default; return true;
+                case VoxelHammerState.RampCeilingNorth: kind = RuleShapeKind.Wedge; first = North; second = default; ceiling = true; return true;
+                case VoxelHammerState.RampCeilingEast: kind = RuleShapeKind.Wedge; first = West; second = default; ceiling = true; return true;
+                case VoxelHammerState.RampCeilingSouth: kind = RuleShapeKind.Wedge; first = South; second = default; ceiling = true; return true;
+                case VoxelHammerState.RampCeilingWest: kind = RuleShapeKind.Wedge; first = East; second = default; ceiling = true; return true;
+
+                // Unity enum suffixes use North=+Z; the rule directions use North=-Z.
+                case VoxelHammerState.RampInnerNorthEast: kind = RuleShapeKind.InnerCorner; first = South; second = East; return true;
+                case VoxelHammerState.RampInnerSouthEast: kind = RuleShapeKind.InnerCorner; first = North; second = East; return true;
+                case VoxelHammerState.RampInnerSouthWest: kind = RuleShapeKind.InnerCorner; first = North; second = West; return true;
+                case VoxelHammerState.RampInnerNorthWest: kind = RuleShapeKind.InnerCorner; first = South; second = West; return true;
+                case VoxelHammerState.RampOuterNorthEast: kind = RuleShapeKind.OuterCorner; first = South; second = East; return true;
+                case VoxelHammerState.RampOuterSouthEast: kind = RuleShapeKind.OuterCorner; first = North; second = East; return true;
+                case VoxelHammerState.RampOuterSouthWest: kind = RuleShapeKind.OuterCorner; first = North; second = West; return true;
+                case VoxelHammerState.RampOuterNorthWest: kind = RuleShapeKind.OuterCorner; first = South; second = West; return true;
+
+                case VoxelHammerState.RampCeilingInnerNorthEast: kind = RuleShapeKind.InnerCorner; first = South; second = East; ceiling = true; return true;
+                case VoxelHammerState.RampCeilingInnerSouthEast: kind = RuleShapeKind.InnerCorner; first = North; second = East; ceiling = true; return true;
+                case VoxelHammerState.RampCeilingInnerSouthWest: kind = RuleShapeKind.InnerCorner; first = North; second = West; ceiling = true; return true;
+                case VoxelHammerState.RampCeilingInnerNorthWest: kind = RuleShapeKind.InnerCorner; first = South; second = West; ceiling = true; return true;
+                case VoxelHammerState.RampCeilingOuterNorthEast: kind = RuleShapeKind.OuterCorner; first = South; second = East; ceiling = true; return true;
+                case VoxelHammerState.RampCeilingOuterSouthEast: kind = RuleShapeKind.OuterCorner; first = North; second = East; ceiling = true; return true;
+                case VoxelHammerState.RampCeilingOuterSouthWest: kind = RuleShapeKind.OuterCorner; first = North; second = West; ceiling = true; return true;
+                case VoxelHammerState.RampCeilingOuterNorthWest: kind = RuleShapeKind.OuterCorner; first = South; second = West; ceiling = true; return true;
+
+                default:
+                    kind = RuleShapeKind.Wedge;
+                    first = second = default;
+                    return false;
             }
         }
 
         /// <summary>
-        /// Gather the voxel's eight shared vertex flags in mesh-corner order:
-        /// bottom SW, SE, NE, NW followed by top SW, SE, NE, NW.
+        /// Returns a four-bit coverage mask for one axis-aligned cube face. The
+        /// projected coordinates use ascending remaining axes, so a face and its
+        /// opposite neighbor can be compared directly in their shared plane.
         /// </summary>
-        public static byte GetVoxelVertexMask(byte[] smoothingFlags, int x, int y, int z)
+        public static byte GetFaceCornerMask(
+            VoxelHammerState state, Vector3Int direction)
         {
-            int x1 = x + 1;
-            int y1 = y + 1;
-            int z1 = z + 1;
-            byte mask = 0;
-            if (smoothingFlags[GetVertexIndex(x,  y,  z)] != 0) mask |= 1 << 0;
-            if (smoothingFlags[GetVertexIndex(x1, y,  z)] != 0) mask |= 1 << 1;
-            if (smoothingFlags[GetVertexIndex(x1, y,  z1)] != 0) mask |= 1 << 2;
-            if (smoothingFlags[GetVertexIndex(x,  y,  z1)] != 0) mask |= 1 << 3;
-            if (smoothingFlags[GetVertexIndex(x,  y1, z)] != 0) mask |= 1 << 4;
-            if (smoothingFlags[GetVertexIndex(x1, y1, z)] != 0) mask |= 1 << 5;
-            if (smoothingFlags[GetVertexIndex(x1, y1, z1)] != 0) mask |= 1 << 6;
-            if (smoothingFlags[GetVertexIndex(x,  y1, z1)] != 0) mask |= 1 << 7;
-            return mask;
+            int axis = direction.x != 0 ? 0 : direction.y != 0 ? 1 : direction.z != 0 ? 2 : -1;
+            if (axis < 0)
+                return 0;
+
+            int expected = direction.x + direction.y + direction.z > 0 ? 1 : 0;
+            byte keptVertices = GetKeptVertexMask(state);
+            byte faceMask = 0;
+
+            for (int vertex = 0; vertex < 8; vertex++)
+            {
+                if ((keptVertices & (1 << vertex)) == 0)
+                    continue;
+
+                int x = vertex & 1;
+                int y = (vertex >> 1) & 1;
+                int z = (vertex >> 2) & 1;
+                int normalCoordinate = axis == 0 ? x : axis == 1 ? y : z;
+                if (normalCoordinate != expected)
+                    continue;
+
+                int firstProjected = axis == 0 ? y : x;
+                int secondProjected = axis == 2 ? y : z;
+                int projectedIndex = firstProjected | (secondProjected << 1);
+                faceMask |= (byte)(1 << projectedIndex);
+            }
+
+            return faceMask;
         }
 
-        /// <summary>PASS 2. Convert the eight vertex flags into their baked hammer state.</summary>
-        public static VoxelHammerState ResolveHammerState(byte vertexMask) =>
-            (VoxelHammerState)VertexMaskToHammerState[vertexMask];
+        public static int CountFaceCorners(byte faceMask)
+        {
+            int count = 0;
+            for (int bit = 0; bit < 4; bit++)
+                if ((faceMask & (1 << bit)) != 0)
+                    count++;
+            return count;
+        }
+
+        public static bool IsCeilingFacing(VoxelHammerState state)
+        {
+            if (VoxelHammerStateEncoding.IsPackedCeiling(state) ||
+                state == VoxelHammerState.HalfSlabTop)
+                return true;
+
+            return TryGetRuleShape(
+                state, out _, out _, out _, out bool ceiling) && ceiling;
+        }
     }
 }
