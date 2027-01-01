@@ -1433,13 +1433,13 @@ namespace Reclaim.VoxelWorld
                             float z1 = (patchZ + 1) / (float)surfaceResolution;
 
                             WaterSurfacePoint nw = GetWaterSurfacePoint(
-                                voxelType, shape, worldCell, surfaceCorners, x0, z1);
+                                voxelType, shape, worldCell, new Vector3Int(x, y, z), surfaceCorners, x0, z1);
                             WaterSurfacePoint ne = GetWaterSurfacePoint(
-                                voxelType, shape, worldCell, surfaceCorners, x1, z1);
+                                voxelType, shape, worldCell, new Vector3Int(x, y, z), surfaceCorners, x1, z1);
                             WaterSurfacePoint se = GetWaterSurfacePoint(
-                                voxelType, shape, worldCell, surfaceCorners, x1, z0);
+                                voxelType, shape, worldCell, new Vector3Int(x, y, z), surfaceCorners, x1, z0);
                             WaterSurfacePoint sw = GetWaterSurfacePoint(
-                                voxelType, shape, worldCell, surfaceCorners, x0, z0);
+                                voxelType, shape, worldCell, new Vector3Int(x, y, z), surfaceCorners, x0, z0);
 
                             AddClippedWaterTriangle(
                                 vertices, uvs, normals, tangents, triangles,
@@ -1688,6 +1688,7 @@ namespace Reclaim.VoxelWorld
             VoxelType voxelType,
             VoxelHammerState shape,
             Vector3Int worldCell,
+            Vector3Int localCell,
             Vector4 surfaceCorners,
             float localX,
             float localZ)
@@ -1698,15 +1699,15 @@ namespace Reclaim.VoxelWorld
                     voxelType, shape, localX, localZ, out lower, out maximum))
             {
                 return new WaterSurfacePoint(
-                    new Vector3(worldCell.x + localX, worldCell.y, worldCell.z + localZ), -1f);
+                    new Vector3(localCell.x + localX, localCell.y, localCell.z + localZ), -1f);
             }
 
             float top = Mathf.Min(
                 GetSmoothedWaterSurfaceLocal(
                     surfaceCorners, worldCell, localX, localZ), maximum);
             return new WaterSurfacePoint(
-                new Vector3(worldCell.x + localX, worldCell.y + top,
-                    worldCell.z + localZ),
+                new Vector3(localCell.x + localX, localCell.y + top,
+                    localCell.z + localZ),
                 top - lower);
         }
 
