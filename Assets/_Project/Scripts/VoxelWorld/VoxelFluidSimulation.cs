@@ -253,9 +253,12 @@ namespace Reclaim.VoxelWorld
                         destinationType, destinationState, direction))
                     continue;
 
+                // Compare against the destination's entry edge, not its center.
+                // This lets shallow water enter the low end of a ramp even when
+                // the ramp's center is physically higher than the waterline.
                 float destinationSurface = destination.y +
-                    VoxelFluidGeometry.GetSurfaceHeight(
-                        destinationType, destinationState, destinationAmount);
+                    VoxelFluidGeometry.GetEntrySurfaceHeight(
+                        destinationType, destinationState, destinationAmount, direction);
                 if (destinationSurface + 0.005f >= bestDestinationSurface)
                     continue;
 

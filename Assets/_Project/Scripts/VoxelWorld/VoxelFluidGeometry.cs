@@ -128,6 +128,47 @@ namespace Reclaim.VoxelWorld
             return SurfaceHeights[index * 256 + clampedAmount] / 255f;
         }
 
+        /// <summary>
+        /// Gets the water level a dry destination presents at the face being entered.
+        /// A floor-shaped ramp can be much lower at its entry edge than at its center;
+        /// using its center height prevents shallow water from ever entering the ramp.
+        /// </summary>
+        public static float GetEntrySurfaceHeight(
+            VoxelType voxelType,
+            VoxelHammerState state,
+            byte amount,
+            Vector3Int direction)
+        {
+            if (amount > 0)
+                return GetSurfaceHeight(voxelType, state, amount);
+
+            if (!VoxelConstants.IsSolid(voxelType) || direction.y != 0)
+                return 0f;
+
+            int index = (byte)state;
+            if ((uint)index >= ShapeCount)
+                index = (int)VoxelHammerState.FullBlock;
+
+            // Ceiling-shaped free volume opens from the cell bottom; only floor
+            // shapes need their sloped lower boundary sampled at the entry face.
+            if (CeilingProfiles[index])
+                return 0f;
+
+            float minimumHeight = 1f;
+            const int samples = 8;
+            for (int sample = 0; sample < samples; sample++)
+            {
+                float t = (sample + 0.5f) / samples;
+                float x = direction.x > 0 ? 0f : direction.x < 0 ? 1f : t;
+                float z = direction.z > 0 ? 0f : direction.z < 0 ? 1f : t;
+                minimumHeight = Mathf.Min(
+                    minimumHeight,
+                    SampleSurfaceHeight(SurfaceProfiles[index], x, z));
+            }
+
+            return minimumHeight;
+        }
+
         public static bool TryGetFluidInterval(
             VoxelType voxelType,
             VoxelHammerState state,
