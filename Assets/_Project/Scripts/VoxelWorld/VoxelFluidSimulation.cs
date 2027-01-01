@@ -32,14 +32,6 @@ namespace Reclaim.VoxelWorld
         private readonly HashSet<Vector3Int> _queuedCells = new HashSet<Vector3Int>();
         private readonly HashSet<Vector3Int> _processedThisTick = new HashSet<Vector3Int>();
         private readonly HashSet<Vector3Int> _deferredUntilNextTick = new HashSet<Vector3Int>();
-        // Each voxel can participate in at most one transfer, as donor or receiver,
-        // during a simulation tick. This makes every flow step a disjoint cell pair.
-        private readonly HashSet<Vector3Int> _transferredThisTick = new HashSet<Vector3Int>();
-
-        private const int MaxVerticalTransferPerTick = 128;
-        private const float HorizontalFlowFraction = 0.25f;
-        private const float HorizontalFlowDeadband = 0.02f;
-        private const int MaxHorizontalTransferPerTick = 32;
 
         public int PendingCellCount => _activeCells.Count;
         public int LastProcessedCount { get; private set; }
@@ -89,8 +81,6 @@ namespace Reclaim.VoxelWorld
                 position => VoxelWorldManager.WorldToChunkCoordinate(position) == coordinate);
             _deferredUntilNextTick.RemoveWhere(
                 position => VoxelWorldManager.WorldToChunkCoordinate(position) == coordinate);
-            _transferredThisTick.RemoveWhere(
-                position => VoxelWorldManager.WorldToChunkCoordinate(position) == coordinate);
         }
 
         public void EnqueueNeighborhood(Vector3Int position)
@@ -108,10 +98,9 @@ namespace Reclaim.VoxelWorld
 
             _processedThisTick.Clear();
             _deferredUntilNextTick.Clear();
-            _transferredThisTick.Clear();
 
-            // Sequential, bounded CA updates are intentionally retained. A cell
-            // that has received water this tick waits until the next tick to move it.
+            // Bound queue visits as well as successful wet-cell simulation steps.
+            // Old entries can remain after a cell empties or its chunk unloads.
             int visitedEntries = 0;
             while (_activeCells.Count > 0 && visitedEntries < updateBudget)
             {
@@ -123,8 +112,7 @@ namespace Reclaim.VoxelWorld
                     _world.GetWaterAmount(position) == 0)
                     continue;
 
-                if (_transferredThisTick.Contains(position) ||
-                    !_processedThisTick.Add(position))
+                if (!_processedThisTick.Add(position))
                 {
                     _deferredUntilNextTick.Add(position);
                     continue;
@@ -146,7 +134,6 @@ namespace Reclaim.VoxelWorld
 
             _deferredUntilNextTick.Clear();
             _processedThisTick.Clear();
-            _transferredThisTick.Clear();
             return LastProcessedCount;
         }
 
@@ -156,8 +143,7 @@ namespace Reclaim.VoxelWorld
                 _world.GetWaterAmount(position) == 0)
                 return;
 
-            if (_processedThisTick.Contains(position) ||
-                _transferredThisTick.Contains(position))
+            if (_processedThisTick.Contains(position))
             {
                 _deferredUntilNextTick.Add(position);
                 return;
@@ -210,21 +196,17 @@ namespace Reclaim.VoxelWorld
             VoxelHammerState sourceState = _world.GetHammerState(position);
             int sourceCapacity = VoxelFluidGeometry.GetCapacity(sourceType, sourceState);
 
-            // A hammer-shape change can leave water above the new capacity.
-            // Displace it through one pair, then continue on a later tick if needed.
+            // If a hammer edit shrank the void, keep the excess until there is room
+            // in an adjacent loaded cell. This forced displacement ignores portals:
+            // the changed geometry itself is what pushed the water out.
             if (sourceAmount > sourceCapacity)
             {
                 DisplaceOverflow(position, sourceAmount, sourceCapacity);
-                if (_world.GetWaterAmount(position) > sourceCapacity)
-                    Enqueue(position);
                 return;
             }
 
-            // Gravity is authoritative. One source/receiver pair is updated, and
-            // neither cell may participate in another transfer during this tick.
             Vector3Int below = position + Vector3Int.down;
-            if (_world.IsChunkLoadedAt(below) &&
-                !_transferredThisTick.Contains(below))
+            if (_world.IsChunkLoadedAt(below))
             {
                 VoxelType belowType = _world.GetVoxel(below);
                 VoxelHammerState belowState = _world.GetHammerState(below);
@@ -238,34 +220,26 @@ namespace Reclaim.VoxelWorld
                         sourceType, sourceState, sourceAmount,
                         belowType, belowState, Vector3Int.down))
                 {
-                    int transfer = Mathf.Min(
-                        Mathf.Min(sourceAmount, room), MaxVerticalTransferPerTick);
+                    int transfer = Mathf.Min(sourceAmount, room);
                     if (transfer > 0 &&
                         ApplyTransfer(position, below, sourceAmount, belowAmount, transfer))
                         return;
                 }
             }
 
-            // Pick exactly one horizontal receiver: the reachable neighbor with the
-            // lowest entry waterline. Do not spread one cell's water across several
-            // neighbors in one tick.
-            Vector3Int bestDestination = default;
-            VoxelType bestDestinationType = VoxelType.Air;
-            VoxelHammerState bestDestinationState = VoxelHammerState.FullBlock;
-            byte bestDestinationAmount = 0;
-            int bestDestinationRoom = 0;
-            float bestDestinationSurface = float.PositiveInfinity;
-            int rotation = (position.x * 17 + position.z * 31 + position.y * 13) & 3;
-
             float sourceSurface = position.y +
                 VoxelFluidGeometry.GetSurfaceHeight(sourceType, sourceState, sourceAmount);
+            Vector3Int bestDestination = default;
+            byte bestDestinationAmount = 0;
+            float bestDestinationSurface = sourceSurface;
+            bool foundDestination = false;
+            int rotation = (position.x * 17 + position.z * 31 + position.y * 13) & 3;
 
             for (int i = 0; i < HorizontalDirections.Length; i++)
             {
                 Vector3Int direction = HorizontalDirections[(i + rotation) & 3];
                 Vector3Int destination = position + direction;
-                if (!_world.IsChunkLoadedAt(destination) ||
-                    _transferredThisTick.Contains(destination))
+                if (!_world.IsChunkLoadedAt(destination))
                     continue;
 
                 VoxelType destinationType = _world.GetVoxel(destination);
@@ -273,42 +247,39 @@ namespace Reclaim.VoxelWorld
                 byte destinationAmount = _world.GetWaterAmount(destination);
                 int destinationCapacity =
                     VoxelFluidGeometry.GetCapacity(destinationType, destinationState);
-                int destinationRoom = destinationCapacity - destinationAmount;
-                if (destinationRoom <= 0 ||
+                if (destinationAmount >= destinationCapacity ||
                     !VoxelFluidGeometry.CanFlowAcross(
                         sourceType, sourceState, sourceAmount,
                         destinationType, destinationState, direction))
                     continue;
 
+                // Compare against the destination's entry edge, not its center.
+                // This lets shallow water enter the low end of a ramp even when
+                // the ramp's center is physically higher than the waterline.
                 float destinationSurface = destination.y +
                     VoxelFluidGeometry.GetEntrySurfaceHeight(
                         destinationType, destinationState, destinationAmount, direction);
-                if (destinationSurface + HorizontalFlowDeadband >= sourceSurface ||
-                    destinationSurface >= bestDestinationSurface)
+                if (destinationSurface + 0.005f >= bestDestinationSurface)
                     continue;
 
                 bestDestination = destination;
-                bestDestinationType = destinationType;
-                bestDestinationState = destinationState;
                 bestDestinationAmount = destinationAmount;
-                bestDestinationRoom = destinationRoom;
                 bestDestinationSurface = destinationSurface;
+                foundDestination = true;
             }
 
-            if (bestDestinationRoom <= 0)
+            if (!foundDestination)
                 return;
 
             float head = sourceSurface - bestDestinationSurface;
-            int desiredTransfer = Mathf.FloorToInt(
-                head * byte.MaxValue * HorizontalFlowFraction);
-            int transferAmount = Mathf.Min(
-                Mathf.Min(sourceAmount, bestDestinationRoom),
-                Mathf.Min(MaxHorizontalTransferPerTick, desiredTransfer));
-
+            int desiredTransfer = Mathf.Clamp(Mathf.CeilToInt(head * 64f), 1, 64);
+            int destinationRoom = VoxelFluidGeometry.GetCapacity(
+                _world.GetVoxel(bestDestination), _world.GetHammerState(bestDestination)) -
+                bestDestinationAmount;
+            int transferAmount = Mathf.Min(Mathf.Min(sourceAmount, destinationRoom), desiredTransfer);
             if (transferAmount > 0)
             {
-                ApplyTransfer(
-                    position, bestDestination,
+                ApplyTransfer(position, bestDestination,
                     sourceAmount, bestDestinationAmount, transferAmount);
             }
         }
@@ -317,15 +288,10 @@ namespace Reclaim.VoxelWorld
             Vector3Int position, byte sourceAmount, int capacity)
         {
             int excess = sourceAmount - capacity;
-            int startDirection =
-                (position.x * 13 + position.y * 7 + position.z * 19) & 7;
-
             for (int i = 0; i < AllDirections.Length && excess > 0; i++)
             {
-                Vector3Int destination =
-                    position + AllDirections[(i + startDirection) % AllDirections.Length];
-                if (!_world.IsChunkLoadedAt(destination) ||
-                    _transferredThisTick.Contains(destination))
+                Vector3Int destination = position + AllDirections[i];
+                if (!_world.IsChunkLoadedAt(destination))
                     continue;
 
                 VoxelType destinationType = _world.GetVoxel(destination);
@@ -338,9 +304,12 @@ namespace Reclaim.VoxelWorld
                     continue;
 
                 int transfer = Mathf.Min(excess, destinationRoom);
-                if (ApplyTransfer(
-                        position, destination, sourceAmount, destinationAmount, transfer))
-                    return;
+                if (!ApplyTransfer(position, destination,
+                        sourceAmount, destinationAmount, transfer))
+                    continue;
+
+                sourceAmount = (byte)(sourceAmount - transfer);
+                excess -= transfer;
             }
         }
 
@@ -351,13 +320,8 @@ namespace Reclaim.VoxelWorld
             byte destinationAmount,
             int transfer)
         {
-            // A cell is locked in either role. This prevents an already-processed
-            // donor from later being filled, and prevents a newly-filled receiver
-            // from immediately draining or accepting a second donor in this tick.
             if (transfer <= 0 || transfer > sourceAmount ||
-                transfer + destinationAmount > byte.MaxValue ||
-                _transferredThisTick.Contains(source) ||
-                _transferredThisTick.Contains(destination))
+                transfer + destinationAmount > byte.MaxValue)
                 return false;
 
             byte newSourceAmount = (byte)(sourceAmount - transfer);
@@ -368,13 +332,9 @@ namespace Reclaim.VoxelWorld
                     newSourceAmount, newDestinationAmount))
                 return false;
 
-            _transferredThisTick.Add(source);
-            _transferredThisTick.Add(destination);
             EnqueueNeighborhood(source);
             EnqueueNeighborhood(destination);
             return true;
         }
-
-
     }
 }
