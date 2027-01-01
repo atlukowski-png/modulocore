@@ -1240,6 +1240,39 @@ namespace Reclaim.VoxelWorld
                             worldCell, sampleWorldVoxel);
                 }
 
+                // PASS 1B: a solid voxel normally has no exposed floor when
+                // both vertical neighbors are occupied. There is one geometric
+                // exception: an upper tetrahedral point-triangle only touches the
+                // lower voxel along three corners, so it must not count as a full
+                // vertical cap. Re-evaluate the lower voxel's diagonal notch using
+                // this actual shape before the face-exposure rollback pass.
+                for (int y = 0; y < VoxelConstants.ChunkSize; y++)
+                for (int z = 0; z < VoxelConstants.ChunkSize; z++)
+                for (int x = 0; x < VoxelConstants.ChunkSize; x++)
+                {
+                    int index = VoxelConstants.GetIndex(x, y, z);
+                    if (baseStates[index] != (byte)VoxelHammerState.FullBlock)
+                        continue;
+
+                    Vector3Int worldCell = origin + new Vector3Int(x, y, z);
+                    if (!VoxelConstants.IsSolid(
+                            sampleWorldVoxel(worldCell + Vector3Int.down)))
+                        continue;
+
+                    Vector3Int abovePosition = worldCell + Vector3Int.up;
+                    if (!TryGetHammerExposureNeighborState(
+                            abovePosition, coordinate, baseStates,
+                            sampleWorldVoxel, neighborStateCache,
+                            out VoxelHammerState aboveState) ||
+                        !VoxelHammerClassifier.IsPointTriangleState(aboveState))
+                        continue;
+
+                    if (VoxelHammerClassifier.TryClassifyInnerCorner(
+                            worldCell, sampleWorldVoxel, false,
+                            out VoxelHammerState innerState))
+                        baseStates[index] = (byte)innerState;
+                }
+
                 // PASS 2: a triangle on a non-surface face must be completely
                 // covered by the opposing face of the neighboring original voxel.
                 // Mark every rollback first, then apply them together, matching the

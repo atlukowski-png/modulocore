@@ -61,12 +61,39 @@ namespace Reclaim.VoxelWorld
                 openCount++;
             }
 
-            // Preserve a simple one-sided wedge. For inner corners, however,
-            // the diagonal void only needs its two bordering cardinal cells to
-            // be solid; the other two cardinal sides may be open. Requiring all
-            // four cardinal neighbors to be solid misses concave 2x2 patterns.
+            // A bounded diagonal notch defines an inner corner even when one
+            // of the other two cardinal sides is also open. Test it before the
+            // one-sided wedge and two-sided outer-corner fallbacks.
+            if (TryClassifyInnerCorner(
+                    position, sampleWorldVoxel, ceiling, out VoxelHammerState innerState))
+                return innerState;
+
             if (openCount == 1)
                 return GetWedgeState(openA, ceiling);
+
+            if (openCount == 2 && Dot(openA, openB) == 0)
+                return GetOuterCornerState(openA, openB, ceiling);
+
+            return VoxelHammerState.FullBlock;
+        }
+
+        /// <summary>
+        /// Finds the single diagonal air notch bounded by its two cardinal
+        /// neighbors. The other two cardinal sides do not constrain an inner
+        /// corner and may be either solid or open.
+        /// </summary>
+        public static bool TryClassifyInnerCorner(
+            Vector3Int position,
+            Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            bool ceiling,
+            out VoxelHammerState state)
+        {
+            if (sampleWorldVoxel == null)
+                throw new ArgumentNullException(nameof(sampleWorldVoxel));
+
+            state = VoxelHammerState.FullBlock;
+            if (!VoxelConstants.IsSolid(sampleWorldVoxel(position)))
+                return false;
 
             int holeCount = 0;
             Vector3Int holeA = default;
@@ -80,13 +107,49 @@ namespace Reclaim.VoxelWorld
             CountDiagonalHole(position, West, North, sampleWorldVoxel,
                 ref holeCount, ref holeA, ref holeB);
 
-            if (holeCount == 1)
-                return GetInnerCornerState(holeA, holeB, ceiling);
+            if (holeCount != 1)
+                return false;
 
-            if (openCount == 2 && Dot(openA, openB) == 0)
-                return GetOuterCornerState(openA, openB, ceiling);
+            state = GetInnerCornerState(holeA, holeB, ceiling);
+            return state != VoxelHammerState.FullBlock;
+        }
 
-            return VoxelHammerState.FullBlock;
+        /// <summary>
+        /// True only for the four-point tetrahedral corner ("point triangle")
+        /// geometry. Cardinal ramps and seven-corner inner corners do not qualify.
+        /// </summary>
+        public static bool IsPointTriangleState(VoxelHammerState state)
+        {
+            if (VoxelHammerStateEncoding.IsPackedFloor(state))
+            {
+                VoxelHammerStateEncoding.Decode(
+                    state, out int sw, out int se, out int ne, out int nw);
+                return (sw == 2 ? 1 : 0) + (se == 2 ? 1 : 0) +
+                       (ne == 2 ? 1 : 0) + (nw == 2 ? 1 : 0) == 1;
+            }
+
+            if (VoxelHammerStateEncoding.IsPackedCeiling(state))
+            {
+                VoxelHammerStateEncoding.Decode(
+                    state, out int sw, out int se, out int ne, out int nw);
+                return (sw == 0 ? 1 : 0) + (se == 0 ? 1 : 0) +
+                       (ne == 0 ? 1 : 0) + (nw == 0 ? 1 : 0) == 1;
+            }
+
+            switch (state)
+            {
+                case VoxelHammerState.RampOuterNorthEast:
+                case VoxelHammerState.RampOuterSouthEast:
+                case VoxelHammerState.RampOuterSouthWest:
+                case VoxelHammerState.RampOuterNorthWest:
+                case VoxelHammerState.RampCeilingOuterNorthEast:
+                case VoxelHammerState.RampCeilingOuterSouthEast:
+                case VoxelHammerState.RampCeilingOuterSouthWest:
+                case VoxelHammerState.RampCeilingOuterNorthWest:
+                    return true;
+                default:
+                    return false;
+            }
         }
 
         private static void CountDiagonalHole(
