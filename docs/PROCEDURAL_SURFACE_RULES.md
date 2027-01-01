@@ -1,37 +1,48 @@
-# Procedural Surface Smoothing Rules
+# Procedural Surface Classification Rules
 
-## Two-pass lattice-vertex classification
+## Per-voxel six-face and twelve-edge classification
 
-Generated hammer states are assigned after voxel density is complete. The old centered 3x3x3 surface classifier is replaced by two simple passes over shared lattice vertices.
+Generated hammer states are assigned after voxel density is complete. The active classifier no longer builds a shared lattice-vertex smoothing grid. Each solid voxel reads one 18-neighbor occupancy signature and builds six four-corner face profiles.
 
-### Pass 1 — mark vertices for smoothing
+### Neighborhood signature
 
-A chunk samples an 18x18x18 occupancy halo: its 16x16x16 cells plus one neighboring voxel on every side. The halo is sampled through the same world-coordinate voxel sampler, so vertices on chunk faces, edges and corners still see their complete neighborhood.
+The chunk still samples an 18x18x18 occupancy halo: its 16x16x16 cells plus one neighboring voxel on every side. The active classifier reads these 18 positions around each solid voxel:
 
-Every lattice vertex in the chunk's 17x17x17 vertex grid touches exactly eight voxels: the two cells on either side of the vertex along X, Y and Z. Count those eight cells. If **five or more are Air/non-solid**, mark that shared vertex `toBeSmoothed`. Otherwise leave it unchanged.
+- Six face neighbors: +X, -X, +Y, -Y, +Z, -Z.
+- Twelve edge-diagonal neighbors: four XY diagonals, four XZ diagonals, and four YZ diagonals.
 
-The flag is calculated once per lattice vertex and reused by every voxel that shares it. This is important: adjacent chunks and adjacent voxels must not independently invent different versions of the same corner.
+The eight corner-diagonal neighbors (offset on all three axes) are intentionally not sampled.
 
-### Pass 2 — resolve each voxel through a lookup table
+### Build six face profiles
 
-Each solid voxel gathers its eight vertex flags in the mesher's fixed corner order:
+For each of the voxel's eight cube corners, the classifier examines the six surrounding cells belonging to that corner: its three face neighbors and three edge-diagonal neighbors. A corner is marked as a transition only when at least **five of those six cells are Air/non-solid** (at most one is solid). This is deliberately conservative: it only accepts a transition supported by the known face/edge neighborhood without guessing the omitted corner-diagonal cell.
 
-- Bottom ring: SW, SE, NE, NW.
-- Top ring: SW, SE, NE, NW.
+The eight corner-transition bits are projected onto the voxel's six faces. Each face receives a four-bit profile indicating which of its four corners need a transition. Face order is +X, -X, +Y, -Y, +Z, -Z, using the same corner order as ChunkMesher. A cube corner appears on three faces, so the six profiles form one consistent boundary description. The active resolver compares the complete six-profile set against the expected profile for a candidate surface pattern; mismatched profiles are rejected.
 
-Those eight booleans form one byte (0–255). The byte indexes a fixed 256-entry lookup table. The result is written to the voxel's existing `VoxelHammerState` byte.
+### Resolve a hammer state
 
-The initial table is deliberately conservative and contains 24 smoothing patterns:
+The top and bottom face profiles identify candidate floor/ceiling geometry:
 
-- One flagged vertex on the top or bottom ring.
-- Two adjacent flagged vertices on the same ring.
-- Three connected flagged vertices on the same ring.
+- A floor-facing state requires solid support below and air above. Only the top profile may contain transition corners.
+- A ceiling-facing state requires solid support above and air below. Only the bottom profile may contain transition corners.
+- The horizontal neighborhood must contain both solid and air face neighbors. Fully unsupported or horizontally enclosed configurations remain FullBlock.
+- The accepted patterns are one corner, two adjacent corners, or three connected corners on exactly one horizontal ring. Four open corners, opposite pairs, and transitions on both rings remain FullBlock.
 
-A flagged top vertex moves all the way to its matching bottom cube corner in a packed floor state. A flagged bottom vertex moves all the way to its matching top cube corner in a packed ceiling state. Unflagged corners stay at their original endpoints. Every generated coordinate is one of the voxel's original eight cube corners; no half-height point is added.
+The six-face profile set is matched against the projected profile template for the candidate state before the existing 256-entry state table is consulted. Generated states retain the existing packed floor/ceiling values and use only original cube endpoints (0 and 2); no new midpoint vertices are introduced.
 
-All other masks resolve to `FullBlock`. That includes a completely flagged flat face (which should remain flat), opposite/diagonal-only pairs (which could create a saddle), and masks that request smoothing on both the top and bottom rings of one voxel. These conservative fallbacks can be expanded later by adding explicit lookup entries after visual tests.
+### Conservative fallback cases
 
-This classifier uses only solid/air occupancy. It does not inspect Perlin values, biome identity, surface heights, or terrain-layer metadata.
+- An isolated block with all six face neighbors Air -> FullBlock, never six empty faces.
+- A block with no solid horizontal face support -> FullBlock.
+- A block with all four horizontal face neighbors solid -> FullBlock; no directional exposed edge is present.
+- A floor candidate without solid support below, or a ceiling candidate without solid support above -> FullBlock.
+- Five or six Air cells among a corner's six known face/edge neighbors -> that face corner can participate in a transition.
+- Four or fewer Air cells among those six known neighbors -> no transition is inferred.
+- Inconsistent six-face profiles or unsupported corner arrangements -> FullBlock.
+
+### Classification cost
+
+The occupancy halo sampling cost is unchanged. The new classifier first reads six direct face neighbors for each solid voxel (at most 24,576 reads in a completely solid 16^3 chunk). Only voxels with a supported top/bottom face and a mixed horizontal solid/air boundary read the twelve edge diagonals. If C is the number of such candidates and S is the number of solid voxels, the classifier performs 6S + 12C neighbor reads, with a hard upper bound of 73,728 at S=C=4,096. Ordinary interior blocks, isolated blocks, and unsupported face layouts pay only the six-read first stage. The former method performed 72,072 reads at full chunk density regardless of how many voxels were near a surface. This staged design is expected to reduce work in typical solid terrain, but it is a static operation-count comparison, not a Unity runtime benchmark; actual frame time must be measured in Unity.
 
 ## Geometry and persistence
 
@@ -43,12 +54,12 @@ Manual H/middle-mouse hammer cycling stops at manual state 26. Hammering a gener
 
 ## Rule validation cases
 
-The vertex classifier's deterministic cases are:
+The face-profile classifier's deterministic cases are:
 
-- Eight solid neighbors -> vertex stays unchanged.
-- Three air neighbors -> vertex stays unchanged.
-- Four air neighbors -> vertex stays unchanged.
-- Five through eight air neighbors -> vertex is marked `toBeSmoothed`.
+- An isolated block with all six direct face neighbors Air -> FullBlock.
+- No horizontal support, or all four horizontal face neighbors solid -> FullBlock.
+- Five or six Air values among a corner's six face/edge neighbors -> transition bit is eligible.
+- Four or fewer Air values among those six known neighbors -> no transition bit.
 - One flagged top vertex -> one-corner packed floor state with that corner at the lower cube endpoint.
 - Two adjacent flagged top vertices -> packed edge ramp using only cube endpoints.
 - Three connected flagged top vertices -> packed corner/edge slope using only cube endpoints.
@@ -57,9 +68,9 @@ The vertex classifier's deterministic cases are:
 - The mirrored bottom-ring patterns -> equivalent packed cave-ceiling states with flagged corners at the upper cube endpoint.
 - Four flagged vertices on one ring -> FullBlock, preserving a flat exposed plane.
 - Two opposite flags, or flags on both top and bottom rings -> FullBlock until a specific safe shape is added to the lookup.
-- Shared vertices at chunk boundaries use the one-cell halo and the same world-coordinate occupancy samples as the neighboring chunk.
+- Six face profiles use the same world-coordinate occupancy halo across chunk boundaries; the shared-corner projection remains consistent across the six faces.
 
-The lookup table has 256 entries and intentionally resolves unsupported masks to FullBlock. Offline checks should verify table length, output-state ranges, ring symmetry and exact air-count threshold. These checks do not claim Unity mesh, collider, compile, or Play Mode validation.
+The combined face-profile lookup has 256 entries and intentionally resolves unsupported patterns to FullBlock. Offline checks should verify table length, output-state ranges, support guards, and the exact five-of-six known-neighbor threshold. These checks do not claim Unity mesh, collider, compile, or Play Mode validation.
 
 ## Ramp walkability
 

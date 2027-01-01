@@ -132,11 +132,9 @@ namespace Reclaim.VoxelWorld
         private readonly ColumnProfile[] _columnSurfaceScratch =
             new ColumnProfile[
                 VoxelConstants.ChunkSize * VoxelConstants.ChunkSize];
-        // Reusable one-cell occupancy halo and shared lattice-vertex smoothing flags.
+        // Reusable occupancy halo for per-voxel six-face/twelve-edge hammer profiles.
         private readonly byte[] _shapeOccupancyScratch =
             new byte[VoxelHammerClassifier.OccupancySampleCount];
-        private readonly byte[] _vertexSmoothScratch =
-            new byte[VoxelHammerClassifier.VertexCount];
         private readonly Dictionary<Vector3Int, VoxelType> _shapeSampleCacheScratch =
             new Dictionary<Vector3Int, VoxelType>(256);
         private Comparison<Vector3Int> _chunkLoadComparison;
@@ -1197,8 +1195,8 @@ namespace Reclaim.VoxelWorld
 
             long shapeClassificationTimer = VoxelWorldDiagnostics.StartTimer();
 
-            // PASS 1: sample a one-voxel halo around this chunk. The halo makes the
-            // eight-cell test valid for vertices on chunk edges and corners too.
+            // PASS 1: sample a one-voxel halo for the six face and twelve edge-diagonal
+            // occupancy checks, including voxels on chunk edges and corners.
             byte[] occupancy = _shapeOccupancyScratch;
             for (int sampleY = -1; sampleY <= VoxelConstants.ChunkSize; sampleY++)
             for (int sampleZ = -1; sampleZ <= VoxelConstants.ChunkSize; sampleZ++)
@@ -1211,14 +1209,10 @@ namespace Reclaim.VoxelWorld
                     VoxelConstants.IsSolid(sampled) ? (byte)1 : (byte)0;
             }
 
-            // Every integer lattice vertex is shared by up to eight voxels. Mark it
-            // once from those exact eight surrounding cells so adjacent blocks agree.
-            byte[] smoothedVertices = _vertexSmoothScratch;
-            VoxelHammerClassifier.BuildVertexSmoothingFlags(
-                occupancy, smoothedVertices);
-
-            // PASS 2: gather the eight shared vertex flags for each solid voxel and
-            // resolve the resulting byte through the baked 256-entry hammer lookup.
+            // PASS 2: build six four-corner face profiles per solid voxel from
+            // its six face neighbors and twelve edge-diagonal neighbors. The
+            // classifier emits a ramp only when support and all six profiles agree.
+            // Isolated or ambiguous configurations remain FullBlock.
             for (int y = 0; y < VoxelConstants.ChunkSize; y++)
             for (int z = 0; z < VoxelConstants.ChunkSize; z++)
             for (int x = 0; x < VoxelConstants.ChunkSize; x++)
@@ -1226,10 +1220,9 @@ namespace Reclaim.VoxelWorld
                 if (!VoxelConstants.IsSolid(chunk.Get(x, y, z)))
                     continue;
 
-                byte vertexMask = VoxelHammerClassifier.GetVoxelVertexMask(
-                    smoothedVertices, x, y, z);
                 VoxelHammerState state =
-                    VoxelHammerClassifier.ResolveHammerState(vertexMask);
+                    VoxelHammerClassifier.ResolveHammerStateFromFaceProfiles(
+                        occupancy, x, y, z);
                 if (state != VoxelHammerState.FullBlock)
                     chunk.SetHammerState(x, y, z, state);
             }
