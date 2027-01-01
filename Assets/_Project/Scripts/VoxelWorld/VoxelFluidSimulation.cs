@@ -32,6 +32,8 @@ namespace Reclaim.VoxelWorld
         private readonly HashSet<Vector3Int> _queuedCells = new HashSet<Vector3Int>();
         private readonly HashSet<Vector3Int> _processedThisTick = new HashSet<Vector3Int>();
         private readonly HashSet<Vector3Int> _deferredUntilNextTick = new HashSet<Vector3Int>();
+        // A cell that received liquid this tick must not immediately redistribute it.
+        private readonly HashSet<Vector3Int> _receivedWaterThisTick = new HashSet<Vector3Int>();
 
         public int PendingCellCount => _activeCells.Count;
         public int LastProcessedCount { get; private set; }
@@ -81,6 +83,8 @@ namespace Reclaim.VoxelWorld
                 position => VoxelWorldManager.WorldToChunkCoordinate(position) == coordinate);
             _deferredUntilNextTick.RemoveWhere(
                 position => VoxelWorldManager.WorldToChunkCoordinate(position) == coordinate);
+            _receivedWaterThisTick.RemoveWhere(
+                position => VoxelWorldManager.WorldToChunkCoordinate(position) == coordinate);
         }
 
         public void EnqueueNeighborhood(Vector3Int position)
@@ -98,6 +102,7 @@ namespace Reclaim.VoxelWorld
 
             _processedThisTick.Clear();
             _deferredUntilNextTick.Clear();
+            _receivedWaterThisTick.Clear();
 
             // Bound queue visits as well as successful wet-cell simulation steps.
             // Old entries can remain after a cell empties or its chunk unloads.
@@ -113,6 +118,14 @@ namespace Reclaim.VoxelWorld
                     continue;
 
                 if (!_processedThisTick.Add(position))
+                {
+                    _deferredUntilNextTick.Add(position);
+                    continue;
+                }
+
+                // Prevent same-tick ping-pong: several upstream cells may feed this
+                // cell, but it only gets to react to the combined result next tick.
+                if (_receivedWaterThisTick.Contains(position))
                 {
                     _deferredUntilNextTick.Add(position);
                     continue;
@@ -134,6 +147,7 @@ namespace Reclaim.VoxelWorld
 
             _deferredUntilNextTick.Clear();
             _processedThisTick.Clear();
+            _receivedWaterThisTick.Clear();
             return LastProcessedCount;
         }
 
@@ -331,6 +345,9 @@ namespace Reclaim.VoxelWorld
                     newSourceAmount, newDestinationAmount))
                 return false;
 
+            // The receiver is woken for the next tick, but cannot immediately
+            // send the same incoming volume back through this tick's remaining queue.
+            _receivedWaterThisTick.Add(destination);
             EnqueueNeighborhood(source);
             EnqueueNeighborhood(destination);
             return true;
