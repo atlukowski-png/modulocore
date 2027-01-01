@@ -64,22 +64,27 @@ namespace Reclaim.VoxelWorld
             int openCount = 0;
             Vector3Int openA = default;
             Vector3Int openB = default;
+            byte cardinalSolidMask = 0;
             for (int i = 0; i < CardinalDirections.Length; i++)
             {
                 Vector3Int direction = CardinalDirections[i];
                 if (VoxelConstants.IsSolid(sampleWorldVoxel(position + direction)))
+                {
+                    cardinalSolidMask |= (byte)(1 << i);
                     continue;
+                }
 
                 if (openCount == 0) openA = direction;
                 else if (openCount == 1) openB = direction;
                 openCount++;
             }
 
-            // A bounded diagonal notch defines an inner corner even when one
-            // of the other two cardinal sides is also open. Test it before the
-            // one-sided wedge and two-sided outer-corner fallbacks.
-            if (TryClassifyInnerCorner(
-                    position, sampleWorldVoxel, ceiling, out VoxelHammerState innerState))
+            // Reuse the four cardinal occupancy samples already collected above.
+            // The inner-corner test previously sampled these same neighbors again
+            // for each of the four diagonal pairs.
+            if (TryClassifyInnerCornerFromCardinalMask(
+                    position, sampleWorldVoxel, null, ceiling, cardinalSolidMask,
+                    out VoxelHammerState innerState))
                 return innerState;
 
             if (openCount == 1)
@@ -125,21 +130,56 @@ namespace Reclaim.VoxelWorld
             if (!VoxelConstants.IsSolid(sampleWorldVoxel(position)))
                 return false;
 
+            byte cardinalSolidMask = 0;
+            for (int i = 0; i < CardinalDirections.Length; i++)
+            {
+                if (VoxelConstants.IsSolid(sampleWorldVoxel(position + CardinalDirections[i])))
+                    cardinalSolidMask |= (byte)(1 << i);
+            }
+
+            return TryClassifyInnerCornerFromCardinalMask(
+                position, sampleWorldVoxel, sampleWorldHammerState, ceiling,
+                cardinalSolidMask, out state);
+        }
+
+        private static bool TryClassifyInnerCornerFromCardinalMask(
+            Vector3Int position,
+            Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState,
+            bool ceiling,
+            byte cardinalSolidMask,
+            out VoxelHammerState state)
+        {
+            state = VoxelHammerState.FullBlock;
             int holeCount = 0;
             Vector3Int holeA = default;
             Vector3Int holeB = default;
             Vector3Int surfaceDiagonalOffset = ceiling ? Down : Up;
-            CountDiagonalHole(position, North, East, surfaceDiagonalOffset, ceiling,
-                sampleWorldVoxel, sampleWorldHammerState,
+
+            CountDiagonalHole(position, North, East,
+                (cardinalSolidMask & 0x1) != 0, (cardinalSolidMask & 0x2) != 0,
+                surfaceDiagonalOffset, ceiling, sampleWorldVoxel, sampleWorldHammerState,
                 ref holeCount, ref holeA, ref holeB);
-            CountDiagonalHole(position, East, South, surfaceDiagonalOffset, ceiling,
-                sampleWorldVoxel, sampleWorldHammerState,
+            if (holeCount > 1)
+                return false;
+
+            CountDiagonalHole(position, East, South,
+                (cardinalSolidMask & 0x2) != 0, (cardinalSolidMask & 0x4) != 0,
+                surfaceDiagonalOffset, ceiling, sampleWorldVoxel, sampleWorldHammerState,
                 ref holeCount, ref holeA, ref holeB);
-            CountDiagonalHole(position, South, West, surfaceDiagonalOffset, ceiling,
-                sampleWorldVoxel, sampleWorldHammerState,
+            if (holeCount > 1)
+                return false;
+
+            CountDiagonalHole(position, South, West,
+                (cardinalSolidMask & 0x4) != 0, (cardinalSolidMask & 0x8) != 0,
+                surfaceDiagonalOffset, ceiling, sampleWorldVoxel, sampleWorldHammerState,
                 ref holeCount, ref holeA, ref holeB);
-            CountDiagonalHole(position, West, North, surfaceDiagonalOffset, ceiling,
-                sampleWorldVoxel, sampleWorldHammerState,
+            if (holeCount > 1)
+                return false;
+
+            CountDiagonalHole(position, West, North,
+                (cardinalSolidMask & 0x8) != 0, (cardinalSolidMask & 0x1) != 0,
+                surfaceDiagonalOffset, ceiling, sampleWorldVoxel, sampleWorldHammerState,
                 ref holeCount, ref holeA, ref holeB);
 
             if (holeCount != 1)
@@ -191,6 +231,8 @@ namespace Reclaim.VoxelWorld
             Vector3Int position,
             Vector3Int first,
             Vector3Int second,
+            bool firstCardinalSolid,
+            bool secondCardinalSolid,
             Vector3Int surfaceDiagonalOffset,
             bool ceiling,
             Func<Vector3Int, VoxelType> sampleWorldVoxel,
@@ -211,11 +253,9 @@ namespace Reclaim.VoxelWorld
 
             // The two cardinal neighbors must be occupied, but do not require
             // either one's individual mesh to retain this exact vertex here.
-            // Their actual shared-face coverage is validated symmetrically in the
-            // later triangle-coverage pass. Requiring the vertex at this stage
-            // incorrectly rejected compatible corner-to-corner arrangements.
-            if (!VoxelConstants.IsSolid(sampleWorldVoxel(position + first)) ||
-                !VoxelConstants.IsSolid(sampleWorldVoxel(position + second)))
+            // Their occupancy was sampled once by the caller and is passed in.
+            // Actual shared-face coverage is validated symmetrically later.
+            if (!firstCardinalSolid || !secondCardinalSolid)
                 return;
 
             // The diagonal opening must remain clear at the shared corner. A
