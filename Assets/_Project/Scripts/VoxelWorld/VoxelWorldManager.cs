@@ -872,9 +872,10 @@ namespace Reclaim.VoxelWorld
             foreach (Vector3Int position in queries)
                 candidateStates[position] = baseStates[position];
 
-            // Resolve triangle-to-triangle coverage in stable world-coordinate order.
-            // If a target is rejected, publish FullBlock immediately in this working
-            // field so later neighbors use its full face rather than its old triangle.
+            // Resolve triangle-to-triangle coverage against the unchanged candidate
+            // snapshot. Rejections are collected in finalStates and committed together,
+            // so mutually incompatible neighboring shapes cannot produce a
+            // scan-order-dependent FullBlock/InnerCorner pair.
             foreach (Vector3Int position in orderedTargets)
             {
                 VoxelHammerState state = candidateStates[position];
@@ -913,7 +914,6 @@ namespace Reclaim.VoxelWorld
                          _saveStore != null && _saveStore.HasChunk(neighborChunk)) ||
                         !VoxelConstants.IsSolid(sampleWorldVoxel(neighborPosition)))
                     {
-                        candidateStates[position] = VoxelHammerState.FullBlock;
                         rollback = true;
                         break;
                     }
@@ -947,7 +947,6 @@ namespace Reclaim.VoxelWorld
                             neighborState, oppositeDirection);
                     if ((ownFace & neighborFace) != ownFace)
                     {
-                        candidateStates[position] = VoxelHammerState.FullBlock;
                         rollback = true;
                         break;
                     }
@@ -1701,9 +1700,10 @@ namespace Reclaim.VoxelWorld
                 }
                 Array.Clear(rollback, 0, rollback.Length);
 
-                // PASS 2B: validate triangle-to-triangle coverage in stable
-                // voxel order. Any voxel rejected here becomes FullBlock immediately,
-                // so every later neighbor check sees its updated full-face coverage.
+                // PASS 2B: validate all triangle-to-triangle coverage against the
+                // same air-resolved candidate snapshot. Collect every rejection first;
+                // applying them together keeps mutually incompatible neighbors symmetric
+                // and makes the result independent of voxel scan order.
                 for (int y = 0; y < VoxelConstants.ChunkSize; y++)
                 for (int z = 0; z < VoxelConstants.ChunkSize; z++)
                 for (int x = 0; x < VoxelConstants.ChunkSize; x++)
@@ -1735,10 +1735,7 @@ namespace Reclaim.VoxelWorld
                                 sampleWorldVoxel, neighborStateCache,
                                 out VoxelHammerState neighborState))
                         {
-                            // Publish FullBlock immediately. Later neighbors in
-                            // this sweep must see the resolved state, not this
-                            // voxel's rejected triangle candidate.
-                            baseStates[index] = (byte)VoxelHammerState.FullBlock;
+                            rollback[index] = 1;
                             break;
                         }
 
@@ -1749,17 +1746,25 @@ namespace Reclaim.VoxelWorld
                                 neighborState, oppositeDirection);
                         if ((ownFace & neighborFace) != ownFace)
                         {
-                            // Make this voxel a FullBlock in the working field
-                            // before continuing. Its neighbors will now use its
-                            // full opposing face during their own checks.
-                            baseStates[index] = (byte)VoxelHammerState.FullBlock;
+                            rollback[index] = 1;
                             break;
                         }
                     }
                 }
 
-                // PASS 2B has already published every coverage rollback to
-                // baseStates, so persist the resolved working field directly.
+                // Publish all PASS 2B rejections together after evaluating the
+                // complete candidate field. Every member of an incompatible pair
+                // therefore sees the other's original shaped face during validation.
+                for (int y = 0; y < VoxelConstants.ChunkSize; y++)
+                for (int z = 0; z < VoxelConstants.ChunkSize; z++)
+                for (int x = 0; x < VoxelConstants.ChunkSize; x++)
+                {
+                    int index = VoxelConstants.GetIndex(x, y, z);
+                    if (rollback[index] != 0)
+                        baseStates[index] = (byte)VoxelHammerState.FullBlock;
+                }
+
+                // Persist the resolved working field directly.
                 for (int y = 0; y < VoxelConstants.ChunkSize; y++)
                 for (int z = 0; z < VoxelConstants.ChunkSize; z++)
                 for (int x = 0; x < VoxelConstants.ChunkSize; x++)
