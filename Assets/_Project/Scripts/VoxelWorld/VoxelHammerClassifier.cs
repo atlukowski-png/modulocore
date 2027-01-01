@@ -170,10 +170,14 @@ namespace Reclaim.VoxelWorld
             if (!VoxelConstants.IsSolid(sampleWorldVoxel(position + first)) ||
                 !VoxelConstants.IsSolid(sampleWorldVoxel(position + second)) ||
                 VoxelConstants.IsSolid(sampleWorldVoxel(position + diagonalOffset)) ||
-                // The corner point is on the exposed top for a floor ramp and
-                // the exposed bottom for a ceiling ramp. A solid voxel in that
-                // diagonal octant means the apparent 2D air notch is not an
-                // actual 3D opening, so do not aim an inner corner into it.
+                // The cut corner must be clear through the entire exposed-side
+                // 2x2 patch. The diagonal cell alone is not enough: either
+                // cardinal side-neighbor in the next layer can still occupy
+                // part of the bevel and make the inner corner intersect solid.
+                VoxelConstants.IsSolid(sampleWorldVoxel(
+                    position + first + surfaceDiagonalOffset)) ||
+                VoxelConstants.IsSolid(sampleWorldVoxel(
+                    position + second + surfaceDiagonalOffset)) ||
                 VoxelConstants.IsSolid(sampleWorldVoxel(
                     position + diagonalOffset + surfaceDiagonalOffset)))
                 return;
