@@ -33,7 +33,37 @@ namespace Reclaim.VoxelWorld
         private readonly HashSet<Vector3Int> _processedThisTick = new HashSet<Vector3Int>();
         private readonly HashSet<Vector3Int> _deferredUntilNextTick = new HashSet<Vector3Int>();
         // A cell that received liquid this tick must not immediately redistribute it.
-        private readonly HashSet<Vector3Int> _receivedWaterThisTick = new HashSet<Vector3Int>();
+        private const float HorizontalFlowFraction = 0.10f;
+        private const float HorizontalFlowDeadband = 0.02f;
+        private const int MaxHorizontalTransferPerEdge = 26;
+        private const int MaxVerticalTransferPerTick = 128;
+
+        private struct FlowProposal
+        {
+            public Vector3Int Source;
+            public Vector3Int Destination;
+            public int RequestedAmount;
+            public int ResolvedAmount;
+
+            public FlowProposal(Vector3Int source, Vector3Int destination, int amount)
+            {
+                Source = source;
+                Destination = destination;
+                RequestedAmount = amount;
+                ResolvedAmount = 0;
+            }
+        }
+
+        // All proposals read the same start-of-tick state. Per-cell budgets are
+        // resolved together before any liquid is moved, avoiding queue-order jitter.
+        private readonly List<Vector3Int> _sourceCells = new List<Vector3Int>(128);
+        private readonly List<FlowProposal> _flowProposals = new List<FlowProposal>(768);
+        private readonly Dictionary<Vector3Int, int> _requestedOutflow =
+            new Dictionary<Vector3Int, int>(256);
+        private readonly Dictionary<Vector3Int, int> _requestedInflow =
+            new Dictionary<Vector3Int, int>(256);
+        private readonly Dictionary<Vector3Int, int> _workingAmounts =
+            new Dictionary<Vector3Int, int>(256);
 
         public int PendingCellCount => _activeCells.Count;
         public int LastProcessedCount { get; private set; }
@@ -83,8 +113,7 @@ namespace Reclaim.VoxelWorld
                 position => VoxelWorldManager.WorldToChunkCoordinate(position) == coordinate);
             _deferredUntilNextTick.RemoveWhere(
                 position => VoxelWorldManager.WorldToChunkCoordinate(position) == coordinate);
-            _receivedWaterThisTick.RemoveWhere(
-                position => VoxelWorldManager.WorldToChunkCoordinate(position) == coordinate);
+
         }
 
         public void EnqueueNeighborhood(Vector3Int position)
@@ -102,10 +131,10 @@ namespace Reclaim.VoxelWorld
 
             _processedThisTick.Clear();
             _deferredUntilNextTick.Clear();
-            _receivedWaterThisTick.Clear();
+            _sourceCells.Clear();
 
-            // Bound queue visits as well as successful wet-cell simulation steps.
-            // Old entries can remain after a cell empties or its chunk unloads.
+            // Gather the bounded set of active cells without moving water yet.
+            // Every proposal below therefore observes one consistent tick snapshot.
             int visitedEntries = 0;
             while (_activeCells.Count > 0 && visitedEntries < updateBudget)
             {
@@ -123,17 +152,12 @@ namespace Reclaim.VoxelWorld
                     continue;
                 }
 
-                // Prevent same-tick ping-pong: several upstream cells may feed this
-                // cell, but it only gets to react to the combined result next tick.
-                if (_receivedWaterThisTick.Contains(position))
-                {
-                    _deferredUntilNextTick.Add(position);
-                    continue;
-                }
-
+                _sourceCells.Add(position);
                 LastProcessedCount++;
-                ProcessCell(position);
             }
+
+            BuildFlowProposals();
+            ResolveAndApplyFlowProposals();
 
             foreach (Vector3Int position in _deferredUntilNextTick)
             {
@@ -147,7 +171,7 @@ namespace Reclaim.VoxelWorld
 
             _deferredUntilNextTick.Clear();
             _processedThisTick.Clear();
-            _receivedWaterThisTick.Clear();
+            _sourceCells.Clear();
             return LastProcessedCount;
         }
 
@@ -200,157 +224,241 @@ namespace Reclaim.VoxelWorld
             }
         }
 
-        private void ProcessCell(Vector3Int position)
+        private void BuildFlowProposals()
         {
-            byte sourceAmount = _world.GetWaterAmount(position);
-            if (sourceAmount == 0)
-                return;
+            _flowProposals.Clear();
+            _requestedOutflow.Clear();
+            _requestedInflow.Clear();
+            _workingAmounts.Clear();
 
-            VoxelType sourceType = _world.GetVoxel(position);
-            VoxelHammerState sourceState = _world.GetHammerState(position);
-            int sourceCapacity = VoxelFluidGeometry.GetCapacity(sourceType, sourceState);
-
-            // If a hammer edit shrank the void, keep the excess until there is room
-            // in an adjacent loaded cell. The geometry edit itself caused this overflow.
-            if (sourceAmount > sourceCapacity)
+            for (int i = 0; i < _sourceCells.Count; i++)
             {
-                DisplaceOverflow(position, sourceAmount, sourceCapacity);
-                return;
-            }
+                Vector3Int position = _sourceCells[i];
+                byte sourceAmount = _world.GetWaterAmount(position);
+                if (sourceAmount == 0)
+                    continue;
 
-            // A cell may drain downward and still retain enough water to feed its
-            // horizontal outlets. Do not return after the first successful transfer.
-            Vector3Int below = position + Vector3Int.down;
-            if (_world.IsChunkLoadedAt(below))
-            {
-                VoxelType belowType = _world.GetVoxel(below);
-                VoxelHammerState belowState = _world.GetHammerState(below);
-                byte belowAmount = _world.GetWaterAmount(below);
-                int belowCapacity =
-                    VoxelFluidGeometry.GetCapacity(belowType, belowState);
-                int room = belowCapacity - belowAmount;
+                VoxelType sourceType = _world.GetVoxel(position);
+                VoxelHammerState sourceState = _world.GetHammerState(position);
+                int sourceCapacity =
+                    VoxelFluidGeometry.GetCapacity(sourceType, sourceState);
 
-                if (room > 0 &&
-                    VoxelFluidGeometry.CanFlowAcross(
-                        sourceType, sourceState, sourceAmount,
-                        belowType, belowState, Vector3Int.down))
+                // Geometry edits can leave a cell temporarily above capacity.
+                // Propose forced displacement, then resolve it with all other flows.
+                if (sourceAmount > sourceCapacity)
                 {
-                    int transfer = Mathf.Min(sourceAmount, room);
-                    if (transfer > 0 &&
-                        ApplyTransfer(position, below, sourceAmount, belowAmount, transfer))
+                    int excess = sourceAmount - sourceCapacity;
+                    for (int directionIndex = 0;
+                         directionIndex < AllDirections.Length && excess > 0;
+                         directionIndex++)
                     {
-                        sourceAmount = (byte)(sourceAmount - transfer);
-                        if (sourceAmount == 0)
-                            return;
+                        Vector3Int destination =
+                            position + AllDirections[directionIndex];
+                        if (!_world.IsChunkLoadedAt(destination))
+                            continue;
+
+                        VoxelType destinationType = _world.GetVoxel(destination);
+                        VoxelHammerState destinationState =
+                            _world.GetHammerState(destination);
+                        byte destinationAmount = _world.GetWaterAmount(destination);
+                        int room = VoxelFluidGeometry.GetCapacity(
+                            destinationType, destinationState) - destinationAmount;
+                        int requested = Mathf.Min(excess, room);
+                        if (requested <= 0)
+                            continue;
+
+                        AddFlowProposal(position, destination, requested);
+                        excess -= requested;
+                    }
+                    continue;
+                }
+
+                // Gravity keeps priority through a larger, bounded downward proposal.
+                // Unlike the old immediate transfer, the remaining source volume can
+                // also propose lateral movement during this same tick.
+                Vector3Int below = position + Vector3Int.down;
+                if (_world.IsChunkLoadedAt(below))
+                {
+                    VoxelType belowType = _world.GetVoxel(below);
+                    VoxelHammerState belowState = _world.GetHammerState(below);
+                    byte belowAmount = _world.GetWaterAmount(below);
+                    int belowRoom = VoxelFluidGeometry.GetCapacity(
+                        belowType, belowState) - belowAmount;
+
+                    if (belowRoom > 0 &&
+                        VoxelFluidGeometry.CanFlowAcross(
+                            sourceType, sourceState, sourceAmount,
+                            belowType, belowState, Vector3Int.down))
+                    {
+                        int requested = Mathf.Min(
+                            Mathf.Min(sourceAmount, belowRoom),
+                            MaxVerticalTransferPerTick);
+                        AddFlowProposal(position, below, requested);
                     }
                 }
-            }
 
-            // Give every open side an opportunity to receive water. This removes the
-            // old single-best-destination bottleneck, so a broad water column can feed
-            // multiple neighboring ramp/corner cells during one source update.
-            int rotation = (position.x * 17 + position.z * 31 + position.y * 13) & 3;
-            for (int i = 0; i < HorizontalDirections.Length && sourceAmount > 0; i++)
-            {
-                Vector3Int direction = HorizontalDirections[(i + rotation) & 3];
-                Vector3Int destination = position + direction;
-                if (!_world.IsChunkLoadedAt(destination))
-                    continue;
-
-                VoxelType destinationType = _world.GetVoxel(destination);
-                VoxelHammerState destinationState = _world.GetHammerState(destination);
-                byte destinationAmount = _world.GetWaterAmount(destination);
-                int destinationCapacity =
-                    VoxelFluidGeometry.GetCapacity(destinationType, destinationState);
-                int destinationRoom = destinationCapacity - destinationAmount;
-                if (destinationRoom <= 0 ||
-                    !VoxelFluidGeometry.CanFlowAcross(
-                        sourceType, sourceState, sourceAmount,
-                        destinationType, destinationState, direction))
-                    continue;
-
-                // Re-evaluate the source level after every transfer. A ramp's entry
-                // edge is still used for the destination so low ramp lips stay reachable.
+                // Damped horizontal relaxation: every edge receives only 10% of its
+                // local head difference. The combined outflow is then constrained by
+                // one shared source budget, not four independent per-neighbor budgets.
                 float sourceSurface = position.y +
                     VoxelFluidGeometry.GetSurfaceHeight(
                         sourceType, sourceState, sourceAmount);
-                float destinationSurface = destination.y +
-                    VoxelFluidGeometry.GetEntrySurfaceHeight(
-                        destinationType, destinationState, destinationAmount, direction);
-                float head = sourceSurface - destinationSurface;
-                if (head <= 0.005f)
-                    continue;
+                int rotation =
+                    (position.x * 17 + position.z * 31 + position.y * 13) & 3;
 
-                int desiredTransfer =
-                    Mathf.Clamp(Mathf.CeilToInt(head * 64f), 1, 64);
-                int transferAmount = Mathf.Min(
-                    Mathf.Min(sourceAmount, destinationRoom), desiredTransfer);
-                if (transferAmount <= 0)
-                    continue;
-
-                if (ApplyTransfer(
-                        position, destination,
-                        sourceAmount, destinationAmount, transferAmount))
+                for (int directionIndex = 0;
+                     directionIndex < HorizontalDirections.Length;
+                     directionIndex++)
                 {
-                    sourceAmount = (byte)(sourceAmount - transferAmount);
+                    Vector3Int direction =
+                        HorizontalDirections[(directionIndex + rotation) & 3];
+                    Vector3Int destination = position + direction;
+                    if (!_world.IsChunkLoadedAt(destination))
+                        continue;
+
+                    VoxelType destinationType = _world.GetVoxel(destination);
+                    VoxelHammerState destinationState =
+                        _world.GetHammerState(destination);
+                    byte destinationAmount = _world.GetWaterAmount(destination);
+                    int destinationCapacity = VoxelFluidGeometry.GetCapacity(
+                        destinationType, destinationState);
+                    if (destinationAmount >= destinationCapacity ||
+                        !VoxelFluidGeometry.CanFlowAcross(
+                            sourceType, sourceState, sourceAmount,
+                            destinationType, destinationState, direction))
+                        continue;
+
+                    float destinationSurface = destination.y +
+                        VoxelFluidGeometry.GetEntrySurfaceHeight(
+                            destinationType, destinationState,
+                            destinationAmount, direction);
+                    float head = sourceSurface - destinationSurface;
+                    if (head <= HorizontalFlowDeadband)
+                        continue;
+
+                    int requested = Mathf.Min(
+                        MaxHorizontalTransferPerEdge,
+                        Mathf.FloorToInt(
+                            head * byte.MaxValue * HorizontalFlowFraction));
+                    if (requested > 0)
+                        AddFlowProposal(position, destination, requested);
                 }
             }
         }
 
-        private void DisplaceOverflow(
-            Vector3Int position, byte sourceAmount, int capacity)
+        private void AddFlowProposal(
+            Vector3Int source, Vector3Int destination, int requestedAmount)
         {
-            int excess = sourceAmount - capacity;
-            for (int i = 0; i < AllDirections.Length && excess > 0; i++)
+            if (requestedAmount <= 0 || source == destination)
+                return;
+
+            _flowProposals.Add(
+                new FlowProposal(source, destination, requestedAmount));
+
+            _requestedOutflow.TryGetValue(source, out int outgoing);
+            _requestedOutflow[source] = outgoing + requestedAmount;
+
+            _requestedInflow.TryGetValue(destination, out int incoming);
+            _requestedInflow[destination] = incoming + requestedAmount;
+        }
+
+        private void ResolveAndApplyFlowProposals()
+        {
+            if (_flowProposals.Count == 0)
+                return;
+
+            // First constrain all proposals from each donor to its start-of-tick
+            // volume. Incoming water is not available for same-tick redistribution.
+            for (int i = 0; i < _flowProposals.Count; i++)
             {
-                Vector3Int destination = position + AllDirections[i];
-                if (!_world.IsChunkLoadedAt(destination))
+                FlowProposal proposal = _flowProposals[i];
+                int totalRequested = _requestedOutflow[proposal.Source];
+                int available = _world.GetWaterAmount(proposal.Source);
+                proposal.ResolvedAmount = totalRequested > 0
+                    ? proposal.RequestedAmount * available / totalRequested
+                    : 0;
+                _flowProposals[i] = proposal;
+            }
+
+            // Sum source-limited arrivals before allocating any destination capacity.
+            _requestedInflow.Clear();
+            for (int i = 0; i < _flowProposals.Count; i++)
+            {
+                FlowProposal proposal = _flowProposals[i];
+                if (proposal.ResolvedAmount <= 0)
                     continue;
 
-                VoxelType destinationType = _world.GetVoxel(destination);
-                VoxelHammerState destinationState = _world.GetHammerState(destination);
-                byte destinationAmount = _world.GetWaterAmount(destination);
-                int destinationRoom =
-                    VoxelFluidGeometry.GetCapacity(destinationType, destinationState) -
-                    destinationAmount;
-                if (destinationRoom <= 0)
+                _requestedInflow.TryGetValue(
+                    proposal.Destination, out int incoming);
+                _requestedInflow[proposal.Destination] =
+                    incoming + proposal.ResolvedAmount;
+            }
+
+            // Each receiver shares its original free capacity proportionally among
+            // all donors. This prevents a multi-fed cell from being overfilled and
+            // then reversing its flow on the next tick.
+            for (int i = 0; i < _flowProposals.Count; i++)
+            {
+                FlowProposal proposal = _flowProposals[i];
+                if (proposal.ResolvedAmount <= 0)
                     continue;
 
-                int transfer = Mathf.Min(excess, destinationRoom);
-                if (!ApplyTransfer(position, destination,
-                        sourceAmount, destinationAmount, transfer))
+                int totalIncoming = _requestedInflow[proposal.Destination];
+                VoxelType destinationType = _world.GetVoxel(proposal.Destination);
+                VoxelHammerState destinationState =
+                    _world.GetHammerState(proposal.Destination);
+                int capacity = VoxelFluidGeometry.GetCapacity(
+                    destinationType, destinationState);
+                int startingAmount = _world.GetWaterAmount(proposal.Destination);
+                int room = Mathf.Max(0, capacity - startingAmount);
+
+                proposal.ResolvedAmount = totalIncoming > 0
+                    ? proposal.ResolvedAmount * room / totalIncoming
+                    : 0;
+                _flowProposals[i] = proposal;
+            }
+
+            // Apply the resolved plan. The shadow amounts keep repeated transfers
+            // involving one cell atomic while the world API persists and dirties meshes.
+            _workingAmounts.Clear();
+            for (int i = 0; i < _flowProposals.Count; i++)
+            {
+                FlowProposal proposal = _flowProposals[i];
+                int transfer = proposal.ResolvedAmount;
+                if (transfer <= 0)
                     continue;
 
-                sourceAmount = (byte)(sourceAmount - transfer);
-                excess -= transfer;
+                int sourceAmount = GetWorkingAmount(proposal.Source);
+                int destinationAmount = GetWorkingAmount(proposal.Destination);
+                int destinationCapacity = VoxelFluidGeometry.GetCapacity(
+                    _world.GetVoxel(proposal.Destination),
+                    _world.GetHammerState(proposal.Destination));
+                if (transfer > sourceAmount ||
+                    destinationAmount + transfer > destinationCapacity)
+                    continue;
+
+                byte nextSource = (byte)(sourceAmount - transfer);
+                byte nextDestination = (byte)(destinationAmount + transfer);
+                if (!_world.TryTransferWater(
+                        proposal.Source, proposal.Destination,
+                        (byte)sourceAmount, (byte)destinationAmount,
+                        nextSource, nextDestination))
+                    continue;
+
+                _workingAmounts[proposal.Source] = nextSource;
+                _workingAmounts[proposal.Destination] = nextDestination;
             }
         }
 
-        private bool ApplyTransfer(
-            Vector3Int source,
-            Vector3Int destination,
-            byte sourceAmount,
-            byte destinationAmount,
-            int transfer)
+        private int GetWorkingAmount(Vector3Int position)
         {
-            if (transfer <= 0 || transfer > sourceAmount ||
-                transfer + destinationAmount > byte.MaxValue)
-                return false;
+            if (_workingAmounts.TryGetValue(position, out int amount))
+                return amount;
 
-            byte newSourceAmount = (byte)(sourceAmount - transfer);
-            byte newDestinationAmount = (byte)(destinationAmount + transfer);
-            if (!_world.TryTransferWater(
-                    source, destination,
-                    sourceAmount, destinationAmount,
-                    newSourceAmount, newDestinationAmount))
-                return false;
-
-            // The receiver is woken for the next tick, but cannot immediately
-            // send the same incoming volume back through this tick's remaining queue.
-            _receivedWaterThisTick.Add(destination);
-            EnqueueNeighborhood(source);
-            EnqueueNeighborhood(destination);
-            return true;
+            amount = _world.GetWaterAmount(position);
+            _workingAmounts.Add(position, amount);
+            return amount;
         }
+
     }
 }
