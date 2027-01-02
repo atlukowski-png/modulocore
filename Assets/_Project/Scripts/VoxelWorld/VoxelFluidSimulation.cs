@@ -27,6 +27,11 @@ namespace Reclaim.VoxelWorld
             Vector3Int.up, new Vector3Int(0, 0, -1), new Vector3Int(0, 0, 1)
         };
 
+        // A full vertical water column transmits head to its lowest connected cell.
+        // The scan is deliberately bounded; transfer volume is independently capped.
+        private const int MaxPressureColumnCells = 8;
+        private const int MaxPressureTransferPerTick = 128;
+
         private readonly VoxelWorldManager _world;
         private readonly Queue<Vector3Int> _activeCells = new Queue<Vector3Int>();
         private readonly HashSet<Vector3Int> _queuedCells = new HashSet<Vector3Int>();
@@ -227,8 +232,11 @@ namespace Reclaim.VoxelWorld
                 }
             }
 
-            float sourceSurface = position.y +
-                VoxelFluidGeometry.GetSurfaceHeight(sourceType, sourceState, sourceAmount);
+            // A saturated vertical column transmits its upper free-surface height
+            // down to this cell. The current cell remains the only donor through its
+            // side opening; upper cells continue to refill it through normal gravity.
+            float sourceSurface = GetHydraulicSurfaceHeight(
+                position, sourceType, sourceState, sourceAmount);
             Vector3Int bestDestination = default;
             byte bestDestinationAmount = 0;
             float bestDestinationSurface = sourceSurface;
@@ -272,7 +280,8 @@ namespace Reclaim.VoxelWorld
                 return;
 
             float head = sourceSurface - bestDestinationSurface;
-            int desiredTransfer = Mathf.Clamp(Mathf.CeilToInt(head * 64f), 1, 64);
+            int desiredTransfer = Mathf.Clamp(
+                Mathf.CeilToInt(head * 64f), 1, MaxPressureTransferPerTick);
             int destinationRoom = VoxelFluidGeometry.GetCapacity(
                 _world.GetVoxel(bestDestination), _world.GetHammerState(bestDestination)) -
                 bestDestinationAmount;
@@ -282,6 +291,67 @@ namespace Reclaim.VoxelWorld
                 ApplyTransfer(position, bestDestination,
                     sourceAmount, bestDestinationAmount, transferAmount);
             }
+        }
+
+        /// <summary>
+        /// Returns the effective hydraulic surface at a water cell. Pressure propagates
+        /// upward only through a contiguous column of saturated, face-connected cells.
+        /// A partial top cell supplies the column's real free-surface height.
+        /// </summary>
+        private float GetHydraulicSurfaceHeight(
+            Vector3Int position,
+            VoxelType sourceType,
+            VoxelHammerState sourceState,
+            byte sourceAmount)
+        {
+            float surface = position.y +
+                VoxelFluidGeometry.GetSurfaceHeight(
+                    sourceType, sourceState, sourceAmount);
+            int sourceCapacity =
+                VoxelFluidGeometry.GetCapacity(sourceType, sourceState);
+            if (sourceCapacity <= 0 || sourceAmount < sourceCapacity)
+                return surface;
+
+            Vector3Int lowerPosition = position;
+            VoxelType lowerType = sourceType;
+            VoxelHammerState lowerState = sourceState;
+
+            for (int depth = 0; depth < MaxPressureColumnCells; depth++)
+            {
+                Vector3Int above = lowerPosition + Vector3Int.up;
+                if (!_world.IsChunkLoadedAt(above))
+                    break;
+
+                byte aboveAmount = _world.GetWaterAmount(above);
+                if (aboveAmount == 0)
+                    break;
+
+                VoxelType aboveType = _world.GetVoxel(above);
+                VoxelHammerState aboveState = _world.GetHammerState(above);
+
+                // A full block directly above does not transmit pressure if the
+                // hammered faces do not actually provide a vertical water opening.
+                if (!VoxelFluidGeometry.CanFlowAcross(
+                        aboveType, aboveState, aboveAmount,
+                        lowerType, lowerState, Vector3Int.down))
+                    break;
+
+                surface = Mathf.Max(
+                    surface,
+                    above.y + VoxelFluidGeometry.GetSurfaceHeight(
+                        aboveType, aboveState, aboveAmount));
+
+                int aboveCapacity =
+                    VoxelFluidGeometry.GetCapacity(aboveType, aboveState);
+                if (aboveCapacity <= 0 || aboveAmount < aboveCapacity)
+                    break;
+
+                lowerPosition = above;
+                lowerType = aboveType;
+                lowerState = aboveState;
+            }
+
+            return surface;
         }
 
         private void DisplaceOverflow(
