@@ -183,12 +183,6 @@ namespace Reclaim.VoxelWorld
             Vector3Int.left, Vector3Int.right,
             new Vector3Int(0, 0, -1), new Vector3Int(0, 0, 1)
         };
-        private static readonly Vector3Int[] WaterNeighborhoodDirections =
-        {
-            new Vector3Int(-1, 0, -1), new Vector3Int(0, 0, -1), new Vector3Int(1, 0, -1),
-            Vector3Int.left, Vector3Int.right,
-            new Vector3Int(-1, 0, 1), new Vector3Int(0, 0, 1), new Vector3Int(1, 0, 1)
-        };
         private const float WaterShapeSurfaceOffset = 0.001f;
 
         // Full blocks store material IDs 1..14. Solid shaped voxels use 255.
