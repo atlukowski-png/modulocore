@@ -1328,10 +1328,6 @@ namespace Reclaim.VoxelWorld
         }
 
         /// <summary>
-        /// Builds flat voxel water faces with simple face culling. The liquid surface
-        /// is intentionally blocky and independent of hammer geometry.
-        /// </summary>
-        /// <summary>
         /// Builds Minecraft-style exposed fluid faces. Water hides internal faces
         /// against other water cells, while partial hammer shapes only occlude the
         /// portion of a boundary that their face actually covers.
@@ -1392,8 +1388,10 @@ namespace Reclaim.VoxelWorld
                 // Falling columns remain open underneath so waterfalls do not
                 // become capped sheets.
                 Vector3Int below = worldCell + Vector3Int.down;
-                if (!VoxelWaterState.IsFalling(state) &&
-                    sampleWorldWaterState(below) == VoxelWaterState.Empty)
+                byte belowState = sampleWorldWaterState(below);
+                bool belowFillsCell = belowState == VoxelWaterState.Source ||
+                                      VoxelWaterState.IsFalling(belowState);
+                if (!VoxelWaterState.IsFalling(state) && !belowFillsCell)
                 {
                     WaterFaceScratch[0] = new Vector3(x, y, z);
                     WaterFaceScratch[1] = new Vector3(x + 1f, y, z);
