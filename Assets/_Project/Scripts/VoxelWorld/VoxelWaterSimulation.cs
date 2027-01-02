@@ -432,6 +432,7 @@ namespace Reclaim.VoxelWorld
                 first.Targets.Add(target);
 
             second.Targets.Clear();
+            second.WaterCells.Clear();
             _waterDuplicationTimers.Remove(second);
             if (first.Targets.Count > 0)
                 _waterDuplicationTimers.Add(first);
@@ -504,15 +505,20 @@ namespace Reclaim.VoxelWorld
             for (int i = 0; i < _duplicationTimerScratch.Count; i++)
             {
                 WaterDuplicationTimer timer = _duplicationTimerScratch[i];
-                if (!_waterDuplicationTimers.Contains(timer) ||
-                    timer.WaterCells.Count == 0)
+                if (!_waterDuplicationTimers.Contains(timer))
                     continue;
+
+                if (timer.WaterCells.Count == 0 || timer.Targets.Count == 0)
+                {
+                    _waterDuplicationTimers.Remove(timer);
+                    continue;
+                }
 
                 int rateTiles = Mathf.Clamp(
                     timer.WaterCells.Count, 1, WaterDuplicationTileCap);
                 float interval = WaterDuplicationBaseSeconds / rateTiles;
                 timer.Elapsed = Mathf.Min(interval, timer.Elapsed + deltaTime);
-                if (timer.Elapsed < interval || timer.Targets.Count == 0)
+                if (timer.Elapsed < interval)
                     continue;
 
                 Vector3Int selectedTarget = default;
@@ -545,7 +551,8 @@ namespace Reclaim.VoxelWorld
                 }
 
                 timer.Targets.Remove(selectedTarget);
-                if (ChangeState(selectedTarget, VoxelWaterState.Source) &&
+                bool duplicated = ChangeState(selectedTarget, VoxelWaterState.Source);
+                if (duplicated &&
                     _waterBodyByCell.TryGetValue(
                         selectedTarget, out WaterDuplicationTimer updatedTimer))
                 {
@@ -559,6 +566,10 @@ namespace Reclaim.VoxelWorld
 
                     foreach (Vector3Int candidate in updatedTimer.Targets)
                         Enqueue(candidate);
+                }
+                else if (timer.Targets.Count == 0)
+                {
+                    _waterDuplicationTimers.Remove(timer);
                 }
             }
         }
