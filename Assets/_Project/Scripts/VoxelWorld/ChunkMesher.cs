@@ -249,7 +249,7 @@ namespace Reclaim.VoxelWorld
 
         /// <summary>
         /// Returns the four vertical boundary heights used by a hammer shape,
-        /// ordered south-west, south-east, north-east, north-west.
+        /// ordered north-west, north-east, south-east, south-west.
         /// </summary>
         public static Vector4 GetWaterSurfaceProfile(
             VoxelHammerState state, out bool ceilingFacing)
@@ -1498,13 +1498,13 @@ namespace Reclaim.VoxelWorld
             if (!hasAdjacentWater || adjacentWaterHeight <= 0f)
                 return;
 
-            // GetWaterSurfaceProfile is SW, SE, NE, NW. The mesher's top
-            // face order is NW, NE, SE, SW, matching the terrain's top-face
-            // triangulation. This keeps diagonal corner/ramp geometry aligned.
-            WaterShapeFaceScratch[0] = new Vector3(x, y + surfaceProfile.w, z + 1f);
-            WaterShapeFaceScratch[1] = new Vector3(x + 1f, y + surfaceProfile.z, z + 1f);
-            WaterShapeFaceScratch[2] = new Vector3(x + 1f, y + surfaceProfile.y, z);
-            WaterShapeFaceScratch[3] = new Vector3(x, y + surfaceProfile.x, z);
+            // GetWaterSurfaceProfile and the terrain top-face cache both use
+            // NW, NE, SE, SW order. Matching that order preserves each ramp's
+            // actual slope direction and the corner's diagonal orientation.
+            WaterShapeFaceScratch[0] = new Vector3(x, y + surfaceProfile.x, z + 1f);
+            WaterShapeFaceScratch[1] = new Vector3(x + 1f, y + surfaceProfile.y, z + 1f);
+            WaterShapeFaceScratch[2] = new Vector3(x + 1f, y + surfaceProfile.z, z);
+            WaterShapeFaceScratch[3] = new Vector3(x, y + surfaceProfile.w, z);
 
             byte quadFlags = GetQuadTriangulationFlags(shape, 2);
             if ((quadFlags & 0x2) != 0)
