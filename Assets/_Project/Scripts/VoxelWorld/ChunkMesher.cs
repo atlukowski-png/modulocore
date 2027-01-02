@@ -177,6 +177,7 @@ namespace Reclaim.VoxelWorld
         private static readonly Vector3[] WaterShapeFaceScratch = new Vector3[4];
         private static readonly Vector3[] WaterClipScratch = new Vector3[4];
         private static readonly float[] WaterNeighborhoodHeightScratch = new float[9];
+        private static readonly float[] WaterNeighborhoodWaterloggedHeightScratch = new float[9];
         private static readonly Vector3Int[] WaterHorizontalDirections =
         {
             Vector3Int.left, Vector3Int.right,
@@ -1373,7 +1374,7 @@ namespace Reclaim.VoxelWorld
                     if (chunk.GetSolidVoxelType(x, y, z) != VoxelType.Air)
                         AddWaterOnShapedSurface(
                             chunk, x, y, z, origin + new Vector3Int(x, y, z),
-                            sampleWorldWaterState);
+                            sampleWorldVoxel, sampleWorldWaterState, sampleWorldHammerState);
 
                     continue;
                 }
@@ -1387,7 +1388,8 @@ namespace Reclaim.VoxelWorld
                 // Both cells bordering an edge calculate the same two endpoint
                 // heights, so sloped surfaces meet continuously across chunks.
                 GetInterpolatedWaterCornerHeights(
-                    worldCell, height, sampleWorldWaterState,
+                    worldCell, height,
+                    sampleWorldVoxel, sampleWorldWaterState, sampleWorldHammerState,
                     out float h00, out float h01, out float h11, out float h10);
 
                 // Water above hides this top only when the current interpolated
@@ -1478,7 +1480,9 @@ namespace Reclaim.VoxelWorld
             ChunkData chunk,
             int x, int y, int z,
             Vector3Int worldCell,
-            Func<Vector3Int, byte> sampleWorldWaterState)
+            Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            Func<Vector3Int, byte> sampleWorldWaterState,
+            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
         {
             VoxelHammerState shape = chunk.GetHammerState(x, y, z);
             if (shape == VoxelHammerState.FullBlock)
@@ -1488,26 +1492,25 @@ namespace Reclaim.VoxelWorld
             if (ceilingFacing)
                 return;
 
-            // Shaped solids never store water. Their rendered film takes its
-            // fallback height from directly adjacent water, so a dry solid
-            // neighbor never pulls the liquid surface down to zero.
+            // Shaped solids never store water. They can nevertheless be
+            // waterlogged for rendering when actual water or another
+            // waterlogged hammer touches one of their cardinal sides.
             float adjacentWaterHeight = 0f;
             for (int i = 0; i < WaterHorizontalDirections.Length; i++)
             {
-                byte adjacentState = sampleWorldWaterState(
-                    worldCell + WaterHorizontalDirections[i]);
-                if (adjacentState == VoxelWaterState.Empty)
-                    continue;
-
                 adjacentWaterHeight = Mathf.Max(
                     adjacentWaterHeight,
-                    VoxelWaterState.GetSurfaceHeight(adjacentState));
+                    SampleWaterHeight(
+                        worldCell + WaterHorizontalDirections[i],
+                        sampleWorldVoxel, sampleWorldWaterState, sampleWorldHammerState,
+                        out _, out _));
             }
             if (adjacentWaterHeight <= 0f)
                 return;
 
             GetInterpolatedWaterCornerHeights(
-                worldCell, 0f, sampleWorldWaterState,
+                worldCell, 0f,
+                sampleWorldVoxel, sampleWorldWaterState, sampleWorldHammerState,
                 out float h00, out float h01, out float h11, out float h10);
 
             // Keep valid local interpolation, but extend the adjacent water
@@ -1678,7 +1681,8 @@ namespace Reclaim.VoxelWorld
             // its profile and by the derived water film above that profile.
             if (sampleWorldWaterState(neighborPosition) != VoxelWaterState.Empty ||
                 IsFloorFacingShapedWaterNeighbor(
-                    neighborPosition, sampleWorldVoxel, sampleWorldHammerState))
+                    neighborPosition, sampleWorldVoxel, sampleWorldWaterState,
+                    sampleWorldHammerState))
                 return;
 
             switch (face)
@@ -1728,24 +1732,20 @@ namespace Reclaim.VoxelWorld
         private static bool IsFloorFacingShapedWaterNeighbor(
             Vector3Int position,
             Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            Func<Vector3Int, byte> sampleWorldWaterState,
             Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
         {
-            VoxelType voxel = sampleWorldVoxel(position);
-            if (!VoxelConstants.IsSolid(voxel))
-                return false;
-
-            VoxelHammerState shape = sampleWorldHammerState(position);
-            if (shape == VoxelHammerState.FullBlock)
-                return false;
-
-            GetWaterSurfaceProfile(shape, out bool ceilingFacing);
-            return !ceilingFacing;
+            return TryGetWaterloggedHammerHeight(
+                position, sampleWorldVoxel, sampleWorldWaterState,
+                sampleWorldHammerState, out _);
         }
 
         private static void GetInterpolatedWaterCornerHeights(
             Vector3Int worldCell,
             float currentHeight,
+            Func<Vector3Int, VoxelType> sampleWorldVoxel,
             Func<Vector3Int, byte> sampleWorldWaterState,
+            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState,
             out float h00, out float h01, out float h11, out float h10)
         {
             // 3x3 neighborhood, laid out by z rows and x columns:
@@ -1753,32 +1753,123 @@ namespace Reclaim.VoxelWorld
             // 3 4 5
             // 6 7 8
             float[] heights = WaterNeighborhoodHeightScratch;
+            float[] waterloggedHeights = WaterNeighborhoodWaterloggedHeightScratch;
+            SampleWaterHeight(worldCell + new Vector3Int(-1, 0, -1),
+                sampleWorldVoxel, sampleWorldWaterState, sampleWorldHammerState, out waterloggedHeights[0], out heights[0]);
+            SampleWaterHeight(worldCell + new Vector3Int(0, 0, -1),
+                sampleWorldVoxel, sampleWorldWaterState, sampleWorldHammerState, out waterloggedHeights[1], out heights[1]);
+            SampleWaterHeight(worldCell + new Vector3Int(1, 0, -1),
+                sampleWorldVoxel, sampleWorldWaterState, sampleWorldHammerState, out waterloggedHeights[2], out heights[2]);
+            SampleWaterHeight(worldCell + new Vector3Int(-1, 0, 0),
+                sampleWorldVoxel, sampleWorldWaterState, sampleWorldHammerState, out waterloggedHeights[3], out heights[3]);
             heights[4] = currentHeight;
-            heights[0] = SampleWaterHeight(worldCell + new Vector3Int(-1, 0, -1), sampleWorldWaterState);
-            heights[1] = SampleWaterHeight(worldCell + new Vector3Int(0, 0, -1), sampleWorldWaterState);
-            heights[2] = SampleWaterHeight(worldCell + new Vector3Int(1, 0, -1), sampleWorldWaterState);
-            heights[3] = SampleWaterHeight(worldCell + new Vector3Int(-1, 0, 0), sampleWorldWaterState);
-            heights[5] = SampleWaterHeight(worldCell + new Vector3Int(1, 0, 0), sampleWorldWaterState);
-            heights[6] = SampleWaterHeight(worldCell + new Vector3Int(-1, 0, 1), sampleWorldWaterState);
-            heights[7] = SampleWaterHeight(worldCell + new Vector3Int(0, 0, 1), sampleWorldWaterState);
-            heights[8] = SampleWaterHeight(worldCell + new Vector3Int(1, 0, 1), sampleWorldWaterState);
+            waterloggedHeights[4] = 0f;
+            SampleWaterHeight(worldCell + new Vector3Int(1, 0, 0),
+                sampleWorldVoxel, sampleWorldWaterState, sampleWorldHammerState, out waterloggedHeights[5], out heights[5]);
+            SampleWaterHeight(worldCell + new Vector3Int(-1, 0, 1),
+                sampleWorldVoxel, sampleWorldWaterState, sampleWorldHammerState, out waterloggedHeights[6], out heights[6]);
+            SampleWaterHeight(worldCell + new Vector3Int(0, 0, 1),
+                sampleWorldVoxel, sampleWorldWaterState, sampleWorldHammerState, out waterloggedHeights[7], out heights[7]);
+            SampleWaterHeight(worldCell + new Vector3Int(1, 0, 1),
+                sampleWorldVoxel, sampleWorldWaterState, sampleWorldHammerState, out waterloggedHeights[8], out heights[8]);
 
-            // Only wet cells contribute. The exact same four samples are used
-            // from each cell touching a corner, so shared edge heights match.
-            h00 = AverageWaterCornerHeights(heights[0], heights[1], heights[3], heights[4]);
-            h01 = AverageWaterCornerHeights(heights[3], heights[4], heights[6], heights[7]);
-            h11 = AverageWaterCornerHeights(heights[4], heights[5], heights[7], heights[8]);
-            h10 = AverageWaterCornerHeights(heights[1], heights[2], heights[4], heights[5]);
+            // Start with linear corner averages. If a touching waterlogged hammer
+            // has a higher derived water surface, preserve that exact level at this
+            // end of the interpolation instead of averaging it down. This raises
+            // only the affected corner(s); the opposite/lower triangle stays put.
+            h00 = RaiseCornerToWaterloggedHeight(
+                AverageWaterCornerHeights(heights[0], heights[1], heights[3], heights[4]),
+                waterloggedHeights[0], waterloggedHeights[1],
+                waterloggedHeights[3], waterloggedHeights[4]);
+            h01 = RaiseCornerToWaterloggedHeight(
+                AverageWaterCornerHeights(heights[3], heights[4], heights[6], heights[7]),
+                waterloggedHeights[3], waterloggedHeights[4],
+                waterloggedHeights[6], waterloggedHeights[7]);
+            h11 = RaiseCornerToWaterloggedHeight(
+                AverageWaterCornerHeights(heights[4], heights[5], heights[7], heights[8]),
+                waterloggedHeights[4], waterloggedHeights[5],
+                waterloggedHeights[7], waterloggedHeights[8]);
+            h10 = RaiseCornerToWaterloggedHeight(
+                AverageWaterCornerHeights(heights[1], heights[2], heights[4], heights[5]),
+                waterloggedHeights[1], waterloggedHeights[2],
+                waterloggedHeights[4], waterloggedHeights[5]);
         }
 
         private static float SampleWaterHeight(
             Vector3Int position,
-            Func<Vector3Int, byte> sampleWorldWaterState)
+            Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            Func<Vector3Int, byte> sampleWorldWaterState,
+            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState,
+            out float waterloggedHeight,
+            out float renderedHeight)
         {
             byte state = sampleWorldWaterState(position);
-            return state == VoxelWaterState.Empty
-                ? 0f
-                : VoxelWaterState.GetSurfaceHeight(state);
+            if (state != VoxelWaterState.Empty)
+            {
+                waterloggedHeight = 0f;
+                renderedHeight = VoxelWaterState.GetSurfaceHeight(state);
+                return renderedHeight;
+            }
+
+            if (TryGetWaterloggedHammerHeight(
+                    position, sampleWorldVoxel, sampleWorldWaterState,
+                    sampleWorldHammerState, out waterloggedHeight))
+            {
+                renderedHeight = waterloggedHeight;
+                return renderedHeight;
+            }
+
+            waterloggedHeight = 0f;
+            renderedHeight = 0f;
+            return 0f;
+        }
+
+        private static bool TryGetWaterloggedHammerHeight(
+            Vector3Int position,
+            Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            Func<Vector3Int, byte> sampleWorldWaterState,
+            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState,
+            out float surfaceHeight)
+        {
+            surfaceHeight = 0f;
+            if (!VoxelConstants.IsSolid(sampleWorldVoxel(position)))
+                return false;
+
+            VoxelHammerState shape = sampleWorldHammerState(position);
+            if (shape == VoxelHammerState.FullBlock)
+                return false;
+
+            GetWaterSurfaceProfile(shape, out bool ceilingFacing);
+            if (ceilingFacing)
+                return false;
+
+            // A hammer is a rendered water surface only when it touches stored
+            // liquid directly. This deliberately avoids recursion through dry
+            // shaped cells and keeps the helper bounded during chunk meshing.
+            for (int i = 0; i < WaterHorizontalDirections.Length; i++)
+            {
+                byte adjacentState = sampleWorldWaterState(
+                    position + WaterHorizontalDirections[i]);
+                if (adjacentState == VoxelWaterState.Empty)
+                    continue;
+
+                surfaceHeight = Mathf.Max(
+                    surfaceHeight,
+                    VoxelWaterState.GetSurfaceHeight(adjacentState));
+            }
+            return surfaceHeight > 0f;
+        }
+
+        private static float RaiseCornerToWaterloggedHeight(
+            float interpolatedHeight,
+            float waterloggedA,
+            float waterloggedB,
+            float waterloggedC,
+            float waterloggedD)
+        {
+            return Mathf.Max(
+                interpolatedHeight,
+                waterloggedA, waterloggedB, waterloggedC, waterloggedD);
         }
 
         private static float AverageWaterCornerHeights(float a, float b, float c, float d)
