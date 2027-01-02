@@ -116,7 +116,7 @@ namespace Reclaim.Game
             _lines[18] = _worldManager != null
                 ? $"HANDOFF  3x3 {(_worldManager.IsPriorityNeighborhoodReady ? "READY" : "loading")} | Q {_worldManager.PriorityChunkQueueCount:N0} | LOD {_worldManager.DirtyDistantTileCount:N0} | Hold {_worldManager.DeferredChunkUnloadCount:N0}"
                 : "PRIORITY    World manager not available";
-            _lines[19] = $"WATER CA  Updates {VoxelWorldDiagnostics.WaterCellUpdatesLastTick}/{VoxelWorldDiagnostics.WaterCellUpdateBudget} per tick | Active {VoxelWorldDiagnostics.WaterQueuedCellCount:N0} | MeshQ {VoxelWorldDiagnostics.WaterMeshQueueCount:N0} | Sim {VoxelWorldDiagnostics.WaterSimulationMilliseconds:F3} ms";
+            _lines[19] = $"WATER TOPO  Cells {VoxelWorldDiagnostics.WaterTopologyCells:N0} | Regions {VoxelWorldDiagnostics.WaterTopologyRegions:N0} | Openings {VoxelWorldDiagnostics.WaterTopologyOpenings:N0} | Merges {VoxelWorldDiagnostics.WaterTopologyMergeNodes:N0} | Build {VoxelWorldDiagnostics.WaterTopologyRebuildMilliseconds:F2} ms";
         }
 
         private static string FormatTime(ProfilerRecorder recorder)

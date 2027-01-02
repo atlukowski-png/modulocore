@@ -61,10 +61,10 @@ namespace Reclaim.VoxelWorld
         [SerializeField, Min(0)] private int starterWaterOffsetX = 8;
         [SerializeField] private int starterWaterOffsetZ;
 
-        [Header("Cellular water simulation")]
-        [SerializeField, Min(0.02f)] private float waterTickIntervalSeconds = 0.08f;
-        [SerializeField, Min(1)] private int maxWaterCellUpdatesPerTick = 96;
+        [Header("Water topology")]
         [SerializeField, Min(1)] private int maxWaterMeshRebuildsPerFrame = 2;
+        private readonly VoxelWaterTopology _waterTopology = new VoxelWaterTopology();
+        private bool _waterTopologyDirty = true;
 
         private readonly Dictionary<Vector3Int, ChunkData> _chunks =
             new Dictionary<Vector3Int, ChunkData>();
@@ -185,7 +185,6 @@ namespace Reclaim.VoxelWorld
 
         private PerlinTerrainGenerator _terrain;
         private ChunkSaveStore _saveStore;
-        private VoxelFluidSimulation _fluidSimulation;
         private VoxelWorldRenderSettings _worldRenderSettings;
         private Material[] _materials;
         private Material _terrainTextureArrayMaterial;
@@ -202,7 +201,6 @@ namespace Reclaim.VoxelWorld
         private float _nextChunkWorkTime;
         private bool _preferDirtyRebuild;
         private float _autosaveTimer;
-        private float _waterTickTimer;
         private bool _initialized;
         private bool _factoryLayerViewActive;
         private int _factoryLayerViewY;
@@ -252,6 +250,7 @@ namespace Reclaim.VoxelWorld
             _priorityDistantTileQueue.Count + _distantTileQueue.Count;
         public int DeferredChunkUnloadCount => _deferredChunkUnloads.Count;
         public int DirtyDistantTileCount => _dirtyDistantTiles.Count;
+        public VoxelWaterTopology WaterTopology => _waterTopology;
         public int PendingDistantTileHandoffCount => _pendingDistantTileHandoffs;
         public int PriorityDistantTileQueueCount => _priorityDistantTileQueue.Count;
         public bool IsDistantTileBuildActive => _activeDistantTileBuild != null;
@@ -354,10 +353,7 @@ namespace Reclaim.VoxelWorld
             _nextChunkWorkTime = Time.unscaledTime;
             _preferDirtyRebuild = false;
             maxChunkSavesPerFrame = Mathf.Max(1, maxChunkSavesPerFrame);
-            waterTickIntervalSeconds = Mathf.Max(0.02f, waterTickIntervalSeconds);
-            maxWaterCellUpdatesPerTick = Mathf.Clamp(maxWaterCellUpdatesPerTick, 1, 4096);
             maxWaterMeshRebuildsPerFrame = Mathf.Clamp(maxWaterMeshRebuildsPerFrame, 1, 8);
-            _waterTickTimer = waterTickIntervalSeconds;
             VoxelWorldDiagnostics.ConfigureWorkPacing(
                 chunkLoadIntervalSeconds,
                 dirtyRebuildIntervalSeconds,
@@ -375,10 +371,8 @@ namespace Reclaim.VoxelWorld
                     thermalErosionStrength: thermalErosionStrength,
                     thermalErosionTalus: thermalErosionTalus);
             _saveStore = new ChunkSaveStore(worldSeed);
-            _fluidSimulation = new VoxelFluidSimulation(this);
             VoxelFluidGeometry.WarmUp();
-            foreach (ChunkData existingChunk in _chunks.Values)
-                _fluidSimulation.OnChunkLoaded(existingChunk);
+            _waterTopologyDirty = true;
             BuildMaterials();
             _autosaveTimer = autosaveIntervalSeconds;
 
@@ -741,7 +735,7 @@ namespace Reclaim.VoxelWorld
 
             if (createdChunk)
             {
-                _fluidSimulation?.OnChunkLoaded(chunk);
+                MarkWaterTopologyDirty();
                 ChunkLoaded?.Invoke(chunk);
             }
 
@@ -766,7 +760,7 @@ namespace Reclaim.VoxelWorld
             if (waterChanged || solidChanged)
             {
                 MarkWaterMeshDirty(worldPosition);
-                _fluidSimulation?.EnqueueNeighborhood(worldPosition);
+                MarkWaterTopologyDirty();
             }
 
             VoxelChanged?.Invoke(worldPosition, previousType, chunk.Get(local.x, local.y, local.z));
@@ -863,8 +857,6 @@ namespace Reclaim.VoxelWorld
             _modifiedChunks.Add(destinationChunkCoordinate);
             MarkWaterMeshDirty(source);
             MarkWaterMeshDirty(destination);
-            _fluidSimulation?.EnqueueNeighborhood(source);
-            _fluidSimulation?.EnqueueNeighborhood(destination);
             return true;
         }
 
@@ -1164,7 +1156,7 @@ namespace Reclaim.VoxelWorld
                 // neighboring wet cell. Wake the full neighborhood and rebuild only
                 // the chunk meshes that actually contain water.
                 MarkWaterNeighborhoodDirty(position);
-                _fluidSimulation?.EnqueueNeighborhood(position);
+                MarkWaterTopologyDirty();
 
                 _modifiedChunks.Add(chunkCoordinate);
                 MarkChunkDirty(chunkCoordinate);
@@ -1232,6 +1224,7 @@ namespace Reclaim.VoxelWorld
                 !chunk.SetHammerState(local.x, local.y, local.z, state))
                 return false;
 
+            MarkWaterTopologyDirty();
             _modifiedChunks.Add(chunkCoordinate);
             MarkChunkDirty(chunkCoordinate);
             if (local.x == 0) MarkChunkDirty(chunkCoordinate + Vector3Int.left);
@@ -1995,7 +1988,7 @@ namespace Reclaim.VoxelWorld
             _chunks.Add(coordinate, chunk);
             if (seededStarterWater)
                 _modifiedChunks.Add(coordinate);
-            _fluidSimulation?.OnChunkLoaded(chunk);
+            MarkWaterTopologyDirty();
             if (hasSavedData)
                 _chunksWithSavedData.Add(coordinate);
             else
@@ -2295,7 +2288,6 @@ namespace Reclaim.VoxelWorld
                 return;
 
             ChunkUnloading?.Invoke(chunk);
-            _fluidSimulation?.OnChunkUnloading(coordinate);
             _dirtyWaterChunks.Remove(coordinate);
 
             if (_modifiedChunks.Contains(coordinate))
@@ -2308,6 +2300,7 @@ namespace Reclaim.VoxelWorld
                 DestroyChunkRenderData(coordinate, render);
 
             _chunks.Remove(coordinate);
+            MarkWaterTopologyDirty();
             _chunksWithSavedData.Remove(coordinate);
             _dirtyChunks.Remove(coordinate);
             _priorityDirtyChunks.Remove(coordinate);
@@ -3381,30 +3374,34 @@ namespace Reclaim.VoxelWorld
             }
         }
 
-                private void ProcessWaterWork()
+        private void ProcessWaterWork()
         {
-            if (_fluidSimulation == null)
-                return;
-
-            _waterTickTimer -= Time.deltaTime;
-            int processedCells = 0;
-            long simulationTimer = VoxelWorldDiagnostics.StartTimer();
-            if (_waterTickTimer <= 0f)
+            long topologyTimer = VoxelWorldDiagnostics.StartTimer();
+            if (_waterTopologyDirty)
             {
-                // One tick at most per frame: a hitch cannot trigger a catch-up burst.
-                _waterTickTimer = waterTickIntervalSeconds;
-                processedCells = _fluidSimulation.Process(maxWaterCellUpdatesPerTick);
+                // Only geometry, water placement and chunk residency changes dirty topology.
+                // Ordinary frames never rebuild this graph.
+                _waterTopology.Rebuild(_chunks.Values);
+                _waterTopologyDirty = false;
             }
-            float simulationMilliseconds =
-                VoxelWorldDiagnostics.ElapsedMilliseconds(simulationTimer);
 
+            float topologyMilliseconds =
+                VoxelWorldDiagnostics.ElapsedMilliseconds(topologyTimer);
+            VoxelWorldDiagnostics.RecordWaterTopology(
+                _waterTopology.CellCount, _waterTopology.RegionCount,
+                _waterTopology.OpeningCount, _waterTopology.MergeNodeCount,
+                topologyMilliseconds);
+
+            // Stage 1 pauses cellular flow. Existing water data and rendering remain
+            // intact until the fixed-point ledger and reservoir solver replace them.
             ProcessDirtyWaterMeshes(maxWaterMeshRebuildsPerFrame);
             VoxelWorldDiagnostics.RecordWaterSimulation(
-                processedCells,
-                _fluidSimulation.PendingCellCount,
-                maxWaterCellUpdatesPerTick,
-                simulationMilliseconds,
-                _dirtyWaterChunks.Count);
+                0, 0, 0, topologyMilliseconds, _dirtyWaterChunks.Count);
+        }
+
+        private void MarkWaterTopologyDirty()
+        {
+            _waterTopologyDirty = true;
         }
 
         private void MarkWaterMeshDirty(Vector3Int worldPosition)
