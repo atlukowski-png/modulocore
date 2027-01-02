@@ -213,6 +213,29 @@ namespace Reclaim.VoxelWorld
             return upper > lower + Epsilon;
         }
 
+        /// <summary>Fraction of free voxel volume below a local horizontal surface.</summary>
+        public static double GetFreeVolumeFractionAtHeight(
+            VoxelType voxelType, VoxelHammerState state, double surfaceHeight)
+        {
+            double height = Math.Max(0d, Math.Min(1d, surfaceHeight));
+            if (height <= 0d) return 0d;
+            if (!VoxelConstants.IsSolid(voxelType)) return height;
+
+            double volume = 0d;
+            const int samples = 8;
+            for (int z = 0; z < samples; z++)
+            for (int x = 0; x < samples; x++)
+            {
+                float sx = (x + 0.5f) / samples;
+                float sz = (z + 0.5f) / samples;
+                if (!TryGetFreeInterval(voxelType, state, sx, sz,
+                        out float lower, out float upper)) continue;
+                double filled = Math.Max(0d, Math.Min(height, upper) - lower);
+                if (filled > 0d) volume += filled;
+            }
+            return volume / (samples * samples);
+        }
+
         public static bool TryGetFreeInterval(
             VoxelType voxelType,
             VoxelHammerState state,

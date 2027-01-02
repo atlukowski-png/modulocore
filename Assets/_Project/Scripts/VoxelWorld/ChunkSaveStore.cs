@@ -12,7 +12,9 @@ namespace Reclaim.VoxelWorld
     public sealed class ChunkSaveStore
     {
         private const int FileMagic = 0x52434C4D; // RCLM
-        private const int FileVersion = 3;
+        private const int FileVersion = 4;
+        private const int WaterLedgerMagic = 0x574C4447; // WLDG
+        private const int WaterLedgerVersion = 1;
         private readonly string _worldDirectory;
         private readonly int _worldSeed;
 
@@ -167,6 +169,90 @@ namespace Reclaim.VoxelWorld
                 File.Move(temporaryPath, path);
             }
         }
+
+
+        public bool TryLoadWaterLedger(out byte[] ledgerData)
+        {
+            ledgerData = null;
+            string path = GetWaterLedgerPath();
+            if (!File.Exists(path)) return false;
+            try
+            {
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var reader = new BinaryReader(stream))
+                {
+                    if (reader.ReadInt32() != WaterLedgerMagic ||
+                        reader.ReadInt32() != WaterLedgerVersion ||
+                        reader.ReadInt32() != _worldSeed) return false;
+                    int rawLength = reader.ReadInt32();
+                    uint checksum = reader.ReadUInt32();
+                    int compressedLength = reader.ReadInt32();
+                    if (rawLength <= 0 || rawLength > 256 * 1024 * 1024 ||
+                        compressedLength <= 0 || compressedLength > stream.Length - stream.Position)
+                        return false;
+                    byte[] compressed = reader.ReadBytes(compressedLength);
+                    if (compressed.Length != compressedLength) return false;
+                    using (var input = new MemoryStream(compressed))
+                    using (var gzip = new GZipStream(input, CompressionMode.Decompress))
+                    using (var output = new MemoryStream(rawLength))
+                    {
+                        gzip.CopyTo(output);
+                        byte[] result = output.ToArray();
+                        if (result.Length != rawLength || ComputeChecksum(result) != checksum)
+                            return false;
+                        ledgerData = result;
+                        return true;
+                    }
+                }
+            }
+            catch (Exception exception) when (
+                exception is IOException || exception is InvalidDataException ||
+                exception is UnauthorizedAccessException)
+            {
+                Debug.LogWarning($"Project Reclaim: could not read water ledger {path}: {exception.Message}");
+                return false;
+            }
+        }
+
+        public void SaveWaterLedger(byte[] ledgerData)
+        {
+            if (ledgerData == null || ledgerData.Length == 0)
+                throw new ArgumentException("Water ledger payload cannot be empty.", nameof(ledgerData));
+            byte[] compressed;
+            using (var output = new MemoryStream())
+            {
+                using (var gzip = new GZipStream(output, CompressionLevel.Optimal, true))
+                    gzip.Write(ledgerData, 0, ledgerData.Length);
+                compressed = output.ToArray();
+            }
+
+            string path = GetWaterLedgerPath();
+            string temp = path + ".tmp";
+            using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var writer = new BinaryWriter(stream))
+            {
+                writer.Write(WaterLedgerMagic);
+                writer.Write(WaterLedgerVersion);
+                writer.Write(_worldSeed);
+                writer.Write(ledgerData.Length);
+                writer.Write(ComputeChecksum(ledgerData));
+                writer.Write(compressed.Length);
+                writer.Write(compressed);
+                writer.Flush();
+                stream.Flush(true);
+            }
+
+            if (File.Exists(path))
+            {
+                try { File.Replace(temp, path, null); }
+                catch (PlatformNotSupportedException) { ReplaceWithMove(temp, path); }
+                catch (IOException) { ReplaceWithMove(temp, path); }
+            }
+            else File.Move(temp, path);
+        }
+
+        private string GetWaterLedgerPath() =>
+            Path.Combine(_worldDirectory, "water_ledger.vwl");
 
         private string GetChunkPath(Vector3Int coordinate) =>
             Path.Combine(

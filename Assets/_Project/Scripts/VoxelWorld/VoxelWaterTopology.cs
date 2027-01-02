@@ -30,14 +30,17 @@ namespace Reclaim.VoxelWorld
             public readonly Vector3Int Position;
             public readonly int RegionId;
             public readonly float ActivationHeight;
-            public readonly byte WaterAmount;
+            public readonly VoxelType SolidType;
+            public readonly VoxelHammerState Shape;
 
-            public CellInfo(Vector3Int position, int regionId, float activationHeight, byte waterAmount)
+            public CellInfo(Vector3Int position, int regionId, float activationHeight,
+                VoxelType solidType, VoxelHammerState shape)
             {
                 Position = position;
                 RegionId = regionId;
                 ActivationHeight = activationHeight;
-                WaterAmount = waterAmount;
+                SolidType = solidType;
+                Shape = shape;
             }
         }
 
@@ -146,7 +149,6 @@ namespace Reclaim.VoxelWorld
             public Vector3Int Position;
             public VoxelType SolidType;
             public VoxelHammerState Shape;
-            public byte WaterAmount;
             public float ActivationHeight;
         }
 
@@ -246,8 +248,9 @@ namespace Reclaim.VoxelWorld
         /// than one cell above the highest solid in their 3x3 loaded chunk-column
         /// neighborhood. Missing/unloaded chunks are closed boundaries.
         /// </summary>
-        public void Rebuild(IEnumerable<ChunkData> loadedChunks)
+        public void Rebuild(IEnumerable<ChunkData> loadedChunks, Func<Vector3Int, bool> isWaterSeed)
         {
+            if (isWaterSeed == null) throw new ArgumentNullException(nameof(isWaterSeed));
             var orderedChunks = new List<ChunkData>();
             var chunksByCoordinate = new Dictionary<Vector3Int, ChunkData>();
             foreach (ChunkData chunk in loadedChunks)
@@ -275,15 +278,14 @@ namespace Reclaim.VoxelWorld
                 for (int x = 0; x < VoxelConstants.ChunkSize; x++)
                 {
                     VoxelType solidType = chunk.GetSolidVoxelType(x, y, z);
-                    byte water = chunk.GetWaterAmount(x, y, z);
                     int worldY = origin.y + y;
+                    Vector3Int position = origin + new Vector3Int(x, y, z);
                     if (VoxelConstants.IsSolid(solidType) && worldY > maximum)
                         maximum = worldY;
-                    if (water > 0)
+                    if (isWaterSeed(position))
                     {
-                        seedPositions.Add(origin + new Vector3Int(x, y, z));
-                        if (worldY > maximum)
-                            maximum = worldY;
+                        seedPositions.Add(position);
+                        if (worldY > maximum) maximum = worldY;
                     }
                 }
                 maxHeightByColumn[columnKey] = maximum;
@@ -318,7 +320,7 @@ namespace Reclaim.VoxelWorld
             {
                 Vector3Int position = seedPositions[i];
                 if (cellIndices.ContainsKey(position) ||
-                    !TryReadCell(position, chunksByCoordinate, domainTopByColumn, out Cell seed))
+                    !TryReadCell(position, chunksByCoordinate, domainTopByColumn, isWaterSeed, out Cell seed))
                     continue;
                 AddCell(seed, cells, cellIndices, floodQueue);
             }
@@ -332,7 +334,7 @@ namespace Reclaim.VoxelWorld
                     if (cellIndices.ContainsKey(neighborPosition) ||
                         !TryReadCell(
                             neighborPosition, chunksByCoordinate, domainTopByColumn,
-                            out Cell neighbor))
+                            isWaterSeed, out Cell neighbor))
                         continue;
                     if (!TryCreateOpening(current, neighbor, out _))
                         continue;
@@ -417,7 +419,8 @@ namespace Reclaim.VoxelWorld
             {
                 Cell cell = cells[i];
                 int regionId = regionIdsByCell[i];
-                cellInfo.Add(new CellInfo(cell.Position, regionId, cell.ActivationHeight, cell.WaterAmount));
+                cellInfo.Add(new CellInfo(
+                    cell.Position, regionId, cell.ActivationHeight, cell.SolidType, cell.Shape));
                 regionLookup.Add(cell.Position, regionId);
             }
 
@@ -456,6 +459,7 @@ namespace Reclaim.VoxelWorld
             Vector3Int position,
             Dictionary<Vector3Int, ChunkData> chunks,
             Dictionary<Vector2Int, int> domainTopByColumn,
+            Func<Vector3Int, bool> isWaterSeed,
             out Cell cell)
         {
             cell = default;
@@ -466,12 +470,10 @@ namespace Reclaim.VoxelWorld
             Vector3Int local = position - chunk.WorldOrigin;
             VoxelType type = chunk.GetSolidVoxelType(local.x, local.y, local.z);
             VoxelHammerState shape = chunk.GetHammerState(local.x, local.y, local.z);
-            byte amount = chunk.GetWaterAmount(local.x, local.y, local.z);
+            bool wet = isWaterSeed(position);
             byte capacity = VoxelFluidGeometry.GetCapacity(type, shape);
-            if (capacity == 0 && amount == 0)
-                return false;
-
-            if (amount == 0)
+            if (capacity == 0 && !wet) return false;
+            if (!wet)
             {
                 Vector2Int column = new Vector2Int(chunkCoordinate.x, chunkCoordinate.z);
                 if (!domainTopByColumn.TryGetValue(column, out int domainTop) ||
@@ -484,7 +486,6 @@ namespace Reclaim.VoxelWorld
                 Position = position,
                 SolidType = type,
                 Shape = shape,
-                WaterAmount = amount,
                 ActivationHeight = GetActivationHeight(position, type, shape, capacity)
             };
             return true;

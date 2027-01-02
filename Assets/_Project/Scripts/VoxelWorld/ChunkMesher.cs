@@ -1391,13 +1391,13 @@ namespace Reclaim.VoxelWorld
             for (int z = 0; z < VoxelConstants.ChunkSize; z++)
             for (int x = 0; x < VoxelConstants.ChunkSize; x++)
             {
-                byte amount = chunk.GetWaterAmount(x, y, z);
+                Vector3Int worldCell = origin + new Vector3Int(x, y, z);
+                byte amount = sampleWorldWaterAmount(worldCell);
                 if (amount == 0)
                     continue;
 
                 VoxelType voxelType = chunk.GetSolidVoxelType(x, y, z);
                 VoxelHammerState shape = chunk.GetHammerState(x, y, z);
-                Vector3Int worldCell = origin + new Vector3Int(x, y, z);
                 Vector4 surfaceCorners = GetSmoothedWaterSurfaceCorners(
                     worldCell, sampleWorldVoxel, sampleWorldHammerState,
                     sampleWorldWaterAmount);

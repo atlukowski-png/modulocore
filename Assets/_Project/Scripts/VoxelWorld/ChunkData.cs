@@ -178,17 +178,36 @@ namespace Reclaim.VoxelWorld
             RecountVoxelCountsAndMigrateWater();
         }
 
-        /// <summary>
-        /// v3 payload: 4096 solid voxel bytes, 4096 hammer-state bytes,
-        /// then 4096 liquid-volume bytes. Older 4096/8192-byte snapshots migrate.
-        /// </summary>
+        /// <summary>v4 contains terrain and hammer shape only; water lives in the ledger.</summary>
         public byte[] CopySnapshotData()
         {
-            byte[] snapshot = new byte[VoxelConstants.ChunkVolume * 3];
+            byte[] snapshot = new byte[VoxelConstants.ChunkVolume * 2];
             Buffer.BlockCopy(_voxels, 0, snapshot, 0, _voxels.Length);
             Buffer.BlockCopy(_hammerStates, 0, snapshot, _voxels.Length, _hammerStates.Length);
-            Buffer.BlockCopy(_waterAmounts, 0, snapshot, _voxels.Length * 2, _waterAmounts.Length);
             return snapshot;
+        }
+
+        public bool ClearLegacyWaterAmounts()
+        {
+            bool hadLegacy = false;
+            for (int i = 0; i < _waterAmounts.Length; i++)
+                if (_waterAmounts[i] > 0) { hadLegacy = true; break; }
+            Array.Clear(_waterAmounts, 0, _waterAmounts.Length);
+            _waterVoxelCount = 0;
+            return hadLegacy;
+        }
+
+        public void ClearLegacyWaterAmount(int x, int y, int z)
+        {
+            ValidateLocalCoordinate(x, y, z);
+            int index = VoxelConstants.GetIndex(x, y, z);
+            if (_waterAmounts[index] > 0) _waterVoxelCount--;
+            _waterAmounts[index] = 0;
+        }
+
+        public void SetDerivedWaterCellCount(int count)
+        {
+            _waterVoxelCount = Math.Max(0, Math.Min(VoxelConstants.ChunkVolume, count));
         }
 
         public void LoadSnapshotData(byte[] data)
