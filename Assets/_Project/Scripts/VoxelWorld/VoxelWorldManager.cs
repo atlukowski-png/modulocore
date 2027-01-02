@@ -63,6 +63,7 @@ namespace Reclaim.VoxelWorld
 
         [Header("Water topology")]
         [SerializeField, Min(1)] private int maxWaterMeshRebuildsPerFrame = 2;
+        [SerializeField] private bool drawWaterTopologyGizmos;
         private readonly VoxelWaterTopology _waterTopology = new VoxelWaterTopology();
         private bool _waterTopologyDirty = true;
 
@@ -3376,27 +3377,26 @@ namespace Reclaim.VoxelWorld
 
         private void ProcessWaterWork()
         {
-            long topologyTimer = VoxelWorldDiagnostics.StartTimer();
             if (_waterTopologyDirty)
             {
+                long topologyTimer = VoxelWorldDiagnostics.StartTimer();
                 // Only geometry, water placement and chunk residency changes dirty topology.
                 // Ordinary frames never rebuild this graph.
                 _waterTopology.Rebuild(_chunks.Values);
+                float topologyMilliseconds =
+                    VoxelWorldDiagnostics.ElapsedMilliseconds(topologyTimer);
+                VoxelWorldDiagnostics.RecordWaterTopology(
+                    _waterTopology.CellCount, _waterTopology.RegionCount,
+                    _waterTopology.OpeningCount, _waterTopology.MergeNodeCount,
+                    topologyMilliseconds);
                 _waterTopologyDirty = false;
             }
-
-            float topologyMilliseconds =
-                VoxelWorldDiagnostics.ElapsedMilliseconds(topologyTimer);
-            VoxelWorldDiagnostics.RecordWaterTopology(
-                _waterTopology.CellCount, _waterTopology.RegionCount,
-                _waterTopology.OpeningCount, _waterTopology.MergeNodeCount,
-                topologyMilliseconds);
 
             // Stage 1 pauses cellular flow. Existing water data and rendering remain
             // intact until the fixed-point ledger and reservoir solver replace them.
             ProcessDirtyWaterMeshes(maxWaterMeshRebuildsPerFrame);
             VoxelWorldDiagnostics.RecordWaterSimulation(
-                0, 0, 0, topologyMilliseconds, _dirtyWaterChunks.Count);
+                0, 0, 0, 0f, _dirtyWaterChunks.Count);
         }
 
         private void MarkWaterTopologyDirty()
@@ -3856,5 +3856,27 @@ private void MarkChunkDirty(Vector3Int coordinate)
                 }
             }
         }
+        private void OnDrawGizmosSelected()
+        {
+            if (!drawWaterTopologyGizmos || _waterTopology == null ||
+                _waterTopology.CellCount == 0)
+                return;
+
+            IReadOnlyList<VoxelWaterTopology.CellInfo> cells = _waterTopology.Cells;
+            int stride = Mathf.Max(1, Mathf.CeilToInt(cells.Count / 12000f));
+            for (int i = 0; i < cells.Count; i += stride)
+            {
+                VoxelWaterTopology.CellInfo cell = cells[i];
+                Color color = _waterTopology.GetRegionColor(cell.RegionId);
+                color.a = 0.55f;
+                Gizmos.color = color;
+                Vector3 center = new Vector3(
+                    cell.Position.x + 0.5f,
+                    cell.Position.y + 0.5f,
+                    cell.Position.z + 0.5f);
+                Gizmos.DrawCube(center, Vector3.one * 0.28f);
+            }
+        }
+
     }
 }
