@@ -254,6 +254,7 @@ namespace Reclaim.VoxelWorld
         public int DeferredChunkUnloadCount => _deferredChunkUnloads.Count;
         public int DirtyDistantTileCount => _dirtyDistantTiles.Count;
         public VoxelWaterTopology WaterTopology => _waterTopology;
+        public VoxelWaterLedger WaterLedger => _waterLedger;
         public int PendingDistantTileHandoffCount => _pendingDistantTileHandoffs;
         public int PriorityDistantTileQueueCount => _priorityDistantTileQueue.Count;
         public bool IsDistantTileBuildActive => _activeDistantTileBuild != null;
@@ -3436,6 +3437,10 @@ namespace Reclaim.VoxelWorld
                 Debug.LogError(
                     "Project Reclaim: water conservation audit failed by " +
                     _waterLedger.ConservationErrorUnits + " fixed-point units.", this);
+            VoxelWorldDiagnostics.RecordWaterLedger(
+                _waterLedger.AccountCount, _waterLedger.ReservoirCount,
+                _waterLedger.PendingOverflowCount, _waterLedger.TotalStoredUnits,
+                _waterLedger.ConservationErrorUnits);
         }
 
         private void RebuildWaterTopologyAndLedger()
