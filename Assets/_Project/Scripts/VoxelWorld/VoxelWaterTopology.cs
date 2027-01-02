@@ -76,9 +76,9 @@ namespace Reclaim.VoxelWorld
             public readonly float MaximumArea;
             public readonly bool IsVerticalPortal;
 
-            private readonly ulong _bottomProfile;
-            private readonly ulong _topProfile;
-            private readonly byte _validSamples;
+            internal readonly ulong _bottomProfile;
+            internal readonly ulong _topProfile;
+            internal readonly byte _validSamples;
 
             internal Opening(
                 int cellAIndex, int cellBIndex, int regionA, int regionB,
