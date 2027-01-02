@@ -1498,30 +1498,22 @@ namespace Reclaim.VoxelWorld
             if (ceilingFacing)
                 return;
 
-            // Shaped solids never store water. They can nevertheless be
-            // waterlogged for rendering when actual water or another
-            // waterlogged hammer touches one of their cardinal sides.
-            float adjacentWaterHeight = 0f;
-            for (int i = 0; i < WaterHorizontalDirections.Length; i++)
-            {
-                adjacentWaterHeight = Mathf.Max(
-                    adjacentWaterHeight,
-                    SampleWaterHeight(
-                        worldCell + WaterNeighborhoodDirections[i],
-                        sampleWorldVoxel, sampleWorldWaterState, sampleWorldHammerState,
-                        out _));
-            }
-            if (adjacentWaterHeight <= 0f)
-                return;
-
+            // Sample the full 3x3 neighborhood once. This includes diagonal
+            // waterlogged hammers, so a corner can inherit water even when none
+            // of the four cardinal neighbors contains stored liquid.
             GetInterpolatedWaterCornerHeights(
                 worldCell, 0f,
                 sampleWorldVoxel, sampleWorldWaterState, sampleWorldHammerState,
                 out float h00, out float h01, out float h11, out float h10);
 
-            // Keep valid local interpolation, but extend the adjacent water
-            // level across corners with no wet samples. This avoids an
-            // artificial taper to y=0 along ramp/corner solid boundaries.
+            float adjacentWaterHeight = Mathf.Max(
+                Mathf.Max(h00, h01), Mathf.Max(h11, h10));
+            if (adjacentWaterHeight <= 0f)
+                return;
+
+            // Extend the nearest valid water level over corners without a wet
+            // sample. This keeps the entire shaped water film at liquid height
+            // instead of tapering to the floor of an adjacent dry solid.
             if (h00 <= 0f) h00 = adjacentWaterHeight;
             if (h01 <= 0f) h01 = adjacentWaterHeight;
             if (h11 <= 0f) h11 = adjacentWaterHeight;
