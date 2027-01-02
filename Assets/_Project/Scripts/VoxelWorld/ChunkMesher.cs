@@ -1612,13 +1612,17 @@ namespace Reclaim.VoxelWorld
                 output[outputCount++] = intersection;
             }
 
+            Vector3 originalCurrent = current;
             if (currentInside)
             {
-                current.y = waterSurfaceY;
-                output[outputCount++] = current;
+                Vector3 surfaceVertex = current;
+                surfaceVertex.y = waterSurfaceY;
+                output[outputCount++] = surfaceVertex;
             }
 
-            nextPrevious = current;
+            // Keep the original terrain vertex height for the next edge's
+            // intersection calculation; only the emitted surface vertex is lifted.
+            nextPrevious = originalCurrent;
             nextPreviousInside = currentInside;
         }
 
