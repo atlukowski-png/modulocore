@@ -86,7 +86,10 @@ FACTORY ELBOWS, PLACEMENT GHOSTS, AND HAMMER STATES
 - Unity 6.7 Play Mode validation is still needed for ramp/slab collision and seams, conveyor elbow switching, material sorting of placement ghosts, and legacy chunk-save migration.
 
 
-CELLULAR WATER
-- `ChunkData` stores independent per-cell liquid amounts (0–255) beside solid voxel IDs and hammer states. Snapshot v3 adds the water-amount plane and migrates legacy Water markers.
-- `VoxelFluidSimulation` is a sparse gravity-first cellular automaton. Default work cap is 96 queue visits / wet-cell updates per 0.08-second tick, with one tick maximum per rendered frame.
-- `VoxelFluidGeometry` caches free volume, waterline lookup and face connectivity for all hammer states. `ChunkMesher.BuildWater` emits partial-height water surfaces; a separate water mesh queue (default two chunks/frame) avoids terrain mesh and collider rebuilds for fluid movement.
+WATER SIMULATION V2 — STAGE 1
+- The previous per-cell cellular flow solver is no longer instantiated or ticked by `VoxelWorldManager`. `VoxelFluidSimulation.cs` is dormant legacy source and must not be re-enabled as part of the new design.
+- Current storage is still the transitional v3 chunk snapshot: solid voxel bytes, hammer-state bytes, and 0–255 per-cell water amounts. The fixed-point 64-bit account ledger and account ownership model are not implemented yet.
+- `VoxelWaterTopology` builds the water-reachable portion of the bounded loaded domain when water placement, terrain/hammer geometry, or chunk residency changes. Dry cells are flood-included through real openings up to one cell above the highest loaded solid in their 3x3 chunk-column neighborhood; missing/unloaded chunks are closed boundaries.
+- Topology output includes same-absolute-Y horizontal level regions, face openings with bottom/top elevations and sampled opening-area profiles, and a cell-level bottom-up union-find merge tree. Region colors are available through `GetRegionColor`; select the world manager and enable `drawWaterTopologyGizmos` to inspect the Scene-view overlay. F3 reports topology counts and last rebuild cost.
+- Existing water rendering remains separate from terrain meshes. `ChunkMesher.BuildWater` still uses the transitional per-cell amounts; mesh generation is not yet driven by reservoir surfaces.
+- Next stages: replace transitional storage with the fixed-point ledger and unique account ownership; then implement stable free-surface hydraulic flow, saddle-aware split/merge, and saturated conduit handling. Do not add new flow to the old cell queue.
