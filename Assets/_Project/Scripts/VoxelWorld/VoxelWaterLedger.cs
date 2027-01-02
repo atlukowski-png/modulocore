@@ -10,10 +10,7 @@ namespace Reclaim.VoxelWorld
         Reservoir, ChannelReach, SaturatedConduit, PendingOverflow
     }
 
-    /// <summary>
-    /// Legacy fixed-point water ledger used only to convert v4 saves into the
-    /// discrete chunk water plane. Do not use for live simulation or persistence.
-    /// </summary>
+    /// <summary>Authoritative fixed-point water storage.</summary>
     public sealed class VoxelWaterLedger
     {
         public const long UnitsPerVoxel = 1000000L;
@@ -59,6 +56,8 @@ namespace Reclaim.VoxelWorld
         private readonly Dictionary<int, Account> _accounts = new Dictionary<int, Account>();
         private readonly Dictionary<Vector3Int, int> _ownerByCell = new Dictionary<Vector3Int, int>();
         private readonly Dictionary<Vector3Int, long> _pendingByPosition = new Dictionary<Vector3Int, long>();
+        private readonly Dictionary<int, Vector3Int> _legacyImportSourceByAccount =
+            new Dictionary<int, Vector3Int>();
         private int _nextId = 1;
         private bool _initialized;
         private long _totalStoredUnits;
@@ -96,6 +95,45 @@ namespace Reclaim.VoxelWorld
             long rounded = (checked(units * 255L) + UnitsPerVoxel / 2L) / UnitsPerVoxel;
             amount = (byte)Math.Max(0L, Math.Min(255L, rounded));
             return true;
+        }
+
+        public bool IsLegacyImportSource(Vector3Int position)
+        {
+            if (!_ownerByCell.TryGetValue(position, out int id) ||
+                !_accounts.TryGetValue(id, out Account account) ||
+                account.Type == VoxelWaterAccountType.PendingOverflow)
+                return false;
+
+            if (!_legacyImportSourceByAccount.TryGetValue(id, out Vector3Int source))
+            {
+                EnsureDistribution(account);
+                Cell bestCell = null;
+                long bestVolume = -1;
+                for (int i = 0; i < account.Cells.Count; i++)
+                {
+                    Cell cell = account.Cells[i];
+                    account.Distribution.TryGetValue(cell.Position, out long volume);
+                    if (cell.SolidType != VoxelType.Air || volume <= 0)
+                        continue;
+
+                    if (bestCell == null ||
+                        cell.Position.y > bestCell.Position.y ||
+                        (cell.Position.y == bestCell.Position.y && volume > bestVolume) ||
+                        (cell.Position.y == bestCell.Position.y && volume == bestVolume &&
+                         CompareCells(cell, bestCell) < 0))
+                    {
+                        bestCell = cell;
+                        bestVolume = volume;
+                    }
+                }
+
+                source = bestCell != null
+                    ? bestCell.Position
+                    : new Vector3Int(int.MinValue, int.MinValue, int.MinValue);
+                _legacyImportSourceByAccount[id] = source;
+            }
+
+            return source == position;
         }
 
         public bool TryGetCellVolumeUnits(Vector3Int position, out long amount)
@@ -449,6 +487,7 @@ namespace Reclaim.VoxelWorld
                     if (stream.Position != stream.Length || next <= maxId) return false;
 
                     _accounts.Clear();
+                    _legacyImportSourceByAccount.Clear();
                     foreach (KeyValuePair<int, Account> p in accounts) _accounts.Add(p.Key, p.Value);
                     _ownerByCell.Clear();
                     foreach (KeyValuePair<Vector3Int, int> p in owners) _ownerByCell.Add(p.Key, p.Value);
