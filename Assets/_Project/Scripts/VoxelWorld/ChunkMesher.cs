@@ -174,6 +174,14 @@ namespace Reclaim.VoxelWorld
         private static readonly MeshBuildBuffers WaterBuffers =
             new MeshBuildBuffers(1, 2048, 1536);
         private static readonly Vector3[] WaterFaceScratch = new Vector3[4];
+        private static readonly Vector3[] WaterShapeFaceScratch = new Vector3[4];
+        private static readonly Vector3[] WaterClipScratch = new Vector3[4];
+        private static readonly Vector3Int[] WaterHorizontalDirections =
+        {
+            Vector3Int.left, Vector3Int.right,
+            new Vector3Int(0, 0, -1), new Vector3Int(0, 0, 1)
+        };
+        private const float WaterShapeSurfaceOffset = 0.001f;
 
         // Full blocks store material IDs 1..14. Solid shaped voxels use 255.
         private const byte ShapedSolidMarker = byte.MaxValue;
@@ -1357,7 +1365,17 @@ namespace Reclaim.VoxelWorld
             {
                 byte state = chunk.GetWaterState(x, y, z);
                 if (state == VoxelWaterState.Empty)
+                {
+                    // Ramps/corners remain solid and never store water. If an
+                    // adjacent liquid surface reaches them, render a derived
+                    // water film over only the portion below that water level.
+                    if (chunk.GetSolidVoxelType(x, y, z) != VoxelType.Air)
+                        AddWaterOnShapedSurface(
+                            chunk, x, y, z, origin + new Vector3Int(x, y, z),
+                            sampleWorldWaterState);
+
                     continue;
+                }
 
                 float height = VoxelWaterState.GetSurfaceHeight(state);
                 Vector3Int worldCell = origin + new Vector3Int(x, y, z);
@@ -1442,6 +1460,166 @@ namespace Reclaim.VoxelWorld
             mesh.SetTriangles(triangles, 0, false);
             mesh.RecalculateBounds();
             return mesh;
+        }
+
+        private static void AddWaterOnShapedSurface(
+            ChunkData chunk,
+            int x, int y, int z,
+            Vector3Int worldCell,
+            Func<Vector3Int, byte> sampleWorldWaterState)
+        {
+            VoxelHammerState shape = chunk.GetHammerState(x, y, z);
+            if (shape == VoxelHammerState.FullBlock)
+                return;
+
+            Vector4 surfaceProfile = GetWaterSurfaceProfile(shape, out bool ceilingFacing);
+            if (ceilingFacing)
+                return;
+
+            // The water level is read from actual neighboring water only. No
+            // water state is written into this solid ramp/corner voxel.
+            float adjacentWaterHeight = 0f;
+            bool hasAdjacentWater = false;
+            for (int i = 0; i < WaterHorizontalDirections.Length; i++)
+            {
+                byte adjacentState = sampleWorldWaterState(
+                    worldCell + WaterHorizontalDirections[i]);
+                if (adjacentState == VoxelWaterState.Empty)
+                    continue;
+
+                float candidateHeight = VoxelWaterState.GetSurfaceHeight(adjacentState);
+                if (!hasAdjacentWater || candidateHeight > adjacentWaterHeight)
+                {
+                    adjacentWaterHeight = candidateHeight;
+                    hasAdjacentWater = true;
+                }
+            }
+
+            if (!hasAdjacentWater || adjacentWaterHeight <= 0f)
+                return;
+
+            // GetWaterSurfaceProfile is SW, SE, NE, NW. The mesher's top
+            // face order is NW, NE, SE, SW, matching the terrain's top-face
+            // triangulation. This keeps diagonal corner/ramp geometry aligned.
+            WaterShapeFaceScratch[0] = new Vector3(x, y + surfaceProfile.w, z + 1f);
+            WaterShapeFaceScratch[1] = new Vector3(x + 1f, y + surfaceProfile.z, z + 1f);
+            WaterShapeFaceScratch[2] = new Vector3(x + 1f, y + surfaceProfile.y, z);
+            WaterShapeFaceScratch[3] = new Vector3(x, y + surfaceProfile.x, z);
+
+            byte quadFlags = GetQuadTriangulationFlags(shape, 2);
+            if ((quadFlags & 0x2) != 0)
+                return;
+
+            bool alternateDiagonal = (quadFlags & 0x1) != 0;
+            float waterSurfaceY = y + adjacentWaterHeight + WaterShapeSurfaceOffset;
+
+            if (alternateDiagonal)
+            {
+                AddWaterShapeTriangle(
+                    WaterShapeFaceScratch[0], WaterShapeFaceScratch[1],
+                    WaterShapeFaceScratch[3], waterSurfaceY);
+                AddWaterShapeTriangle(
+                    WaterShapeFaceScratch[1], WaterShapeFaceScratch[2],
+                    WaterShapeFaceScratch[3], waterSurfaceY);
+            }
+            else
+            {
+                AddWaterShapeTriangle(
+                    WaterShapeFaceScratch[0], WaterShapeFaceScratch[1],
+                    WaterShapeFaceScratch[2], waterSurfaceY);
+                AddWaterShapeTriangle(
+                    WaterShapeFaceScratch[0], WaterShapeFaceScratch[2],
+                    WaterShapeFaceScratch[3], waterSurfaceY);
+            }
+        }
+
+        private static void AddWaterShapeTriangle(
+            Vector3 a, Vector3 b, Vector3 c, float waterSurfaceY)
+        {
+            int clippedCount = ClipTriangleToWaterHeight(
+                a, b, c, waterSurfaceY, WaterClipScratch);
+            if (clippedCount < 3)
+                return;
+
+            // Reject collapsed triangles created by endpoint-only corner shapes.
+            float area = 0f;
+            for (int i = 0; i < clippedCount; i++)
+            {
+                Vector3 current = WaterClipScratch[i];
+                Vector3 next = WaterClipScratch[(i + 1) % clippedCount];
+                area += current.x * next.z - next.x * current.z;
+            }
+            if (Mathf.Abs(area) <= 0.000001f)
+                return;
+
+            int first = WaterBuffers.Vertices.Count;
+            for (int i = 0; i < clippedCount; i++)
+            {
+                Vector3 vertex = WaterClipScratch[i];
+                vertex.y = waterSurfaceY;
+                WaterBuffers.Vertices.Add(vertex);
+                WaterBuffers.Uvs.Add(new Vector2(vertex.x, vertex.z));
+                WaterBuffers.Normals.Add(Vector3.up);
+                WaterBuffers.Tangents.Add(new Vector4(1f, 0f, 0f, 1f));
+            }
+
+            // Preserve the top-face winding from the terrain shape cache.
+            for (int i = 1; i < clippedCount - 1; i++)
+            {
+                WaterBuffers.Triangles.Add(first);
+                WaterBuffers.Triangles.Add(first + i);
+                WaterBuffers.Triangles.Add(first + i + 1);
+            }
+        }
+
+        private static int ClipTriangleToWaterHeight(
+            Vector3 a, Vector3 b, Vector3 c,
+            float waterSurfaceY, Vector3[] output)
+        {
+            Vector3 previous = c;
+            bool previousInside = previous.y <= waterSurfaceY + WaterShapeSurfaceOffset;
+            int outputCount = 0;
+
+            ClipWaterEdge(a, previous, previousInside, waterSurfaceY,
+                output, ref outputCount, out previous, out previousInside);
+            ClipWaterEdge(b, previous, previousInside, waterSurfaceY,
+                output, ref outputCount, out previous, out previousInside);
+            ClipWaterEdge(c, previous, previousInside, waterSurfaceY,
+                output, ref outputCount, out previous, out previousInside);
+
+            return outputCount;
+        }
+
+        private static void ClipWaterEdge(
+            Vector3 current,
+            Vector3 previous,
+            bool previousInside,
+            float waterSurfaceY,
+            Vector3[] output,
+            ref int outputCount,
+            out Vector3 nextPrevious,
+            out bool nextPreviousInside)
+        {
+            bool currentInside = current.y <= waterSurfaceY + WaterShapeSurfaceOffset;
+            if (currentInside != previousInside)
+            {
+                float denominator = current.y - previous.y;
+                float t = Mathf.Abs(denominator) > 0.000001f
+                    ? Mathf.Clamp01((waterSurfaceY - previous.y) / denominator)
+                    : 0f;
+                Vector3 intersection = Vector3.Lerp(previous, current, t);
+                intersection.y = waterSurfaceY;
+                output[outputCount++] = intersection;
+            }
+
+            if (currentInside)
+            {
+                current.y = waterSurfaceY;
+                output[outputCount++] = current;
+            }
+
+            nextPrevious = current;
+            nextPreviousInside = currentInside;
         }
 
         private static void AddWaterSide(

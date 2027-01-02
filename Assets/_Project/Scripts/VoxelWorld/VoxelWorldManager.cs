@@ -3424,9 +3424,8 @@ namespace Reclaim.VoxelWorld
                 return;
             }
 
-            Mesh newWaterMesh = chunk.WaterCellCount > 0
-                ? ChunkMesher.BuildWater(chunk, GetVoxel, GetWaterState, GetHammerState)
-                : null;
+            Mesh newWaterMesh = ChunkMesher.BuildWater(
+                chunk, GetVoxel, GetWaterState, GetHammerState);
             Mesh oldWaterMesh = render.WaterMeshFilter != null
                 ? render.WaterMeshFilter.sharedMesh
                 : null;
