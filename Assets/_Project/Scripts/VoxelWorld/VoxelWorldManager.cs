@@ -1940,6 +1940,7 @@ namespace Reclaim.VoxelWorld
                 VoxelWorldDiagnostics.ElapsedMilliseconds(chunkGenerationTimer));
             _knownEmptyChunkCoordinates.Remove(coordinate);
             _chunks.Add(coordinate, chunk);
+            MarkWaterChunkNeighborsDirty(coordinate);
             if (loadedSnapshotVersion < 5)
                 ImportLegacyLedgerWater(chunk);
             if (seededStarterWater)
@@ -2258,6 +2259,7 @@ namespace Reclaim.VoxelWorld
                 DestroyChunkRenderData(coordinate, render);
 
             _chunks.Remove(coordinate);
+            MarkWaterChunkNeighborsDirty(coordinate);
 
             _chunksWithSavedData.Remove(coordinate);
             _dirtyChunks.Remove(coordinate);
@@ -3368,6 +3370,16 @@ namespace Reclaim.VoxelWorld
                 _dirtyWaterChunks.Add(coordinate);
         }
 
+        private void MarkWaterChunkNeighborsDirty(Vector3Int coordinate)
+        {
+            MarkWaterChunkDirty(coordinate + Vector3Int.left);
+            MarkWaterChunkDirty(coordinate + Vector3Int.right);
+            MarkWaterChunkDirty(coordinate + Vector3Int.up);
+            MarkWaterChunkDirty(coordinate + Vector3Int.down);
+            MarkWaterChunkDirty(coordinate + new Vector3Int(0, 0, -1));
+            MarkWaterChunkDirty(coordinate + new Vector3Int(0, 0, 1));
+        }
+
         private void ProcessDirtyWaterMeshes(int budget)
         {
             while (budget-- > 0 && _dirtyWaterChunks.Count > 0)
@@ -3413,7 +3425,7 @@ namespace Reclaim.VoxelWorld
             }
 
             Mesh newWaterMesh = chunk.WaterCellCount > 0
-                ? ChunkMesher.BuildWater(chunk, GetVoxel, GetWaterState)
+                ? ChunkMesher.BuildWater(chunk, GetVoxel, GetWaterState, GetHammerState)
                 : null;
             Mesh oldWaterMesh = render.WaterMeshFilter != null
                 ? render.WaterMeshFilter.sharedMesh
@@ -3662,7 +3674,11 @@ private void MarkChunkDirty(Vector3Int coordinate)
             if (material.HasProperty("_DstBlend"))
                 material.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
             if (material.HasProperty("_ZWrite"))
-                material.SetFloat("_ZWrite", 0f);
+                material.SetFloat("_ZWrite", 1f);
+            if (material.HasProperty("_Cull"))
+                material.SetFloat("_Cull", (float)UnityEngine.Rendering.CullMode.Off);
+            if (material.HasProperty("_CullMode"))
+                material.SetFloat("_CullMode", (float)UnityEngine.Rendering.CullMode.Off);
             if (material.HasProperty("_Smoothness"))
                 material.SetFloat("_Smoothness", 0.88f);
 
