@@ -35,25 +35,42 @@ namespace Reclaim.VoxelWorld
 
         private const float WaterDuplicationBaseSeconds = 600f;
         private const int WaterDuplicationTileCap = 10;
+        private const int MaximumDuplicationEventsPerTick = 4;
 
         private sealed class WaterDuplicationTimer
         {
-            public float Elapsed;
+            public double NextDueTime;
+            public double ScheduledInterval;
+            public int ScheduleVersion;
+            public bool IsScheduled;
             public readonly HashSet<Vector3Int> WaterCells = new HashSet<Vector3Int>();
             public readonly HashSet<Vector3Int> Targets = new HashSet<Vector3Int>();
+        }
+
+        private sealed class WaterDuplicationScheduleEntry
+        {
+            public WaterDuplicationTimer Timer;
+            public double DueTime;
+            public int Version;
         }
 
         // Wet cells are assigned to connected bodies as chunks load or water
         // changes. Only bodies with eligible targets have active timers.
         private readonly Dictionary<Vector3Int, WaterDuplicationTimer> _waterBodyByCell =
             new Dictionary<Vector3Int, WaterDuplicationTimer>();
+        // A binary min-heap means idle pools are never inspected every water tick.
+        // Stale entries are invalidated by timer version and discarded lazily.
+        private readonly List<WaterDuplicationScheduleEntry> _duplicationScheduleHeap =
+            new List<WaterDuplicationScheduleEntry>();
+        private readonly List<WaterDuplicationScheduleEntry> _duplicationHeapScratch =
+            new List<WaterDuplicationScheduleEntry>();
         private readonly HashSet<WaterDuplicationTimer> _waterDuplicationTimers =
             new HashSet<WaterDuplicationTimer>();
-        private readonly List<WaterDuplicationTimer> _duplicationTimerScratch =
-            new List<WaterDuplicationTimer>();
         private readonly List<Vector3Int> _duplicationTargetScratch =
             new List<Vector3Int>();
+        private readonly System.Random _duplicationRandom = new System.Random();
         private float _lastProcessTime = -1f;
+        private double _waterSimulationTime;
 
         private VoxelWorldManager _world;
 
@@ -358,7 +375,7 @@ namespace Reclaim.VoxelWorld
                 return;
 
             timer.Targets.Add(position);
-            _waterDuplicationTimers.Add(timer);
+            ScheduleWaterDuplication(timer, true);
         }
 
         private bool CanDuplicateInto(Vector3Int position)
@@ -412,8 +429,19 @@ namespace Reclaim.VoxelWorld
             if (first == second)
                 return first;
 
-            // Small-to-large merging amortizes cell-map rewrites. Each cell is
-            // moved only when joining a component at least as large as its old one.
+            bool hadSchedule = first.IsScheduled || second.IsScheduled;
+            double remainingFraction = 1d;
+            if (first.IsScheduled)
+                remainingFraction = GetRemainingIntervalFraction(first);
+            if (second.IsScheduled)
+                remainingFraction = hadSchedule
+                    ? System.Math.Min(remainingFraction, GetRemainingIntervalFraction(second))
+                    : GetRemainingIntervalFraction(second);
+
+            InvalidateWaterDuplicationSchedule(first);
+            InvalidateWaterDuplicationSchedule(second);
+
+            // Small-to-large merging amortizes cell-map rewrites.
             if (first.WaterCells.Count < second.WaterCells.Count)
             {
                 WaterDuplicationTimer swap = first;
@@ -421,7 +449,6 @@ namespace Reclaim.VoxelWorld
                 second = swap;
             }
 
-            first.Elapsed = Mathf.Max(first.Elapsed, second.Elapsed);
             foreach (Vector3Int cell in second.WaterCells)
             {
                 first.WaterCells.Add(cell);
@@ -433,9 +460,22 @@ namespace Reclaim.VoxelWorld
 
             second.Targets.Clear();
             second.WaterCells.Clear();
-            _waterDuplicationTimers.Remove(second);
+
             if (first.Targets.Count > 0)
-                _waterDuplicationTimers.Add(first);
+            {
+                if (hadSchedule)
+                {
+                    float interval = GetWaterDuplicationInterval(first);
+                    ScheduleWaterDuplicationAt(
+                        first,
+                        _waterSimulationTime + remainingFraction * interval,
+                        interval);
+                }
+                else
+                {
+                    ScheduleWaterDuplication(first, true);
+                }
+            }
 
             return first;
         }
@@ -451,6 +491,7 @@ namespace Reclaim.VoxelWorld
 
             _waterBodyByCell.Add(position, timer);
             timer.WaterCells.Add(position);
+            RefreshWaterDuplicationRate(timer);
         }
 
         private void AttachWaterCell(Vector3Int position)
@@ -473,9 +514,6 @@ namespace Reclaim.VoxelWorld
                     : MergeWaterDuplicationTimers(timer, adjacent);
             }
 
-            // Make a component for each wet cell during chunk loading and water
-            // creation; neighboring cells join it as they are visited. No
-            // first-use flood fill over the entire pool is required.
             if (timer == null)
                 timer = new WaterDuplicationTimer();
 
@@ -491,34 +529,35 @@ namespace Reclaim.VoxelWorld
             timer.WaterCells.Remove(position);
 
             if (timer.WaterCells.Count == 0 || timer.Targets.Count == 0)
-                _waterDuplicationTimers.Remove(timer);
+                InvalidateWaterDuplicationSchedule(timer);
+            else
+                RefreshWaterDuplicationRate(timer);
         }
 
         private void ProcessWaterDuplication(float deltaTime)
         {
-            if (_waterDuplicationTimers.Count == 0)
-                return;
+            _waterSimulationTime += deltaTime;
+            int processedEvents = 0;
 
-            _duplicationTimerScratch.Clear();
-            _duplicationTimerScratch.AddRange(_waterDuplicationTimers);
-
-            for (int i = 0; i < _duplicationTimerScratch.Count; i++)
+            // Process only events that are due. A hard cap spreads large batches
+            // across subsequent water ticks instead of causing a frame spike.
+            while (processedEvents < MaximumDuplicationEventsPerTick &&
+                   _duplicationScheduleHeap.Count > 0)
             {
-                WaterDuplicationTimer timer = _duplicationTimerScratch[i];
-                if (!_waterDuplicationTimers.Contains(timer))
+                WaterDuplicationScheduleEntry next = _duplicationScheduleHeap[0];
+                if (next.DueTime > _waterSimulationTime)
+                    break;
+
+                WaterDuplicationScheduleEntry entry = PopDuplicationSchedule();
+                WaterDuplicationTimer timer = entry.Timer;
+                if (!IsCurrentDuplicationSchedule(entry))
                     continue;
+
+                timer.IsScheduled = false;
+                _waterDuplicationTimers.Remove(timer);
+                processedEvents++;
 
                 if (timer.WaterCells.Count == 0 || timer.Targets.Count == 0)
-                {
-                    _waterDuplicationTimers.Remove(timer);
-                    continue;
-                }
-
-                int rateTiles = Mathf.Clamp(
-                    timer.WaterCells.Count, 1, WaterDuplicationTileCap);
-                float interval = WaterDuplicationBaseSeconds / rateTiles;
-                timer.Elapsed = Mathf.Min(interval, timer.Elapsed + deltaTime);
-                if (timer.Elapsed < interval)
                     continue;
 
                 Vector3Int selectedTarget = default;
@@ -544,11 +583,7 @@ namespace Reclaim.VoxelWorld
                     timer.Targets.Remove(_duplicationTargetScratch[t]);
 
                 if (!foundTarget)
-                {
-                    if (timer.Targets.Count == 0)
-                        _waterDuplicationTimers.Remove(timer);
                     continue;
-                }
 
                 timer.Targets.Remove(selectedTarget);
                 bool duplicated = ChangeState(selectedTarget, VoxelWaterState.Source);
@@ -556,22 +591,181 @@ namespace Reclaim.VoxelWorld
                     _waterBodyByCell.TryGetValue(
                         selectedTarget, out WaterDuplicationTimer updatedTimer))
                 {
-                    // Insertion may join separately tracked components. Reset
-                    // the timer on the resulting component, not a stale root.
-                    updatedTimer.Elapsed = 0f;
+                    // One duplication has occurred. Start a fresh full interval
+                    // using the resulting body's current connected-cell count.
+                    InvalidateWaterDuplicationSchedule(updatedTimer);
                     if (updatedTimer.Targets.Count > 0)
-                        _waterDuplicationTimers.Add(updatedTimer);
-                    else
-                        _waterDuplicationTimers.Remove(updatedTimer);
-
-                    foreach (Vector3Int candidate in updatedTimer.Targets)
-                        Enqueue(candidate);
+                        ScheduleWaterDuplication(updatedTimer, false);
                 }
-                else if (timer.Targets.Count == 0)
+                else if (timer.Targets.Count > 0)
                 {
-                    _waterDuplicationTimers.Remove(timer);
+                    ScheduleWaterDuplication(timer, false);
                 }
             }
+
+            CompactDuplicationScheduleIfNeeded();
+        }
+
+        private float GetWaterDuplicationInterval(WaterDuplicationTimer timer)
+        {
+            int rateTiles = Mathf.Clamp(timer.WaterCells.Count, 1, WaterDuplicationTileCap);
+            return WaterDuplicationBaseSeconds / rateTiles;
+        }
+
+        private double GetRemainingIntervalFraction(WaterDuplicationTimer timer)
+        {
+            if (!timer.IsScheduled || timer.ScheduledInterval <= 0d)
+                return 1d;
+
+            double remaining = (timer.NextDueTime - _waterSimulationTime) /
+                               timer.ScheduledInterval;
+            return System.Math.Max(0d, System.Math.Min(1d, remaining));
+        }
+
+        private void ScheduleWaterDuplication(WaterDuplicationTimer timer, bool randomizeInitial)
+        {
+            if (timer == null || timer.Targets.Count == 0)
+                return;
+
+            if (timer.IsScheduled)
+                return;
+
+            float interval = GetWaterDuplicationInterval(timer);
+            double delay = randomizeInitial
+                ? _duplicationRandom.NextDouble() * interval
+                : interval;
+            ScheduleWaterDuplicationAt(timer, _waterSimulationTime + delay, interval);
+        }
+
+        private void ScheduleWaterDuplicationAt(
+            WaterDuplicationTimer timer, double dueTime, double interval)
+        {
+            if (timer == null || timer.Targets.Count == 0)
+                return;
+
+            if (!timer.IsScheduled)
+                _waterDuplicationTimers.Add(timer);
+
+            timer.ScheduleVersion++;
+            timer.IsScheduled = true;
+            timer.NextDueTime = dueTime;
+            timer.ScheduledInterval = interval;
+
+            PushDuplicationSchedule(new WaterDuplicationScheduleEntry
+            {
+                Timer = timer,
+                DueTime = dueTime,
+                Version = timer.ScheduleVersion
+            });
+        }
+
+        private void InvalidateWaterDuplicationSchedule(WaterDuplicationTimer timer)
+        {
+            if (timer == null)
+                return;
+
+            timer.ScheduleVersion++;
+            if (timer.IsScheduled)
+                _waterDuplicationTimers.Remove(timer);
+            timer.IsScheduled = false;
+        }
+
+        private void RefreshWaterDuplicationRate(WaterDuplicationTimer timer)
+        {
+            if (timer == null || !timer.IsScheduled)
+                return;
+
+            if (timer.Targets.Count == 0 || timer.WaterCells.Count == 0)
+            {
+                InvalidateWaterDuplicationSchedule(timer);
+                return;
+            }
+
+            double remainingFraction = GetRemainingIntervalFraction(timer);
+            float newInterval = GetWaterDuplicationInterval(timer);
+            ScheduleWaterDuplicationAt(
+                timer,
+                _waterSimulationTime + remainingFraction * newInterval,
+                newInterval);
+        }
+
+        private bool IsCurrentDuplicationSchedule(WaterDuplicationScheduleEntry entry)
+        {
+            return entry != null &&
+                   entry.Timer != null &&
+                   entry.Timer.IsScheduled &&
+                   entry.Version == entry.Timer.ScheduleVersion;
+        }
+
+        private void PushDuplicationSchedule(WaterDuplicationScheduleEntry entry)
+        {
+            _duplicationScheduleHeap.Add(entry);
+            int index = _duplicationScheduleHeap.Count - 1;
+            while (index > 0)
+            {
+                int parent = (index - 1) >> 1;
+                if (_duplicationScheduleHeap[parent].DueTime <= entry.DueTime)
+                    break;
+
+                _duplicationScheduleHeap[index] = _duplicationScheduleHeap[parent];
+                index = parent;
+            }
+
+            _duplicationScheduleHeap[index] = entry;
+        }
+
+        private WaterDuplicationScheduleEntry PopDuplicationSchedule()
+        {
+            int lastIndex = _duplicationScheduleHeap.Count - 1;
+            WaterDuplicationScheduleEntry root = _duplicationScheduleHeap[0];
+            WaterDuplicationScheduleEntry last = _duplicationScheduleHeap[lastIndex];
+            _duplicationScheduleHeap.RemoveAt(lastIndex);
+
+            if (_duplicationScheduleHeap.Count == 0)
+                return root;
+
+            int index = 0;
+            int count = _duplicationScheduleHeap.Count;
+            while (true)
+            {
+                int left = index * 2 + 1;
+                if (left >= count)
+                    break;
+
+                int right = left + 1;
+                int child = right < count &&
+                            _duplicationScheduleHeap[right].DueTime <
+                            _duplicationScheduleHeap[left].DueTime
+                    ? right
+                    : left;
+
+                if (_duplicationScheduleHeap[child].DueTime >= last.DueTime)
+                    break;
+
+                _duplicationScheduleHeap[index] = _duplicationScheduleHeap[child];
+                index = child;
+            }
+
+            _duplicationScheduleHeap[index] = last;
+            return root;
+        }
+
+        private void CompactDuplicationScheduleIfNeeded()
+        {
+            if (_duplicationScheduleHeap.Count <= _waterDuplicationTimers.Count * 2 + 64)
+                return;
+
+            _duplicationHeapScratch.Clear();
+            for (int i = 0; i < _duplicationScheduleHeap.Count; i++)
+            {
+                WaterDuplicationScheduleEntry entry = _duplicationScheduleHeap[i];
+                if (IsCurrentDuplicationSchedule(entry))
+                    _duplicationHeapScratch.Add(entry);
+            }
+
+            _duplicationScheduleHeap.Clear();
+            for (int i = 0; i < _duplicationHeapScratch.Count; i++)
+                PushDuplicationSchedule(_duplicationHeapScratch[i]);
         }
 
         private static int ComparePositions(Vector3Int a, Vector3Int b)
