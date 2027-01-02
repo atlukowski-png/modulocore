@@ -77,7 +77,7 @@ namespace Reclaim.VoxelWorld
         public const int MaximumHorizontalLevel = 7;
 
         public static bool IsFalling(byte state) =>
-            state >= FallingBase && state <= Maximum;
+            state >= FallingBase && state < FullFlowing;
 
         public static bool IsFullFlowing(byte state) => state == FullFlowing;
 

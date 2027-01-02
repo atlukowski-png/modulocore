@@ -1418,10 +1418,10 @@ namespace Reclaim.VoxelWorld
                 // become capped sheets.
                 Vector3Int below = worldCell + Vector3Int.down;
                 byte belowState = sampleWorldWaterState(below);
-                bool belowFillsCell = belowState == VoxelWaterState.Source ||
-                                      VoxelWaterState.IsFalling(belowState) ||
-                                      VoxelWaterState.IsFullFlowing(belowState);
-                if (!VoxelWaterState.IsFalling(state) && !belowFillsCell)
+                // Any water state below occupies the neighboring water cell;
+                // do not emit a bottom face into that fluid column.
+                bool belowContainsWater = belowState != VoxelWaterState.Empty;
+                if (!VoxelWaterState.IsFalling(state) && !belowContainsWater)
                 {
                     WaterFaceScratch[0] = new Vector3(x, y, z);
                     WaterFaceScratch[1] = new Vector3(x + 1f, y, z);
@@ -1488,28 +1488,35 @@ namespace Reclaim.VoxelWorld
             if (ceilingFacing)
                 return;
 
-            // Avoid the eight-neighbor interpolation samples for ordinary shaped
-            // cells that have no actual water on one of their horizontal sides.
-            bool hasAdjacentWater = false;
+            // Shaped solids never store water. Their rendered film takes its
+            // fallback height from directly adjacent water, so a dry solid
+            // neighbor never pulls the liquid surface down to zero.
+            float adjacentWaterHeight = 0f;
             for (int i = 0; i < WaterHorizontalDirections.Length; i++)
             {
-                if (sampleWorldWaterState(worldCell + WaterHorizontalDirections[i]) !=
-                    VoxelWaterState.Empty)
-                {
-                    hasAdjacentWater = true;
-                    break;
-                }
+                byte adjacentState = sampleWorldWaterState(
+                    worldCell + WaterHorizontalDirections[i]);
+                if (adjacentState == VoxelWaterState.Empty)
+                    continue;
+
+                adjacentWaterHeight = Mathf.Max(
+                    adjacentWaterHeight,
+                    VoxelWaterState.GetSurfaceHeight(adjacentState));
             }
-            if (!hasAdjacentWater)
+            if (adjacentWaterHeight <= 0f)
                 return;
 
-            // Shaped solids never store water. Their rendered film samples the
-            // same interpolated corner heights as the water cells around them.
             GetInterpolatedWaterCornerHeights(
                 worldCell, 0f, sampleWorldWaterState,
                 out float h00, out float h01, out float h11, out float h10);
-            if (h00 <= 0f && h01 <= 0f && h11 <= 0f && h10 <= 0f)
-                return;
+
+            // Keep valid local interpolation, but extend the adjacent water
+            // level across corners with no wet samples. This avoids an
+            // artificial taper to y=0 along ramp/corner solid boundaries.
+            if (h00 <= 0f) h00 = adjacentWaterHeight;
+            if (h01 <= 0f) h01 = adjacentWaterHeight;
+            if (h11 <= 0f) h11 = adjacentWaterHeight;
+            if (h10 <= 0f) h10 = adjacentWaterHeight;
 
             // Terrain profile order is NW, NE, SE, SW.
             WaterShapeFaceScratch[0] = new Vector3(x, y + surfaceProfile.x, z + 1f);
@@ -1664,9 +1671,14 @@ namespace Reclaim.VoxelWorld
             Func<Vector3Int, byte> sampleWorldWaterState,
             Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
         {
-            // Any same-layer water neighbor hides this shared boundary.
-            // Shared corner interpolation makes the two top edges identical.
-            if (sampleWorldWaterState(worldCell + direction) != VoxelWaterState.Empty)
+            Vector3Int neighborPosition = worldCell + direction;
+
+            // Actual water hides the shared boundary. A floor-facing ramp/corner
+            // also hides it: the boundary is covered by solid terrain beneath
+            // its profile and by the derived water film above that profile.
+            if (sampleWorldWaterState(neighborPosition) != VoxelWaterState.Empty ||
+                IsFloorFacingShapedWaterNeighbor(
+                    neighborPosition, sampleWorldVoxel, sampleWorldHammerState))
                 return;
 
             switch (face)
@@ -1711,6 +1723,23 @@ namespace Reclaim.VoxelWorld
             AddWaterQuad(vertices, uvs, normals, tangents, triangles,
                 WaterFaceScratch[0], WaterFaceScratch[1],
                 WaterFaceScratch[2], WaterFaceScratch[3], normal);
+        }
+
+        private static bool IsFloorFacingShapedWaterNeighbor(
+            Vector3Int position,
+            Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            Func<Vector3Int, VoxelHammerState> sampleWorldHammerState)
+        {
+            VoxelType voxel = sampleWorldVoxel(position);
+            if (!VoxelConstants.IsSolid(voxel))
+                return false;
+
+            VoxelHammerState shape = sampleWorldHammerState(position);
+            if (shape == VoxelHammerState.FullBlock)
+                return false;
+
+            GetWaterSurfaceProfile(shape, out bool ceilingFacing);
+            return !ceilingFacing;
         }
 
         private static void GetInterpolatedWaterCornerHeights(
