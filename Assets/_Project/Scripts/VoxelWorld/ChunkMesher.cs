@@ -187,37 +187,6 @@ namespace Reclaim.VoxelWorld
             new ushort[VoxelMaterialCatalog.Count * VoxelConstants.ChunkSize];
         private static readonly Vector3[] GreedyQuadScratch = new Vector3[4];
         private static readonly Vector3[] TetraTriangleScratch = new Vector3[3];
-        private static readonly Vector3[] WaterQuadScratch = new Vector3[4];
-        private struct WaterSurfacePoint
-        {
-            public Vector3 Position;
-            public float Depth;
-
-            public WaterSurfacePoint(Vector3 position, float depth)
-            {
-                Position = position;
-                Depth = depth;
-            }
-        }
-
-        // Shared scratch for the clipped water triangles and the four-cell component
-        // around a lattice corner. BuildWater runs on the main thread, sequentially.
-        private static readonly WaterSurfacePoint[] WaterClipInput = new WaterSurfacePoint[3];
-        private static readonly WaterSurfacePoint[] WaterClipOutput = new WaterSurfacePoint[4];
-        private static readonly Vector3Int[] WaterCornerPositions = new Vector3Int[4];
-        private static readonly VoxelType[] WaterCornerTypes = new VoxelType[4];
-        private static readonly VoxelHammerState[] WaterCornerShapes = new VoxelHammerState[4];
-        private static readonly byte[] WaterCornerAmounts = new byte[4];
-        private static readonly float[] WaterCornerLevels = new float[4];
-        private static readonly bool[] WaterCornerVisited = new bool[4];
-        private static readonly int[] WaterCornerQueue = new int[4];
-        private static readonly int[] WaterCornerEdgeA = { 0, 2, 0, 1 };
-        private static readonly int[] WaterCornerEdgeB = { 1, 3, 2, 3 };
-        private static readonly Vector3Int[] WaterCornerEdgeDirections =
-        {
-            Vector3Int.right, Vector3Int.right,
-            new Vector3Int(0, 0, 1), new Vector3Int(0, 0, 1)
-        };
         private static NativeArray<byte> BurstBlockKinds;
         private static NativeArray<uint> BurstFaceRows;
         private static bool _burstPathDisabled;
@@ -1358,25 +1327,17 @@ namespace Reclaim.VoxelWorld
         }
 
         /// <summary>
-        /// Builds exposed water top and shoreline faces separately from opaque terrain.
-        /// The water renderer has no MeshCollider, so it cannot act as solid ground.
-        /// </summary>
-        /// <summary>
-        /// Builds water from a shared, tessellated surface field. Adjacent connected
-        /// cells share averaged lattice-corner levels, so different water heights blend
-        /// continuously. The same grid clips against ramp/corner free volume and creates
-        /// matching shoreline edges.
+        /// Builds flat voxel water faces with simple face culling. The liquid surface
+        /// is intentionally blocky and independent of hammer geometry.
         /// </summary>
         public static Mesh BuildWater(
             ChunkData chunk,
-            System.Func<Vector3Int, VoxelType> sampleWorldVoxel,
-            System.Func<Vector3Int, VoxelHammerState> sampleWorldHammerState,
-            System.Func<Vector3Int, byte> sampleWorldWaterAmount)
+            Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            Func<Vector3Int, byte> sampleWorldWaterState)
         {
             if (chunk == null) throw new ArgumentNullException(nameof(chunk));
             if (sampleWorldVoxel == null) throw new ArgumentNullException(nameof(sampleWorldVoxel));
-            if (sampleWorldHammerState == null) throw new ArgumentNullException(nameof(sampleWorldHammerState));
-            if (sampleWorldWaterAmount == null) throw new ArgumentNullException(nameof(sampleWorldWaterAmount));
+            if (sampleWorldWaterState == null) throw new ArgumentNullException(nameof(sampleWorldWaterState));
 
             WaterBuffers.Clear();
             List<Vector3> vertices = WaterBuffers.Vertices;
@@ -1385,165 +1346,44 @@ namespace Reclaim.VoxelWorld
             List<Vector4> tangents = WaterBuffers.Tangents;
             List<int> triangles = WaterBuffers.Triangles;
             Vector3Int origin = chunk.WorldOrigin;
-            const int surfaceResolution = 8;
 
             for (int y = 0; y < VoxelConstants.ChunkSize; y++)
             for (int z = 0; z < VoxelConstants.ChunkSize; z++)
             for (int x = 0; x < VoxelConstants.ChunkSize; x++)
             {
-                Vector3Int worldCell = origin + new Vector3Int(x, y, z);
-                byte amount = sampleWorldWaterAmount(worldCell);
-                if (amount == 0)
+                byte state = chunk.GetWaterState(x, y, z);
+                if (state == VoxelWaterState.Empty)
                     continue;
 
-                VoxelType voxelType = chunk.GetSolidVoxelType(x, y, z);
-                VoxelHammerState shape = chunk.GetHammerState(x, y, z);
-                Vector4 surfaceCorners = GetSmoothedWaterSurfaceCorners(
-                    worldCell, sampleWorldVoxel, sampleWorldHammerState,
-                    sampleWorldWaterAmount);
-
+                float height = VoxelWaterState.GetSurfaceHeight(state);
+                Vector3Int worldCell = origin + new Vector3Int(x, y, z);
                 Vector3Int above = worldCell + Vector3Int.up;
-                VoxelType aboveType = sampleWorldVoxel(above);
-                VoxelHammerState aboveShape = sampleWorldHammerState(above);
-                byte aboveAmount = sampleWorldWaterAmount(above);
-
-                // A wet cell below another wet cell has no exposed top surface.
-                // Otherwise build the surface on the common 8x8 grid, clipping each
-                // triangle against the cell's actual free-volume profile.
-                if (aboveAmount == 0)
+                if (!VoxelConstants.IsSolid(sampleWorldVoxel(above)) &&
+                    sampleWorldWaterState(above) == VoxelWaterState.Empty)
                 {
-                    bool aboveHasBottomOpening = true;
-                    if (VoxelConstants.IsSolid(aboveType))
-                    {
-                        aboveHasBottomOpening =
-                            VoxelFluidGeometry.TryGetFreeInterval(
-                                aboveType, aboveShape, 0.5f, 0.5f,
-                                out float aboveLow, out float aboveHigh) &&
-                            aboveLow <= 0.001f && aboveHigh > 0.001f;
-                    }
-
-                    if (aboveHasBottomOpening)
-                    {
-                        for (int patchZ = 0; patchZ < surfaceResolution; patchZ++)
-                        for (int patchX = 0; patchX < surfaceResolution; patchX++)
-                        {
-                            float x0 = patchX / (float)surfaceResolution;
-                            float x1 = (patchX + 1) / (float)surfaceResolution;
-                            float z0 = patchZ / (float)surfaceResolution;
-                            float z1 = (patchZ + 1) / (float)surfaceResolution;
-
-                            WaterSurfacePoint nw = GetWaterSurfacePoint(
-                                voxelType, shape, worldCell, new Vector3Int(x, y, z), surfaceCorners, x0, z1);
-                            WaterSurfacePoint ne = GetWaterSurfacePoint(
-                                voxelType, shape, worldCell, new Vector3Int(x, y, z), surfaceCorners, x1, z1);
-                            WaterSurfacePoint se = GetWaterSurfacePoint(
-                                voxelType, shape, worldCell, new Vector3Int(x, y, z), surfaceCorners, x1, z0);
-                            WaterSurfacePoint sw = GetWaterSurfacePoint(
-                                voxelType, shape, worldCell, new Vector3Int(x, y, z), surfaceCorners, x0, z0);
-
-                            AddClippedWaterTriangle(
-                                vertices, uvs, normals, tangents, triangles,
-                                nw, ne, se, surfaceCorners, x, z);
-                            AddClippedWaterTriangle(
-                                vertices, uvs, normals, tangents, triangles,
-                                nw, se, sw, surfaceCorners, x, z);
-                        }
-                    }
+                    float top = y + height;
+                    AddWaterQuad(vertices, uvs, normals, tangents, triangles,
+                        new Vector3(x, top, z),
+                        new Vector3(x, top, z + 1f),
+                        new Vector3(x + 1f, top, z + 1f),
+                        new Vector3(x + 1f, top, z),
+                        Vector3.up);
                 }
 
-                // Connected wet neighbors share the same interpolated top edge and
-                // therefore need no internal wall. Dry neighbors expose only the
-                // portion of water that lies within the neighbor's actual opening.
-                for (int side = 0; side < 4; side++)
-                {
-                    int face = side == 0 ? 0 : side == 1 ? 1 : side == 2 ? 4 : 5;
-                    Vector3Int direction = FaceDirections[face];
-                    Vector3Int neighborPosition = worldCell + direction;
-                    VoxelType neighborType = sampleWorldVoxel(neighborPosition);
-                    VoxelHammerState neighborShape =
-                        sampleWorldHammerState(neighborPosition);
-                    byte neighborAmount = sampleWorldWaterAmount(neighborPosition);
-
-                    if (neighborAmount > 0)
-                    {
-                        // Connected wet cells are stitched by their common corner
-                        // heights; disconnected wet volumes have no visible portal.
-                        continue;
-                    }
-
-                    if (!VoxelFluidGeometry.CanFlowAcross(
-                            voxelType, shape, amount,
-                            neighborType, neighborShape, direction))
-                        continue;
-
-                    for (int segment = 0; segment < surfaceResolution; segment++)
-                    {
-                        float t0 = segment / (float)surfaceResolution;
-                        float t1 = (segment + 1) / (float)surfaceResolution;
-
-                        float sx0 = face == 0 ? 1f : face == 1 ? 0f : t0;
-                        float sx1 = face == 0 ? 1f : face == 1 ? 0f : t1;
-                        float sz0 = face == 4 ? 1f : face == 5 ? 0f : t0;
-                        float sz1 = face == 4 ? 1f : face == 5 ? 0f : t1;
-
-                        float nx0 = face == 0 ? 0f : face == 1 ? 1f : t0;
-                        float nx1 = face == 0 ? 0f : face == 1 ? 1f : t1;
-                        float nz0 = face == 4 ? 0f : face == 5 ? 1f : t0;
-                        float nz1 = face == 4 ? 0f : face == 5 ? 1f : t1;
-
-                        if (!TryGetWaterSideBounds(
-                                voxelType, shape, worldCell, amount, surfaceCorners,
-                                sx0, sz0, out float low0, out float high0) ||
-                            !TryGetWaterSideBounds(
-                                voxelType, shape, worldCell, amount, surfaceCorners,
-                                sx1, sz1, out float low1, out float high1) ||
-                            !VoxelFluidGeometry.TryGetFreeInterval(
-                                neighborType, neighborShape, nx0, nz0,
-                                out float neighborLow0, out float neighborHigh0) ||
-                            !VoxelFluidGeometry.TryGetFreeInterval(
-                                neighborType, neighborShape, nx1, nz1,
-                                out float neighborLow1, out float neighborHigh1))
-                            continue;
-
-                        low0 = Mathf.Max(low0, neighborLow0);
-                        low1 = Mathf.Max(low1, neighborLow1);
-                        high0 = Mathf.Min(high0, neighborHigh0);
-                        high1 = Mathf.Min(high1, neighborHigh1);
-                        if (high0 <= low0 + 0.001f || high1 <= low1 + 0.001f)
-                            continue;
-
-                        switch (face)
-                        {
-                            case 0:
-                                WaterQuadScratch[0] = new Vector3(x + 1f, y + low0, z + t0);
-                                WaterQuadScratch[1] = new Vector3(x + 1f, y + high0, z + t0);
-                                WaterQuadScratch[2] = new Vector3(x + 1f, y + high1, z + t1);
-                                WaterQuadScratch[3] = new Vector3(x + 1f, y + low1, z + t1);
-                                break;
-                            case 1:
-                                WaterQuadScratch[0] = new Vector3(x, y + low1, z + t1);
-                                WaterQuadScratch[1] = new Vector3(x, y + high1, z + t1);
-                                WaterQuadScratch[2] = new Vector3(x, y + high0, z + t0);
-                                WaterQuadScratch[3] = new Vector3(x, y + low0, z + t0);
-                                break;
-                            case 4:
-                                WaterQuadScratch[0] = new Vector3(x + t1, y + low1, z + 1f);
-                                WaterQuadScratch[1] = new Vector3(x + t1, y + high1, z + 1f);
-                                WaterQuadScratch[2] = new Vector3(x + t0, y + high0, z + 1f);
-                                WaterQuadScratch[3] = new Vector3(x + t0, y + low0, z + 1f);
-                                break;
-                            default:
-                                WaterQuadScratch[0] = new Vector3(x + t0, y + low0, z);
-                                WaterQuadScratch[1] = new Vector3(x + t0, y + high0, z);
-                                WaterQuadScratch[2] = new Vector3(x + t1, y + high1, z);
-                                WaterQuadScratch[3] = new Vector3(x + t1, y + low1, z);
-                                break;
-                        }
-
-                        AddPlanarQuad(vertices, uvs, normals, tangents, triangles,
-                            Vector3.zero, WaterQuadScratch, 0);
-                    }
-                }
+                // East, west, north, south. A wall is emitted only where the
+                // neighboring air/water surface is lower than this cell.
+                AddWaterSide(chunk, worldCell, x, y, z, height,
+                    Vector3Int.right, 0, vertices, uvs, normals, tangents, triangles,
+                    sampleWorldVoxel, sampleWorldWaterState);
+                AddWaterSide(chunk, worldCell, x, y, z, height,
+                    Vector3Int.left, 1, vertices, uvs, normals, tangents, triangles,
+                    sampleWorldVoxel, sampleWorldWaterState);
+                AddWaterSide(chunk, worldCell, x, y, z, height,
+                    new Vector3Int(0, 0, 1), 2, vertices, uvs, normals, tangents, triangles,
+                    sampleWorldVoxel, sampleWorldWaterState);
+                AddWaterSide(chunk, worldCell, x, y, z, height,
+                    new Vector3Int(0, 0, -1), 3, vertices, uvs, normals, tangents, triangles,
+                    sampleWorldVoxel, sampleWorldWaterState);
             }
 
             if (vertices.Count == 0)
@@ -1565,266 +1405,104 @@ namespace Reclaim.VoxelWorld
             return mesh;
         }
 
-        private static Vector4 GetSmoothedWaterSurfaceCorners(
+        private static void AddWaterSide(
+            ChunkData chunk,
             Vector3Int worldCell,
-            System.Func<Vector3Int, VoxelType> sampleWorldVoxel,
-            System.Func<Vector3Int, VoxelHammerState> sampleWorldHammerState,
-            System.Func<Vector3Int, byte> sampleWorldWaterAmount)
-        {
-            return new Vector4(
-                GetSmoothedWaterCornerHeight(worldCell, 0, 0,
-                    sampleWorldVoxel, sampleWorldHammerState, sampleWorldWaterAmount),
-                GetSmoothedWaterCornerHeight(worldCell, 1, 0,
-                    sampleWorldVoxel, sampleWorldHammerState, sampleWorldWaterAmount),
-                GetSmoothedWaterCornerHeight(worldCell, 1, 1,
-                    sampleWorldVoxel, sampleWorldHammerState, sampleWorldWaterAmount),
-                GetSmoothedWaterCornerHeight(worldCell, 0, 1,
-                    sampleWorldVoxel, sampleWorldHammerState, sampleWorldWaterAmount));
-        }
-
-        private static float GetSmoothedWaterCornerHeight(
-            Vector3Int worldCell,
-            int cornerX,
-            int cornerZ,
-            System.Func<Vector3Int, VoxelType> sampleWorldVoxel,
-            System.Func<Vector3Int, VoxelHammerState> sampleWorldHammerState,
-            System.Func<Vector3Int, byte> sampleWorldWaterAmount)
-        {
-            int vertexX = worldCell.x + cornerX;
-            int vertexZ = worldCell.z + cornerZ;
-            WaterCornerPositions[0] = new Vector3Int(vertexX - 1, worldCell.y, vertexZ - 1);
-            WaterCornerPositions[1] = new Vector3Int(vertexX, worldCell.y, vertexZ - 1);
-            WaterCornerPositions[2] = new Vector3Int(vertexX - 1, worldCell.y, vertexZ);
-            WaterCornerPositions[3] = new Vector3Int(vertexX, worldCell.y, vertexZ);
-
-            for (int i = 0; i < 4; i++)
-            {
-                Vector3Int candidate = WaterCornerPositions[i];
-                byte candidateAmount = sampleWorldWaterAmount(candidate);
-                WaterCornerAmounts[i] = candidateAmount;
-                WaterCornerTypes[i] = candidateAmount > 0
-                    ? sampleWorldVoxel(candidate) : VoxelType.Air;
-                WaterCornerShapes[i] = candidateAmount > 0
-                    ? sampleWorldHammerState(candidate) : VoxelHammerState.FullBlock;
-                WaterCornerLevels[i] = candidateAmount > 0
-                    ? candidate.y + VoxelFluidGeometry.GetSurfaceHeight(
-                        WaterCornerTypes[i], WaterCornerShapes[i], candidateAmount)
-                    : float.NegativeInfinity;
-                WaterCornerVisited[i] = false;
-            }
-
-            // The current cell's slot in the 2x2 neighborhood around this corner.
-            int start = cornerX == 0
-                ? (cornerZ == 0 ? 3 : 1)
-                : (cornerZ == 0 ? 2 : 0);
-            if (WaterCornerAmounts[start] == 0)
-                return worldCell.y + 0.5f;
-
-            int read = 0;
-            int write = 0;
-            WaterCornerQueue[write++] = start;
-            WaterCornerVisited[start] = true;
-            while (read < write)
-            {
-                int current = WaterCornerQueue[read++];
-                for (int edge = 0; edge < 4; edge++)
-                {
-                    int a = WaterCornerEdgeA[edge];
-                    int b = WaterCornerEdgeB[edge];
-                    int next = current == a ? b : current == b ? a : -1;
-                    if (next < 0 || WaterCornerVisited[next] ||
-                        WaterCornerAmounts[current] == 0 ||
-                        WaterCornerAmounts[next] == 0)
-                        continue;
-
-                    Vector3Int direction = current == a
-                        ? WaterCornerEdgeDirections[edge]
-                        : -WaterCornerEdgeDirections[edge];
-                    if (!WaterCellsShareOpening(
-                            current, next, direction))
-                        continue;
-
-                    WaterCornerVisited[next] = true;
-                    WaterCornerQueue[write++] = next;
-                }
-            }
-
-            float total = 0f;
-            int count = 0;
-            for (int i = 0; i < 4; i++)
-            {
-                if (!WaterCornerVisited[i])
-                    continue;
-                total += WaterCornerLevels[i];
-                count++;
-            }
-            return count > 0 ? total / count : WaterCornerLevels[start];
-        }
-
-        private static bool WaterCellsShareOpening(
-            int firstIndex, int secondIndex, Vector3Int direction)
-        {
-            return VoxelFluidGeometry.CanFlowAcross(
-                       WaterCornerTypes[firstIndex], WaterCornerShapes[firstIndex],
-                       WaterCornerAmounts[firstIndex],
-                       WaterCornerTypes[secondIndex], WaterCornerShapes[secondIndex],
-                       direction) ||
-                   VoxelFluidGeometry.CanFlowAcross(
-                       WaterCornerTypes[secondIndex], WaterCornerShapes[secondIndex],
-                       WaterCornerAmounts[secondIndex],
-                       WaterCornerTypes[firstIndex], WaterCornerShapes[firstIndex],
-                       -direction);
-        }
-
-        private static float GetSmoothedWaterSurfaceLocal(
-            Vector4 corners, Vector3Int worldCell, float localX, float localZ)
-        {
-            float south = Mathf.Lerp(corners.x, corners.y, localX);
-            float north = Mathf.Lerp(corners.w, corners.z, localX);
-            return Mathf.Lerp(south, north, localZ) - worldCell.y;
-        }
-
-        private static WaterSurfacePoint GetWaterSurfacePoint(
-            VoxelType voxelType,
-            VoxelHammerState shape,
-            Vector3Int worldCell,
-            Vector3Int localCell,
-            Vector4 surfaceCorners,
-            float localX,
-            float localZ)
-        {
-            float lower;
-            float maximum;
-            if (!VoxelFluidGeometry.TryGetFreeInterval(
-                    voxelType, shape, localX, localZ, out lower, out maximum))
-            {
-                return new WaterSurfacePoint(
-                    new Vector3(localCell.x + localX, localCell.y, localCell.z + localZ), -1f);
-            }
-
-            float top = Mathf.Min(
-                GetSmoothedWaterSurfaceLocal(
-                    surfaceCorners, worldCell, localX, localZ), maximum);
-            return new WaterSurfacePoint(
-                new Vector3(localCell.x + localX, localCell.y + top,
-                    localCell.z + localZ),
-                top - lower);
-        }
-
-        private static void AddClippedWaterTriangle(
+            int x, int y, int z,
+            float currentHeight,
+            Vector3Int direction,
+            int side,
             List<Vector3> vertices,
             List<Vector2> uvs,
             List<Vector3> normals,
             List<Vector4> tangents,
             List<int> triangles,
-            WaterSurfacePoint a,
-            WaterSurfacePoint b,
-            WaterSurfacePoint c,
-            Vector4 surfaceCorners,
-            int localCellX,
-            int localCellZ)
+            Func<Vector3Int, VoxelType> sampleWorldVoxel,
+            Func<Vector3Int, byte> sampleWorldWaterState)
         {
-            WaterClipInput[0] = a;
-            WaterClipInput[1] = b;
-            WaterClipInput[2] = c;
-            int count = 0;
-            WaterSurfacePoint previous = WaterClipInput[2];
-            bool previousInside = previous.Depth > 0.001f;
-
-            for (int i = 0; i < 3; i++)
-            {
-                WaterSurfacePoint current = WaterClipInput[i];
-                bool currentInside = current.Depth > 0.001f;
-
-                if (currentInside)
-                {
-                    if (!previousInside)
-                        WaterClipOutput[count++] =
-                            InterpolateWaterClipPoint(previous, current);
-                    WaterClipOutput[count++] = current;
-                }
-                else if (previousInside)
-                {
-                    WaterClipOutput[count++] =
-                        InterpolateWaterClipPoint(previous, current);
-                }
-
-                previous = current;
-                previousInside = currentInside;
-            }
-
-            if (count < 3)
+            Vector3Int neighborPosition = worldCell + direction;
+            VoxelType neighborType = sampleWorldVoxel(neighborPosition);
+            if (VoxelConstants.IsSolid(neighborType))
                 return;
 
-            for (int i = 1; i < count - 1; i++)
+            byte neighborState = sampleWorldWaterState(neighborPosition);
+            float lowerHeight = neighborState == VoxelWaterState.Empty
+                ? 0f : VoxelWaterState.GetSurfaceHeight(neighborState);
+            if (lowerHeight >= currentHeight - 0.0001f)
+                return;
+
+            float bottom = y + lowerHeight;
+            float top = y + currentHeight;
+            switch (side)
             {
-                int firstVertex = vertices.Count;
-                AddTriangle(vertices, uvs, normals, tangents, triangles,
-                    Vector3.zero,
-                    WaterClipOutput[0].Position,
-                    WaterClipOutput[i].Position,
-                    WaterClipOutput[i + 1].Position);
-
-                if (vertices.Count != firstVertex + 3)
-                    continue;
-
-                normals[firstVertex] = GetWaterSurfaceNormal(
-                    surfaceCorners,
-                    WaterClipOutput[0].Position.x - localCellX,
-                    WaterClipOutput[0].Position.z - localCellZ);
-                normals[firstVertex + 1] = GetWaterSurfaceNormal(
-                    surfaceCorners,
-                    WaterClipOutput[i].Position.x - localCellX,
-                    WaterClipOutput[i].Position.z - localCellZ);
-                normals[firstVertex + 2] = GetWaterSurfaceNormal(
-                    surfaceCorners,
-                    WaterClipOutput[i + 1].Position.x - localCellX,
-                    WaterClipOutput[i + 1].Position.z - localCellZ);
+                case 0: // East, +X
+                    AddWaterQuad(vertices, uvs, normals, tangents, triangles,
+                        new Vector3(x + 1f, bottom, z),
+                        new Vector3(x + 1f, top, z),
+                        new Vector3(x + 1f, top, z + 1f),
+                        new Vector3(x + 1f, bottom, z + 1f),
+                        Vector3.right);
+                    break;
+                case 1: // West, -X
+                    AddWaterQuad(vertices, uvs, normals, tangents, triangles,
+                        new Vector3(x, bottom, z + 1f),
+                        new Vector3(x, top, z + 1f),
+                        new Vector3(x, top, z),
+                        new Vector3(x, bottom, z),
+                        Vector3.left);
+                    break;
+                case 2: // North, +Z
+                    AddWaterQuad(vertices, uvs, normals, tangents, triangles,
+                        new Vector3(x, bottom, z + 1f),
+                        new Vector3(x + 1f, bottom, z + 1f),
+                        new Vector3(x + 1f, top, z + 1f),
+                        new Vector3(x, top, z + 1f),
+                        new Vector3(0f, 0f, 1f));
+                    break;
+                default: // South, -Z
+                    AddWaterQuad(vertices, uvs, normals, tangents, triangles,
+                        new Vector3(x + 1f, bottom, z),
+                        new Vector3(x, bottom, z),
+                        new Vector3(x, top, z),
+                        new Vector3(x + 1f, top, z),
+                        new Vector3(0f, 0f, -1f));
+                    break;
             }
         }
 
-        private static WaterSurfacePoint InterpolateWaterClipPoint(
-            WaterSurfacePoint from, WaterSurfacePoint to)
+        private static void AddWaterQuad(
+            List<Vector3> vertices,
+            List<Vector2> uvs,
+            List<Vector3> normals,
+            List<Vector4> tangents,
+            List<int> triangles,
+            Vector3 a, Vector3 b, Vector3 c, Vector3 d,
+            Vector3 normal)
         {
-            float denominator = from.Depth - to.Depth;
-            float t = Mathf.Abs(denominator) > 0.000001f
-                ? Mathf.Clamp01(from.Depth / denominator) : 0.5f;
-            return new WaterSurfacePoint(
-                Vector3.Lerp(from.Position, to.Position, t), 0f);
-        }
-
-        private static Vector3 GetWaterSurfaceNormal(
-            Vector4 corners, float localX, float localZ)
-        {
-            float slopeX = Mathf.Lerp(
-                corners.y - corners.x, corners.z - corners.w, localZ);
-            float slopeZ = Mathf.Lerp(
-                corners.w - corners.x, corners.z - corners.y, localX);
-            return new Vector3(-slopeX, 1f, -slopeZ).normalized;
-        }
-
-        private static bool TryGetWaterSideBounds(
-            VoxelType voxelType,
-            VoxelHammerState shape,
-            Vector3Int worldCell,
-            byte amount,
-            Vector4 surfaceCorners,
-            float localX,
-            float localZ,
-            out float lower,
-            out float upper)
-        {
-            lower = 0f;
-            upper = 0f;
-            if (!VoxelFluidGeometry.TryGetFreeInterval(
-                    voxelType, shape, localX, localZ,
-                    out lower, out float maximum))
-                return false;
-
-            upper = Mathf.Min(
-                GetSmoothedWaterSurfaceLocal(
-                    surfaceCorners, worldCell, localX, localZ), maximum);
-            return upper > lower + 0.001f;
+            int first = vertices.Count;
+            vertices.Add(a);
+            vertices.Add(b);
+            vertices.Add(c);
+            vertices.Add(d);
+            uvs.Add(new Vector2(a.x, a.z));
+            uvs.Add(new Vector2(b.x, b.z));
+            uvs.Add(new Vector2(c.x, c.z));
+            uvs.Add(new Vector2(d.x, d.z));
+            normals.Add(normal);
+            normals.Add(normal);
+            normals.Add(normal);
+            normals.Add(normal);
+            Vector4 tangent = new Vector4(1f, 0f, 0f, 1f);
+            tangents.Add(tangent);
+            tangents.Add(tangent);
+            tangents.Add(tangent);
+            tangents.Add(tangent);
+            triangles.Add(first);
+            triangles.Add(first + 1);
+            triangles.Add(first + 2);
+            triangles.Add(first);
+            triangles.Add(first + 2);
+            triangles.Add(first + 3);
         }
 
         private static void AddHammerShape(

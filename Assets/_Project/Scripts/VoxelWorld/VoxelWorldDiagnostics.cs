@@ -97,40 +97,6 @@ namespace Reclaim.VoxelWorld
         public static int WaterCellUpdateBudget { get; private set; }
         public static int WaterMeshQueueCount { get; private set; }
         public static float WaterSimulationMilliseconds { get; private set; }
-        public static int WaterTopologyCells { get; private set; }
-        public static int WaterTopologyRegions { get; private set; }
-        public static int WaterTopologyOpenings { get; private set; }
-        public static int WaterTopologyMergeNodes { get; private set; }
-        public static float WaterTopologyRebuildMilliseconds { get; private set; }
-        public static int WaterTopologyRebuildCount { get; private set; }
-        public static int WaterLedgerAccounts { get; private set; }
-        public static int WaterReservoirAccounts { get; private set; }
-        public static int WaterPendingOverflowAccounts { get; private set; }
-        public static long WaterStoredUnits { get; private set; }
-        public static long WaterConservationErrorUnits { get; private set; }
-
-        public static void RecordWaterLedger(
-            int accounts, int reservoirs, int pending,
-            long storedUnits, long conservationErrorUnits)
-        {
-            WaterLedgerAccounts = accounts;
-            WaterReservoirAccounts = reservoirs;
-            WaterPendingOverflowAccounts = pending;
-            WaterStoredUnits = storedUnits;
-            WaterConservationErrorUnits = conservationErrorUnits;
-        }
-
-        public static void RecordWaterTopology(
-            int cells, int regions, int openings, int mergeNodes, float milliseconds)
-        {
-            WaterTopologyCells = cells;
-            WaterTopologyRegions = regions;
-            WaterTopologyOpenings = openings;
-            WaterTopologyMergeNodes = mergeNodes;
-            WaterTopologyRebuildMilliseconds = milliseconds;
-            WaterTopologyRebuildCount++;
-        }
-
         public static void RecordWaterSimulation(
             int processedCells, int queuedCells, int updateBudget,
             float milliseconds, int dirtyWaterMeshes)

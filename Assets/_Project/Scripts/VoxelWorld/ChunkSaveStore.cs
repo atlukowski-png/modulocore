@@ -12,7 +12,7 @@ namespace Reclaim.VoxelWorld
     public sealed class ChunkSaveStore
     {
         private const int FileMagic = 0x52434C4D; // RCLM
-        private const int FileVersion = 4;
+        private const int FileVersion = 5;
         private const int WaterLedgerMagic = 0x574C4447; // WLDG
         private const int WaterLedgerVersion = 1;
         private readonly string _worldDirectory;
@@ -40,7 +40,14 @@ namespace Reclaim.VoxelWorld
 
         public bool TryLoadChunk(Vector3Int coordinate, out byte[] voxelData)
         {
+            return TryLoadChunk(coordinate, out voxelData, out _);
+        }
+
+        public bool TryLoadChunk(
+            Vector3Int coordinate, out byte[] voxelData, out int snapshotVersion)
+        {
             voxelData = null;
+            snapshotVersion = 0;
             string path = GetChunkPath(coordinate);
             if (!File.Exists(path))
                 return false;
@@ -95,7 +102,44 @@ namespace Reclaim.VoxelWorld
                             return false;
                         }
 
+                        // v3 stored 0..255 liquid volumes in its third plane.
+                        // v5 stores discrete Minecraft-style states in that plane.
+                        if (version < 5 && result.Length == VoxelConstants.ChunkVolume * 3)
+                        {
+                            int waterOffset = VoxelConstants.ChunkVolume * 2;
+                            int sourceIndex = -1;
+                            int sourceY = int.MinValue;
+                            int sourceAmount = -1;
+                            for (int i = 0; i < VoxelConstants.ChunkVolume; i++)
+                            {
+                                byte amount = result[waterOffset + i];
+                                byte solid = result[i];
+                                if (amount == 0 ||
+                                    (solid != (byte)VoxelType.Air && solid != (byte)VoxelType.Water))
+                                {
+                                    result[waterOffset + i] = VoxelWaterState.Empty;
+                                    continue;
+                                }
+
+                                result[waterOffset + i] =
+                                    VoxelWaterState.FromLegacyAmount(amount);
+                                int y = i / (VoxelConstants.ChunkSize * VoxelConstants.ChunkSize);
+                                if (y > sourceY || (y == sourceY && amount > sourceAmount))
+                                {
+                                    sourceIndex = i;
+                                    sourceY = y;
+                                    sourceAmount = amount;
+                                }
+                            }
+
+                            // Old per-cell snapshots did not record source identity.
+                            // Promote one highest wet cell per saved chunk to a source.
+                            if (sourceIndex >= 0)
+                                result[waterOffset + sourceIndex] = VoxelWaterState.Source;
+                        }
+
                         voxelData = result;
+                        snapshotVersion = version;
                         return true;
                     }
                 }
@@ -212,43 +256,6 @@ namespace Reclaim.VoxelWorld
                 Debug.LogWarning($"Project Reclaim: could not read water ledger {path}: {exception.Message}");
                 return false;
             }
-        }
-
-        public void SaveWaterLedger(byte[] ledgerData)
-        {
-            if (ledgerData == null || ledgerData.Length == 0)
-                throw new ArgumentException("Water ledger payload cannot be empty.", nameof(ledgerData));
-            byte[] compressed;
-            using (var output = new MemoryStream())
-            {
-                using (var gzip = new GZipStream(output, CompressionMode.Compress, true))
-                    gzip.Write(ledgerData, 0, ledgerData.Length);
-                compressed = output.ToArray();
-            }
-
-            string path = GetWaterLedgerPath();
-            string temp = path + ".tmp";
-            using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
-            using (var writer = new BinaryWriter(stream))
-            {
-                writer.Write(WaterLedgerMagic);
-                writer.Write(WaterLedgerVersion);
-                writer.Write(_worldSeed);
-                writer.Write(ledgerData.Length);
-                writer.Write(ComputeChecksum(ledgerData));
-                writer.Write(compressed.Length);
-                writer.Write(compressed);
-                writer.Flush();
-                stream.Flush(true);
-            }
-
-            if (File.Exists(path))
-            {
-                try { File.Replace(temp, path, null); }
-                catch (PlatformNotSupportedException) { ReplaceWithMove(temp, path); }
-                catch (IOException) { ReplaceWithMove(temp, path); }
-            }
-            else File.Move(temp, path);
         }
 
         private string GetWaterLedgerPath() =>

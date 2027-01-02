@@ -86,11 +86,10 @@ FACTORY ELBOWS, PLACEMENT GHOSTS, AND HAMMER STATES
 - Unity 6.7 Play Mode validation is still needed for ramp/slab collision and seams, conveyor elbow switching, material sorting of placement ghosts, and legacy chunk-save migration.
 
 
-WATER SIMULATION V2 — STAGE 2
-- The old per-cell cellular flow solver is no longer instantiated or ticked by `VoxelWorldManager`; `VoxelFluidSimulation.cs` is dormant legacy source.
-- `VoxelWaterLedger` is the authoritative water-volume owner. Each water-capable cell maps to one reservoir account; balances use 64-bit integers with 1,000,000 units per voxel. Per-cell byte amounts are derived rendering projections.
-- `VoxelWaterTopology` rebuilds the water-reachable loaded domain after water placement, terrain/hammer geometry edits, or chunk residency changes. It produces absolute-Y level regions, opening profiles, and the bottom-up merge tree. Pending overflow seeds adjacent dry cells on a follow-up pass.
-- Repartitioning derives old per-cell shares before remapping. Capacity loss becomes pending overflow at the affected cell; unloaded cells remain dormant accounts with capacity summaries. Every water-account mutation preserves the exact total, and the world manager audits stored = initial + sources - sinks.
-- Legacy v1-v3 chunk water planes migrate into the ledger. New v4 chunk snapshots contain only solid voxel and hammer-state planes. The world-level `water_ledger.vwl` file is checksummed and atomically replaced. Chunk snapshots are not written while the ledger is dirty.
-- `ChunkMesher.BuildWater` reads ledger-derived amounts. F3 reports account counts, pending overflow, stored volume and the exact conservation error. The optional `drawWaterTopologyGizmos` overlay remains available.
-- Water is stationary in this stage. Free-surface flow, dynamic saddle-crossing reservoir splits/merges, saturated conduits, channel reaches and river momentum remain future stages. Do not restore the old cellular flow queue.
+MINECRAFT-STYLE WATER
+- Water is stored as a compact discrete state in the third per-cell chunk data plane: 0=dry, 1-7=horizontal levels, 8=source, 9-16=falling levels. Water exists only in Air cells; it never occupies hammer-cut solid volume.
+- `VoxelWaterSimulation` is a sparse active-cell queue. It tries gravity first, spreads horizontally with level decay, searches up to four horizontal cells for the nearest drop, and creates infinite sources when two source blocks meet above a solid floor.
+- Work is bounded by `maxWaterCellUpdatesPerTick` (default 96) every `waterTickIntervalSeconds` (default 0.08). Only water chunks rebuild their separate non-colliding mesh, with `maxWaterMeshRebuildsPerFrame` (default 2). Unloaded chunks are closed to flow; chunk loads wake water on adjacent loaded borders, with no world scan.
+- Water rendering is a block-face mesh with top/shoreline face culling. It does not sample hammer profiles, smooth neighboring water corners, build fluid geometry inside ramps, or rebuild a world-wide topology.
+- New chunk snapshots are v5 and contain solid voxel IDs, hammer states, and discrete water states. v1-v3 per-cell liquid amounts are converted on load; old v4 reservoir-ledger saves are imported read-only into air cells as discrete states. The old ledger/topology/geometry code remains only as a compatibility reader and must not be reactivated for live simulation.
+- F3 water diagnostics report processed updates, active queue size, pending water-mesh rebuilds, and simulation time. Hydraulic pressure, fluid-filled carved solids, conserved sub-voxel volumes, and river momentum are intentionally out of scope.

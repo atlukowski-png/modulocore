@@ -55,19 +55,20 @@ namespace Reclaim.VoxelWorld
         [SerializeField, Min(1f)] private float autosaveIntervalSeconds = 25f;
         [SerializeField, Min(1)] private int maxChunkSavesPerFrame = 1;
 
-        [Header("Starter water (new terrain only)")]
+        [Header("Starter water")]
         [SerializeField] private bool seedStarterWaterNearSpawn = true;
         [SerializeField, Min(1)] private int starterWaterRadius = 2;
         [SerializeField, Min(0)] private int starterWaterOffsetX = 8;
         [SerializeField] private int starterWaterOffsetZ;
 
-        [Header("Water topology")]
+        [Header("Minecraft-style water")]
+        [SerializeField, Min(1)] private int maxWaterCellUpdatesPerTick = 96;
+        [SerializeField, Min(0.01f)] private float waterTickIntervalSeconds = 0.08f;
         [SerializeField, Min(1)] private int maxWaterMeshRebuildsPerFrame = 2;
-        [SerializeField] private bool drawWaterTopologyGizmos;
-        private readonly VoxelWaterTopology _waterTopology = new VoxelWaterTopology();
-        private readonly VoxelWaterLedger _waterLedger = new VoxelWaterLedger();
-        private bool _waterTopologyDirty = true;
-        private bool _waterLedgerDirty;
+        private readonly VoxelWaterSimulation _waterSimulation = new VoxelWaterSimulation();
+        // Read-only compatibility importer for worlds saved by the former reservoir system.
+        private readonly VoxelWaterLedger _legacyWaterLedger = new VoxelWaterLedger();
+        private float _nextWaterTickTime;
 
         private readonly Dictionary<Vector3Int, ChunkData> _chunks =
             new Dictionary<Vector3Int, ChunkData>();
@@ -253,8 +254,6 @@ namespace Reclaim.VoxelWorld
             _priorityDistantTileQueue.Count + _distantTileQueue.Count;
         public int DeferredChunkUnloadCount => _deferredChunkUnloads.Count;
         public int DirtyDistantTileCount => _dirtyDistantTiles.Count;
-        public VoxelWaterTopology WaterTopology => _waterTopology;
-        public VoxelWaterLedger WaterLedger => _waterLedger;
         public int PendingDistantTileHandoffCount => _pendingDistantTileHandoffs;
         public int PriorityDistantTileQueueCount => _priorityDistantTileQueue.Count;
         public bool IsDistantTileBuildActive => _activeDistantTileBuild != null;
@@ -376,14 +375,16 @@ namespace Reclaim.VoxelWorld
                     thermalErosionTalus: thermalErosionTalus);
             _saveStore = new ChunkSaveStore(worldSeed);
             if (_saveStore.TryLoadWaterLedger(out byte[] ledgerData) &&
-                !_waterLedger.TryDeserialize(ledgerData))
+                !_legacyWaterLedger.TryDeserialize(ledgerData))
             {
-                Debug.LogError(
-                    "Project Reclaim: water ledger was invalid; legacy chunk water will be migrated where available.",
+                Debug.LogWarning(
+                    "Project Reclaim: the old legacy water ledger could not be migrated; legacy chunk water markers will still load.",
                     this);
             }
-            VoxelFluidGeometry.WarmUp();
-            _waterTopologyDirty = true;
+            maxWaterCellUpdatesPerTick = Mathf.Clamp(maxWaterCellUpdatesPerTick, 1, 4096);
+            waterTickIntervalSeconds = Mathf.Max(0.01f, waterTickIntervalSeconds);
+            _nextWaterTickTime = Time.unscaledTime;
+            _waterSimulation.Initialize(this);
             BuildMaterials();
             _autosaveTimer = autosaveIntervalSeconds;
 
@@ -422,7 +423,6 @@ namespace Reclaim.VoxelWorld
                 VoxelWorldDiagnostics.RecordDirtyRebuildMs(chunkWorkMs);
 
             ProcessWaterWork();
-            PersistWaterLedgerIfDirty();
             ProcessDirtyColumnRenderRebuilds(maxColumnRenderRebuildsPerFrame);
             ProcessDistantTileQueue();
             if (_distantTileVisibilityDirty)
@@ -557,28 +557,75 @@ namespace Reclaim.VoxelWorld
             return chunk.GetHammerState(local.x, local.y, local.z);
         }
 
-        public byte GetWaterAmount(Vector3Int worldPosition)
-        {
-            if (_waterLedger.TryGetWaterAmount(worldPosition, out byte amount))
-                return amount;
-            return GetLegacyWaterAmount(worldPosition);
-        }
-
-        private byte GetLegacyWaterAmount(Vector3Int worldPosition)
+        public byte GetWaterState(Vector3Int worldPosition)
         {
             Vector3Int coordinate = WorldToChunkCoordinate(worldPosition);
-            if (!_chunks.TryGetValue(coordinate, out ChunkData chunk)) return 0;
+            if (!_chunks.TryGetValue(coordinate, out ChunkData chunk))
+                return VoxelWaterState.Empty;
             Vector3Int local = WorldToLocalCoordinate(worldPosition, coordinate);
-            return chunk.GetWaterAmount(local.x, local.y, local.z);
+            return chunk.GetWaterState(local.x, local.y, local.z);
         }
 
-        private bool IsWaterTopologySeed(Vector3Int position)
+        public byte GetWaterAmount(Vector3Int worldPosition) => GetWaterState(worldPosition);
+
+        internal bool TrySetWaterState(Vector3Int worldPosition, byte state)
         {
-            return _waterLedger.HasWaterAtPosition(position) ||
-                   _waterLedger.HasPendingAdjacentTo(position) ||
-                   GetLegacyWaterAmount(position) > 0;
+            Vector3Int coordinate = WorldToChunkCoordinate(worldPosition);
+            if (!_chunks.TryGetValue(coordinate, out ChunkData chunk))
+                return false;
+
+            Vector3Int local = WorldToLocalCoordinate(worldPosition, coordinate);
+            if (chunk.GetSolidVoxelType(local.x, local.y, local.z) != VoxelType.Air)
+                return false;
+
+            VoxelType previousType = GetVoxel(worldPosition);
+            if (!chunk.SetWaterState(local.x, local.y, local.z, state))
+                return false;
+
+            _modifiedChunks.Add(coordinate);
+            MarkWaterMeshDirty(worldPosition);
+            VoxelChanged?.Invoke(worldPosition, previousType, GetVoxel(worldPosition));
+            return true;
         }
 
+        public VoxelType GetSolidVoxelType(Vector3Int worldPosition)
+        {
+            Vector3Int coordinate = WorldToChunkCoordinate(worldPosition);
+            if (!_chunks.TryGetValue(coordinate, out ChunkData chunk))
+                return VoxelType.Air;
+            Vector3Int local = WorldToLocalCoordinate(worldPosition, coordinate);
+            return chunk.GetSolidVoxelType(local.x, local.y, local.z);
+        }
+
+        private void ImportLegacyLedgerWater(ChunkData chunk)
+        {
+            if (chunk == null || !_legacyWaterLedger.IsInitialized)
+                return;
+
+            Vector3Int origin = chunk.WorldOrigin;
+            bool imported = false;
+            for (int y = 0; y < VoxelConstants.ChunkSize; y++)
+            for (int z = 0; z < VoxelConstants.ChunkSize; z++)
+            for (int x = 0; x < VoxelConstants.ChunkSize; x++)
+            {
+                if (chunk.GetSolidVoxelType(x, y, z) != VoxelType.Air ||
+                    chunk.GetWaterState(x, y, z) != VoxelWaterState.Empty)
+                    continue;
+
+                Vector3Int worldPosition = origin + new Vector3Int(x, y, z);
+                if (!_legacyWaterLedger.TryGetWaterAmount(worldPosition, out byte legacyAmount))
+                    continue;
+
+                byte state = _legacyWaterLedger.IsLegacyImportSource(worldPosition)
+                    ? VoxelWaterState.Source
+                    : VoxelWaterState.FromLegacyAmount(legacyAmount);
+                if (state != VoxelWaterState.Empty)
+                    imported |= chunk.SetWaterState(x, y, z, state);
+            }
+
+            if (imported)
+                _modifiedChunks.Add(chunk.Coordinate);
+        }
 
         /// <summary>
         /// Grid traversal raycast (Amanatides-Woo). It tests logical voxel cells directly,
@@ -733,58 +780,39 @@ namespace Reclaim.VoxelWorld
             Vector3Int local = WorldToLocalCoordinate(worldPosition, chunkCoordinate);
             VoxelType previousType = GetVoxel(worldPosition);
             VoxelType previousSolidType = chunk.GetSolidVoxelType(local.x, local.y, local.z);
-            byte previousWaterAmount = GetWaterAmount(worldPosition);
+            byte previousWaterState = chunk.GetWaterState(local.x, local.y, local.z);
 
-            if (type != VoxelType.Air &&
-                type != VoxelType.Water &&
+            if (type != VoxelType.Air && type != VoxelType.Water &&
                 previousSolidType == type)
                 return false;
 
-            // Explicit water-only removal is a sink. Solid edits are accounted
-            // during topology repartition, with displaced volume retained as overflow.
-            if (type == VoxelType.Air &&
-                previousSolidType == VoxelType.Air && previousWaterAmount > 0)
+            bool changed;
+            if (type == VoxelType.Water)
             {
-                long units = _waterLedger.TryGetCellVolumeUnits(
-                    worldPosition, out long stored)
-                    ? stored
-                    : (previousWaterAmount * VoxelWaterLedger.UnitsPerVoxel + 127L) / 255L;
-                _waterLedger.RemoveSinkAtCell(worldPosition, units);
-                chunk.ClearLegacyWaterAmount(local.x, local.y, local.z);
-                chunk.SetDerivedWaterCellCount(_waterLedger.GetChunkWaterCellCount(chunk));
-                _waterLedgerDirty = true;
-                MarkWaterMeshDirty(worldPosition);
-                MarkWaterTopologyDirty();
-                _modifiedChunks.Add(chunkCoordinate);
-                VoxelChanged?.Invoke(worldPosition, previousType, VoxelType.Air);
-                return true;
+                if (previousSolidType != VoxelType.Air)
+                    return false;
+                changed = chunk.SetWaterState(
+                    local.x, local.y, local.z, VoxelWaterState.Source);
+            }
+            else
+            {
+                changed = chunk.Set(local.x, local.y, local.z, type);
             }
 
-            if (!chunk.Set(local.x, local.y, local.z, type))
+            if (!changed)
                 return false;
 
-            if (type == VoxelType.Water && previousWaterAmount == 0)
-            {
-                _waterLedger.AddSourceAtCell(
-                    worldPosition, VoxelWaterLedger.UnitsPerVoxel);
-                chunk.ClearLegacyWaterAmount(local.x, local.y, local.z);
-                _waterLedgerDirty = true;
-                MarkWaterTopologyDirty();
-            }
-
-            VoxelType currentSolidType =
-                chunk.GetSolidVoxelType(local.x, local.y, local.z);
-            byte currentWaterAmount = GetWaterAmount(worldPosition);
+            VoxelType currentSolidType = chunk.GetSolidVoxelType(local.x, local.y, local.z);
+            byte currentWaterState = chunk.GetWaterState(local.x, local.y, local.z);
             bool solidChanged = previousSolidType != currentSolidType;
-            bool waterChanged = previousWaterAmount != currentWaterAmount;
+            bool waterChanged = previousWaterState != currentWaterState;
+            _modifiedChunks.Add(chunkCoordinate);
 
             if (createdChunk)
             {
-                MarkWaterTopologyDirty();
+                _waterSimulation.OnChunkLoaded(chunk);
                 ChunkLoaded?.Invoke(chunk);
             }
-
-            _modifiedChunks.Add(chunkCoordinate);
 
             if (solidChanged)
             {
@@ -797,135 +825,18 @@ namespace Reclaim.VoxelWorld
                 if (local.z == VoxelConstants.ChunkSize - 1) MarkChunkDirty(chunkCoordinate + new Vector3Int(0, 0, 1));
                 RefreshDistantSurfaceOverride(worldPosition.x, worldPosition.z);
                 MarkDistantTileDirtyForChunk(chunkCoordinate);
-
-                // Only solid topology edits require the hammer classifier.
                 RehammerEditedNeighborhood(worldPosition);
             }
 
             if (waterChanged || solidChanged)
             {
                 MarkWaterMeshDirty(worldPosition);
-                MarkWaterTopologyDirty();
+                _waterSimulation.EnqueueNeighborhood(worldPosition);
             }
 
             VoxelChanged?.Invoke(worldPosition, previousType, GetVoxel(worldPosition));
             return true;
         }
-
-        private bool TryDisplaceWaterForVoxelEdit(Vector3Int source, byte amount)
-        {
-            int availableRoom = 0;
-            for (int i = 0; i < 6; i++)
-            {
-                Vector3Int destination = source + FluidEditDisplacementDirections[i];
-                if (!IsChunkLoadedAt(destination))
-                    continue;
-
-                VoxelType type = GetVoxel(destination);
-                VoxelHammerState shape = GetHammerState(destination);
-                int capacity = VoxelFluidGeometry.GetCapacity(type, shape);
-                int room = capacity - GetWaterAmount(destination);
-                if (room > 0)
-                    availableRoom += room;
-            }
-
-            // Preflight before moving any volume, so a rejected placement is atomic.
-            if (availableRoom < amount)
-                return false;
-
-            byte remaining = amount;
-            byte sourceAmount = GetWaterAmount(source);
-            for (int i = 0; i < 6 && remaining > 0; i++)
-            {
-                Vector3Int destination = source + FluidEditDisplacementDirections[i];
-                if (!IsChunkLoadedAt(destination))
-                    continue;
-
-                VoxelType type = GetVoxel(destination);
-                VoxelHammerState shape = GetHammerState(destination);
-                byte destinationAmount = GetWaterAmount(destination);
-                int room = VoxelFluidGeometry.GetCapacity(type, shape) - destinationAmount;
-                if (room <= 0)
-                    continue;
-
-                int transfer = Mathf.Min(remaining, room);
-                if (!TryTransferWater(
-                        source, destination,
-                        sourceAmount, destinationAmount,
-                        (byte)(sourceAmount - transfer),
-                        (byte)(destinationAmount + transfer)))
-                    return false;
-
-                sourceAmount = (byte)(sourceAmount - transfer);
-                remaining = (byte)(remaining - transfer);
-            }
-
-            return remaining == 0;
-        }
-
-        internal bool TryTransferWater(
-            Vector3Int source,
-            Vector3Int destination,
-            byte expectedSourceAmount,
-            byte expectedDestinationAmount,
-            byte nextSourceAmount,
-            byte nextDestinationAmount)
-        {
-            if (source == destination ||
-                !TryGetLoadedChunkAndLocal(source, out ChunkData sourceChunk, out Vector3Int sourceLocal) ||
-                !TryGetLoadedChunkAndLocal(destination, out ChunkData destinationChunk, out Vector3Int destinationLocal))
-                return false;
-
-            if (sourceChunk.GetWaterAmount(sourceLocal.x, sourceLocal.y, sourceLocal.z) != expectedSourceAmount ||
-                destinationChunk.GetWaterAmount(destinationLocal.x, destinationLocal.y, destinationLocal.z) != expectedDestinationAmount ||
-                expectedSourceAmount + expectedDestinationAmount !=
-                    nextSourceAmount + nextDestinationAmount)
-                return false;
-
-            VoxelType destinationType =
-                destinationChunk.Get(destinationLocal.x, destinationLocal.y, destinationLocal.z);
-            VoxelHammerState destinationShape =
-                destinationChunk.GetHammerState(destinationLocal.x, destinationLocal.y, destinationLocal.z);
-            int destinationCapacity =
-                VoxelFluidGeometry.GetCapacity(destinationType, destinationShape);
-            if (nextDestinationAmount > destinationCapacity)
-                return false;
-
-            sourceChunk.SetWaterAmount(
-                sourceLocal.x, sourceLocal.y, sourceLocal.z, nextSourceAmount);
-            destinationChunk.SetWaterAmount(
-                destinationLocal.x, destinationLocal.y, destinationLocal.z, nextDestinationAmount);
-
-            Vector3Int sourceChunkCoordinate = WorldToChunkCoordinate(source);
-            Vector3Int destinationChunkCoordinate = WorldToChunkCoordinate(destination);
-            _modifiedChunks.Add(sourceChunkCoordinate);
-            _modifiedChunks.Add(destinationChunkCoordinate);
-            MarkWaterMeshDirty(source);
-            MarkWaterMeshDirty(destination);
-            return true;
-        }
-
-        private bool TryGetLoadedChunkAndLocal(
-            Vector3Int worldPosition,
-            out ChunkData chunk,
-            out Vector3Int local)
-        {
-            Vector3Int coordinate = WorldToChunkCoordinate(worldPosition);
-            if (_chunks.TryGetValue(coordinate, out chunk))
-            {
-                local = WorldToLocalCoordinate(worldPosition, coordinate);
-                return true;
-            }
-
-            local = default;
-            return false;
-        }
-
-        private static readonly Vector3Int[] FluidEditDisplacementDirections =
-        {
-            Vector3Int.down, Vector3Int.left, Vector3Int.right,
-            new Vector3Int(0, 0, -1), new Vector3Int(0, 0, 1), Vector3Int.up
-        };
 
         private static int CompareHammerEditTargets(
             Vector3Int a, Vector3Int b)
@@ -1196,13 +1107,6 @@ namespace Reclaim.VoxelWorld
                     !chunk.SetHammerState(
                         local.x, local.y, local.z, entry.Value))
                     continue;
-
-                // A dry hammer cell can still open or close a face used by a
-                // neighboring wet cell. Wake the full neighborhood and rebuild only
-                // the chunk meshes that actually contain water.
-                MarkWaterNeighborhoodDirty(position);
-                MarkWaterTopologyDirty();
-
                 _modifiedChunks.Add(chunkCoordinate);
                 MarkChunkDirty(chunkCoordinate);
                 if (local.x == 0)
@@ -1269,7 +1173,6 @@ namespace Reclaim.VoxelWorld
                 !chunk.SetHammerState(local.x, local.y, local.z, state))
                 return false;
 
-            MarkWaterTopologyDirty();
             _modifiedChunks.Add(chunkCoordinate);
             MarkChunkDirty(chunkCoordinate);
             if (local.x == 0) MarkChunkDirty(chunkCoordinate + Vector3Int.left);
@@ -1286,11 +1189,6 @@ namespace Reclaim.VoxelWorld
         {
             if (!_initialized || _saveStore == null)
                 return;
-
-            if (_waterTopologyDirty)
-                RebuildWaterTopologyAndLedger();
-            PersistWaterLedgerIfDirty();
-            if (_waterLedgerDirty) return;
             QueueModifiedChunksForSave();
             ProcessPendingSaves(int.MaxValue);
         }
@@ -2019,10 +1917,17 @@ namespace Reclaim.VoxelWorld
 
             // A not-yet-written unload snapshot takes precedence over the disk copy.
             long snapshotRestoreTimer = VoxelWorldDiagnostics.StartTimer();
+            int loadedSnapshotVersion = 0;
             if (_pendingSaves.TryGetValue(coordinate, out byte[] pendingSnapshot))
+            {
                 chunk.LoadSnapshotData(pendingSnapshot);
-            else if (_saveStore.TryLoadChunk(coordinate, out byte[] savedSnapshot))
+                loadedSnapshotVersion = 5;
+            }
+            else if (_saveStore.TryLoadChunk(
+                         coordinate, out byte[] savedSnapshot, out loadedSnapshotVersion))
+            {
                 chunk.LoadSnapshotData(savedSnapshot);
+            }
             VoxelWorldDiagnostics.RecordSnapshotRestoreMs(
                 VoxelWorldDiagnostics.ElapsedMilliseconds(snapshotRestoreTimer));
 
@@ -2035,11 +1940,13 @@ namespace Reclaim.VoxelWorld
                 VoxelWorldDiagnostics.ElapsedMilliseconds(chunkGenerationTimer));
             _knownEmptyChunkCoordinates.Remove(coordinate);
             _chunks.Add(coordinate, chunk);
-            chunk.SetDerivedWaterCellCount(Math.Max(
-                chunk.WaterCellCount, _waterLedger.GetChunkWaterCellCount(chunk)));
+            if (loadedSnapshotVersion < 5)
+                ImportLegacyLedgerWater(chunk);
             if (seededStarterWater)
                 _modifiedChunks.Add(coordinate);
-            MarkWaterTopologyDirty();
+            if (chunk.HasWater)
+                MarkWaterChunkDirty(coordinate);
+            _waterSimulation.OnChunkLoaded(chunk);
             if (hasSavedData)
                 _chunksWithSavedData.Add(coordinate);
             else
@@ -2073,7 +1980,7 @@ namespace Reclaim.VoxelWorld
         /// <summary>
         /// Adds a small finite 5x5 starter pool near the protected spawn site.
         /// Water is placed in the air cells just above the generated ground; the
-        /// normal active-cell solver takes over once the chunk is loaded.
+        /// bounded voxel water updates take over once the chunk is loaded.
         /// </summary>
         private bool SeedStarterWater(ChunkData chunk, Vector3Int chunkCoordinate)
         {
@@ -2103,8 +2010,8 @@ namespace Reclaim.VoxelWorld
                     chunk.GetWaterAmount(local.x, local.y, local.z) != 0)
                     continue;
 
-                addedWater |= chunk.SetWaterAmount(
-                    local.x, local.y, local.z, byte.MaxValue);
+                addedWater |= chunk.SetWaterState(
+                    local.x, local.y, local.z, VoxelWaterState.Source);
             }
 
             return addedWater;
@@ -2351,7 +2258,7 @@ namespace Reclaim.VoxelWorld
                 DestroyChunkRenderData(coordinate, render);
 
             _chunks.Remove(coordinate);
-            MarkWaterTopologyDirty();
+
             _chunksWithSavedData.Remove(coordinate);
             _dirtyChunks.Remove(coordinate);
             _priorityDirtyChunks.Remove(coordinate);
@@ -3427,81 +3334,25 @@ namespace Reclaim.VoxelWorld
 
         private void ProcessWaterWork()
         {
-            if (_waterTopologyDirty)
-                RebuildWaterTopologyAndLedger();
+            int processed = 0;
+            long timer = VoxelWorldDiagnostics.StartTimer();
+            if (Time.unscaledTime >= _nextWaterTickTime)
+            {
+                processed = _waterSimulation.Process(maxWaterCellUpdatesPerTick);
+                _nextWaterTickTime = Time.unscaledTime + waterTickIntervalSeconds;
+            }
 
+            float simulationMs = VoxelWorldDiagnostics.ElapsedMilliseconds(timer);
             ProcessDirtyWaterMeshes(maxWaterMeshRebuildsPerFrame);
             VoxelWorldDiagnostics.RecordWaterSimulation(
-                0, 0, 0, 0f, _dirtyWaterChunks.Count);
-            if (!_waterLedger.IsConserved)
-                Debug.LogError(
-                    "Project Reclaim: water conservation audit failed by " +
-                    _waterLedger.ConservationErrorUnits + " fixed-point units.", this);
-            VoxelWorldDiagnostics.RecordWaterLedger(
-                _waterLedger.AccountCount, _waterLedger.ReservoirCount,
-                _waterLedger.PendingOverflowCount, _waterLedger.TotalStoredUnits,
-                _waterLedger.ConservationErrorUnits);
-        }
-
-        private void RebuildWaterTopologyAndLedger()
-        {
-            long timer = VoxelWorldDiagnostics.StartTimer();
-            _waterTopology.Rebuild(_chunks.Values, IsWaterTopologySeed);
-            _waterLedger.RebuildFromTopology(
-                _waterTopology, GetLegacyWaterAmount, IsChunkLoadedAt);
-
-            // A blocked full cell creates overflow. Rebuild once with its adjacent
-            // dry cells as candidate storage before retrying the pending volume.
-            if (_waterLedger.PendingOverflowCount > 0)
-            {
-                _waterTopology.Rebuild(_chunks.Values, IsWaterTopologySeed);
-                _waterLedger.RebuildFromTopology(
-                    _waterTopology, GetLegacyWaterAmount, IsChunkLoadedAt);
-            }
-            _waterLedger.RetryPendingOverflow(_waterTopology);
-
-            foreach (KeyValuePair<Vector3Int, ChunkData> entry in _chunks)
-            {
-                ChunkData chunk = entry.Value;
-                bool hadLegacy = chunk.ClearLegacyWaterAmounts();
-                chunk.SetDerivedWaterCellCount(_waterLedger.GetChunkWaterCellCount(chunk));
-                if (hadLegacy) _modifiedChunks.Add(entry.Key);
-                if (chunk.HasWater) MarkWaterChunkDirty(entry.Key);
-            }
-
-            _waterLedgerDirty = true;
-            VoxelWorldDiagnostics.RecordWaterTopology(
-                _waterTopology.CellCount, _waterTopology.RegionCount,
-                _waterTopology.OpeningCount, _waterTopology.MergeNodeCount,
-                VoxelWorldDiagnostics.ElapsedMilliseconds(timer));
-            _waterTopologyDirty = false;
-        }
-
-        private void PersistWaterLedgerIfDirty()
-        {
-            if (!_waterLedgerDirty || _saveStore == null) return;
-            try
-            {
-                _saveStore.SaveWaterLedger(_waterLedger.Serialize());
-                _waterLedgerDirty = false;
-            }
-            catch (Exception exception)
-            {
-                Debug.LogError(
-                    $"Project Reclaim: failed to save water ledger: {exception.Message}", this);
-            }
-        }
-
-        private void MarkWaterTopologyDirty()
-        {
-            _waterTopologyDirty = true;
+                processed, _waterSimulation.QueuedCellCount,
+                maxWaterCellUpdatesPerTick, simulationMs, _dirtyWaterChunks.Count);
         }
 
         private void MarkWaterMeshDirty(Vector3Int worldPosition)
         {
             Vector3Int chunkCoordinate = WorldToChunkCoordinate(worldPosition);
             MarkWaterChunkDirty(chunkCoordinate);
-
             Vector3Int local = WorldToLocalCoordinate(worldPosition, chunkCoordinate);
             if (local.x == 0) MarkWaterChunkDirty(chunkCoordinate + Vector3Int.left);
             if (local.x == VoxelConstants.ChunkSize - 1) MarkWaterChunkDirty(chunkCoordinate + Vector3Int.right);
@@ -3515,19 +3366,6 @@ namespace Reclaim.VoxelWorld
         {
             if (_chunks.ContainsKey(coordinate))
                 _dirtyWaterChunks.Add(coordinate);
-        }
-
-        private void MarkWaterNeighborhoodDirty(Vector3Int position)
-        {
-            if (GetWaterAmount(position) > 0)
-                MarkWaterMeshDirty(position);
-
-            for (int i = 0; i < FluidEditDisplacementDirections.Length; i++)
-            {
-                Vector3Int neighbor = position + FluidEditDisplacementDirections[i];
-                if (GetWaterAmount(neighbor) > 0)
-                    MarkWaterMeshDirty(neighbor);
-            }
         }
 
         private void ProcessDirtyWaterMeshes(int budget)
@@ -3574,8 +3412,8 @@ namespace Reclaim.VoxelWorld
                 return;
             }
 
-            Mesh newWaterMesh = _waterLedger.GetChunkWaterCellCount(chunk) > 0
-                ? ChunkMesher.BuildWater(chunk, GetVoxel, GetHammerState, GetWaterAmount)
+            Mesh newWaterMesh = chunk.WaterCellCount > 0
+                ? ChunkMesher.BuildWater(chunk, GetVoxel, GetWaterState)
                 : null;
             Mesh oldWaterMesh = render.WaterMeshFilter != null
                 ? render.WaterMeshFilter.sharedMesh
@@ -3623,7 +3461,7 @@ private void MarkChunkDirty(Vector3Int coordinate)
 
         private void QueueModifiedChunksForSave()
         {
-            if (_waterLedgerDirty) return;
+
             foreach (Vector3Int coordinate in _modifiedChunks)
             {
                 if (_chunks.TryGetValue(coordinate, out ChunkData chunk))
@@ -3633,7 +3471,7 @@ private void MarkChunkDirty(Vector3Int coordinate)
 
         private void ProcessPendingSaves(int budget)
         {
-            if (_waterLedgerDirty) return;
+
             while (budget-- > 0 && _pendingSaves.Count > 0)
             {
                 Vector3Int coordinate = default;
@@ -3951,27 +3789,5 @@ private void MarkChunkDirty(Vector3Int coordinate)
                 }
             }
         }
-        private void OnDrawGizmosSelected()
-        {
-            if (!drawWaterTopologyGizmos || _waterTopology == null ||
-                _waterTopology.CellCount == 0)
-                return;
-
-            IReadOnlyList<VoxelWaterTopology.CellInfo> cells = _waterTopology.Cells;
-            int stride = Mathf.Max(1, Mathf.CeilToInt(cells.Count / 12000f));
-            for (int i = 0; i < cells.Count; i += stride)
-            {
-                VoxelWaterTopology.CellInfo cell = cells[i];
-                Color color = _waterTopology.GetRegionColor(cell.RegionId);
-                color.a = 0.55f;
-                Gizmos.color = color;
-                Vector3 center = new Vector3(
-                    cell.Position.x + 0.5f,
-                    cell.Position.y + 0.5f,
-                    cell.Position.z + 0.5f);
-                Gizmos.DrawCube(center, Vector3.one * 0.28f);
-            }
-        }
-
     }
 }

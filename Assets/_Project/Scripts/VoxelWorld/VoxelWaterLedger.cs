@@ -10,7 +10,10 @@ namespace Reclaim.VoxelWorld
         Reservoir, ChannelReach, SaturatedConduit, PendingOverflow
     }
 
-    /// <summary>Authoritative fixed-point water storage.</summary>
+    /// <summary>
+    /// Legacy fixed-point water ledger used only to convert v4 saves into the
+    /// discrete chunk water plane. Do not use for live simulation or persistence.
+    /// </summary>
     public sealed class VoxelWaterLedger
     {
         public const long UnitsPerVoxel = 1000000L;

@@ -107,7 +107,7 @@ namespace Reclaim.Game
             _lines[11] = $"ONE OP peak  Chunk gen {VoxelWorldDiagnostics.PeakChunkGenerationMs:F3} ms | Mesh build {VoxelWorldDiagnostics.PeakMeshBuildMs:F3} ms | Save snapshot {VoxelWorldDiagnostics.AverageSaveSnapshotQueueMs:F3}/{VoxelWorldDiagnostics.PeakSaveSnapshotQueueMs:F3} | Restore {VoxelWorldDiagnostics.AverageSnapshotRestoreMs:F3}/{VoxelWorldDiagnostics.PeakSnapshotRestoreMs:F3}";
             _lines[12] = $"QUEUE PACE  Load every {VoxelWorldDiagnostics.ChunkLoadIntervalMs:F0} ms | Dirty rebuild every {VoxelWorldDiagnostics.DirtyRebuildIntervalMs:F0} ms | Minimum gap {VoxelWorldDiagnostics.MinimumChunkWorkSpacingMs:F0} ms";
             _lines[13] = $"GREEDY MESH Faces {VoxelWorldDiagnostics.LastGreedySourceFaces:N0} -> quads {VoxelWorldDiagnostics.LastGreedyQuads:N0} | Saved ~{VoxelWorldDiagnostics.LastGreedyVerticesSaved:N0} verts / {VoxelWorldDiagnostics.LastGreedyTrianglesSaved:N0} tris | Solid-chunk fast path {(VoxelWorldDiagnostics.LastUsedSolidChunkFastPath ? "YES" : "no")}";
-            _lines[14] = $"DRAW MODE   Terrain texture-array material {(VoxelWorldDiagnostics.SingleMaterialTerrainRendering ? "ACTIVE: 1 material / 1 submesh per chunk" : "OFF: legacy material submeshes")} | Water remains separate";
+            _lines[14] = $"DRAW MODE   Terrain texture-array material {(VoxelWorldDiagnostics.SingleMaterialTerrainRendering ? "ACTIVE: 1 material / 1 submesh per chunk" : "OFF: legacy material submeshes")} | Water mesh separate";
             _lines[15] = $"COLUMN BATCH  Render groups {VoxelWorldDiagnostics.RenderColumnGroups:N0} | vertical chunks consolidated by X/Z | Combine avg/peak {VoxelWorldDiagnostics.AverageColumnCombineMs:F3}/{VoxelWorldDiagnostics.PeakColumnCombineMs:F3} ms";
             _lines[16] = $"BINARY/BURST  {(ChunkMesher.LastBurstJobUsed ? "JOB COMPLETED" : "SCALAR FALLBACK")} | Burst setting {(ChunkMesher.LastBurstCompilerEnabled ? "ON" : "OFF")} | Rows {ChunkMesher.LastBurstTaskCount:N0} | Job span {ChunkMesher.LastBurstJobMilliseconds:F3} ms | Visible cells {ChunkMesher.LastBinaryVisibleFaces:N0}";
             _lines[17] = _worldManager != null
@@ -116,7 +116,7 @@ namespace Reclaim.Game
             _lines[18] = _worldManager != null
                 ? $"HANDOFF  3x3 {(_worldManager.IsPriorityNeighborhoodReady ? "READY" : "loading")} | Q {_worldManager.PriorityChunkQueueCount:N0} | LOD {_worldManager.DirtyDistantTileCount:N0} | Hold {_worldManager.DeferredChunkUnloadCount:N0}"
                 : "PRIORITY    World manager not available";
-            _lines[19] = $"WATER LEDGER  Accounts {VoxelWorldDiagnostics.WaterLedgerAccounts:N0} | Reservoirs {VoxelWorldDiagnostics.WaterReservoirAccounts:N0} | Pending {VoxelWorldDiagnostics.WaterPendingOverflowAccounts:N0} | Stored {VoxelWorldDiagnostics.WaterStoredUnits / (double)VoxelWaterLedger.UnitsPerVoxel:F3} vox | Audit {VoxelWorldDiagnostics.WaterConservationErrorUnits} units | Topology regions {VoxelWorldDiagnostics.WaterTopologyRegions:N0}";
+            _lines[19] = $"WATER TICK   Updated {VoxelWorldDiagnostics.WaterCellUpdatesLastTick:N0}/{VoxelWorldDiagnostics.WaterCellUpdateBudget:N0} | Queue {VoxelWorldDiagnostics.WaterQueuedCellCount:N0} | MeshQ {VoxelWorldDiagnostics.WaterMeshQueueCount:N0} | Sim {VoxelWorldDiagnostics.WaterSimulationMilliseconds:F3} ms";
         }
 
         private static string FormatTime(ProfilerRecorder recorder)

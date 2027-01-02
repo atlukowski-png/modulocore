@@ -57,15 +57,57 @@ namespace Reclaim.VoxelWorld
         RampCeilingOuterSouthEast = 24,
         RampCeilingOuterSouthWest = 25,
         RampCeilingOuterNorthWest = 26,
-
-        // Packed generated surface corner layouts. Each state stores four
-        // endpoint codes in SW, SE, NE, NW order. New generated states use only
-        // 0 or 2, which select the original bottom/top cube-corner positions.
-        // Code 1 is retained only to read older snapshots and is normalized
-        // before a packed state is stored or rendered.
         PackedFloorCornerStart = 27,
         PackedCeilingCornerStart = 108,
         Count = 189
+    }
+
+    /// <summary>
+    /// Minecraft-style discrete water states stored per air cell:
+    /// 0=dry, 1..7=flowing level (1 is strongest), 8=source,
+    /// 9..16=falling water carrying source/flow strength.
+    /// </summary>
+    public static class VoxelWaterState
+    {
+        public const byte Empty = 0;
+        public const byte Source = 8;
+        public const byte FallingBase = 9;
+        public const byte Maximum = 16;
+        public const int MaximumHorizontalLevel = 7;
+
+        public static bool IsFalling(byte state) =>
+            state >= FallingBase && state <= Maximum;
+
+        public static int GetFlowLevel(byte state)
+        {
+            if (state == Source) return 0;
+            if (IsFalling(state)) return state - FallingBase;
+            return state >= 1 && state <= MaximumHorizontalLevel
+                ? state : MaximumHorizontalLevel + 1;
+        }
+
+        public static byte MakeFalling(int flowLevel) =>
+            (byte)(FallingBase + (flowLevel < 0 ? 0 :
+                flowLevel > MaximumHorizontalLevel ? MaximumHorizontalLevel : flowLevel));
+
+        public static byte MakeHorizontal(int level) =>
+            (byte)(level < 1 ? 1 :
+                level > MaximumHorizontalLevel ? MaximumHorizontalLevel : level);
+
+        public static float GetSurfaceHeight(byte state)
+        {
+            if (state == Source || IsFalling(state)) return 1f;
+            return state >= 1 && state <= MaximumHorizontalLevel
+                ? 1f - state / 8f : 0f;
+        }
+
+        /// <summary>Converts the former 0..255 volume byte to a discrete flow state.</summary>
+        public static byte FromLegacyAmount(byte amount)
+        {
+            if (amount == 0) return Empty;
+            int level = 8 - (int)System.Math.Round(amount / 255d * 7d);
+            return MakeHorizontal(level);
+        }
     }
 
     public static class VoxelHammerStateEncoding
@@ -116,11 +158,6 @@ namespace Reclaim.VoxelWorld
             northWest = packed % 3;
         }
 
-        /// <summary>
-        /// Converts packed states from the former half-height encoding to the
-        /// eight-original-corner encoding. Floor midpoint codes move to the
-        /// lower endpoint; ceiling midpoint codes move to the upper endpoint.
-        /// </summary>
         public static VoxelHammerState ToVertexOnly(VoxelHammerState state)
         {
             if (IsPackedFloor(state))
