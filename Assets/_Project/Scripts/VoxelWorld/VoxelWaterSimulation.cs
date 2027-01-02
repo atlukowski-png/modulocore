@@ -179,6 +179,11 @@ namespace Reclaim.VoxelWorld
             if (state != desiredState)
                 ChangeState(position, desiredState);
 
+            // Flowing water can only continue spreading from a cell with solid
+            // ground directly below it. Water beneath this cell is not support.
+            if (!HasSolidSupportBelow(position))
+                return;
+
             SpreadFrom(position, desiredLevel);
         }
 
@@ -221,8 +226,14 @@ namespace Reclaim.VoxelWorld
             int best = int.MaxValue;
             for (int i = 0; i < HorizontalDirections.Length; i++)
             {
-                byte neighbor = _world.GetWaterState(position + HorizontalDirections[i]);
+                Vector3Int neighborPosition = position + HorizontalDirections[i];
+                byte neighbor = _world.GetWaterState(neighborPosition);
                 if (neighbor == VoxelWaterState.Empty)
+                    continue;
+
+                // Unsupported flowing cells cannot act as a horizontal feed.
+                if (neighbor != VoxelWaterState.Source &&
+                    !HasSolidSupportBelow(neighborPosition))
                     continue;
 
                 int level = VoxelWaterState.GetFlowLevel(neighbor);
@@ -230,6 +241,17 @@ namespace Reclaim.VoxelWorld
                     best = level;
             }
             return best;
+        }
+
+        private bool HasSolidSupportBelow(Vector3Int position)
+        {
+            Vector3Int below = position + Vector3Int.down;
+            // Unloaded chunks remain closed to flow, matching the solver's
+            // existing chunk-boundary behavior.
+            if (!_world.IsChunkLoadedAt(below))
+                return true;
+
+            return VoxelConstants.IsSolid(_world.GetSolidVoxelType(below));
         }
 
         /// <summary>
