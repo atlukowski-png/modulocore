@@ -367,7 +367,8 @@ namespace Reclaim.VoxelWorld
         private bool CanDuplicateInto(Vector3Int position)
         {
             if (!_world.IsChunkLoadedAt(position) ||
-                _world.GetSolidVoxelType(position) != VoxelType.Air)
+                _world.GetSolidVoxelType(position) != VoxelType.Air ||
+                _world.GetWaterState(position) != VoxelWaterState.Empty)
                 return false;
 
             Vector3Int below = position + Vector3Int.down;
