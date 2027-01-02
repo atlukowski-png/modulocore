@@ -389,23 +389,28 @@ namespace Reclaim.VoxelWorld
         private WaterDuplicationTimer GetOrCreateWaterBodyTimer(Vector3Int target)
         {
             WaterDuplicationTimer timer = null;
+            bool hasUnmappedAdjacentWater = false;
 
             // Reuse or merge timers already attached to the target's adjacent
-            // water. This keeps a connected body on one duplication clock.
+            // water. If any adjacent tile is untracked, scan from that tile too
+            // so a pre-existing branch is not split onto a second timer.
             for (int i = 0; i < HorizontalDirections.Length; i++)
             {
                 Vector3Int neighbor = target + HorizontalDirections[i];
                 if (!_world.IsChunkLoadedAt(neighbor) ||
-                    _world.GetWaterState(neighbor) == VoxelWaterState.Empty ||
-                    !_waterBodyByCell.TryGetValue(neighbor, out WaterDuplicationTimer adjacent))
+                    _world.GetWaterState(neighbor) == VoxelWaterState.Empty)
                     continue;
 
-                timer = timer == null ? adjacent : MergeWaterDuplicationTimers(timer, adjacent);
+                if (_waterBodyByCell.TryGetValue(neighbor, out WaterDuplicationTimer adjacent))
+                    timer = timer == null ? adjacent : MergeWaterDuplicationTimers(timer, adjacent);
+                else
+                    hasUnmappedAdjacentWater = true;
             }
 
-            // First candidate for a body: discover and label its connected water
-            // cells once. Later growth is tracked incrementally by AttachWaterCell.
-            if (timer == null)
+            // First candidate for a body, or an edge that reveals an untracked
+            // branch: discover and label its connected water cells. Normal growth
+            // is attached incrementally through AttachWaterCell.
+            if (timer == null || hasUnmappedAdjacentWater)
             {
                 _duplicationSearchQueue.Clear();
                 _duplicationSearchVisited.Clear();
