@@ -32,6 +32,35 @@ namespace Reclaim.VoxelWorld
         private readonly int[] _searchDepths = new int[DropSearchCapacity];
         private readonly int[] _searchFirstDirections = new int[DropSearchCapacity];
         private readonly HashSet<Vector3Int> _searchVisited = new HashSet<Vector3Int>();
+
+        private const float WaterDuplicationBaseSeconds = 600f;
+        private const int WaterDuplicationTileCap = 10;
+
+        private sealed class WaterDuplicationTimer
+        {
+            public float Elapsed;
+            public int ConnectedWaterTiles;
+            public readonly HashSet<Vector3Int> WaterCells = new HashSet<Vector3Int>();
+            public readonly HashSet<Vector3Int> Targets = new HashSet<Vector3Int>();
+        }
+
+        // Only bodies that have reached a supported water edge are tracked.
+        // The map grows with the connected body through local water updates;
+        // it does not scan the world every frame.
+        private readonly Dictionary<Vector3Int, WaterDuplicationTimer> _waterBodyByCell =
+            new Dictionary<Vector3Int, WaterDuplicationTimer>();
+        private readonly HashSet<WaterDuplicationTimer> _waterDuplicationTimers =
+            new HashSet<WaterDuplicationTimer>();
+        private readonly Queue<Vector3Int> _duplicationSearchQueue =
+            new Queue<Vector3Int>();
+        private readonly HashSet<Vector3Int> _duplicationSearchVisited =
+            new HashSet<Vector3Int>();
+        private readonly List<WaterDuplicationTimer> _duplicationTimerScratch =
+            new List<WaterDuplicationTimer>();
+        private readonly List<Vector3Int> _duplicationTargetScratch =
+            new List<Vector3Int>();
+        private float _lastProcessTime = -1f;
+
         private VoxelWorldManager _world;
 
         public int QueuedCellCount => _active.Count;
@@ -86,6 +115,12 @@ namespace Reclaim.VoxelWorld
             if (_world == null || updateBudget <= 0)
                 return 0;
 
+            float now = Time.unscaledTime;
+            float deltaTime = _lastProcessTime < 0f
+                ? 0f
+                : Mathf.Clamp(now - _lastProcessTime, 0f, 1f);
+            _lastProcessTime = now;
+
             int budget = Mathf.Clamp(updateBudget, 1, MaximumUpdatesPerTick);
             int processed = 0;
             while (processed < budget && _active.Count > 0)
@@ -101,6 +136,7 @@ namespace Reclaim.VoxelWorld
                 ProcessCell(position);
             }
 
+            ProcessWaterDuplication(deltaTime);
             return processed;
         }
 
@@ -320,23 +356,247 @@ namespace Reclaim.VoxelWorld
 
         private void TryCreateSource(Vector3Int position)
         {
-            if (!_world.IsChunkLoadedAt(position) ||
-                _world.GetSolidVoxelType(position) != VoxelType.Air ||
-                !_world.IsChunkLoadedAt(position + Vector3Int.down) ||
-                !VoxelConstants.IsSolid(
-                    _world.GetSolidVoxelType(position + Vector3Int.down)))
+            if (!CanDuplicateInto(position))
                 return;
 
-            int adjacentSources = 0;
+            WaterDuplicationTimer timer = GetOrCreateWaterBodyTimer(position);
+            if (timer != null)
+                timer.Targets.Add(position);
+        }
+
+        private bool CanDuplicateInto(Vector3Int position)
+        {
+            if (!_world.IsChunkLoadedAt(position) ||
+                _world.GetSolidVoxelType(position) != VoxelType.Air)
+                return false;
+
+            Vector3Int below = position + Vector3Int.down;
+            if (!_world.IsChunkLoadedAt(below) ||
+                !VoxelConstants.IsSolid(_world.GetSolidVoxelType(below)))
+                return false;
+
             for (int i = 0; i < HorizontalDirections.Length; i++)
             {
-                if (_world.GetWaterState(position + HorizontalDirections[i]) ==
-                    VoxelWaterState.Source && ++adjacentSources >= 2)
+                Vector3Int neighbor = position + HorizontalDirections[i];
+                if (_world.IsChunkLoadedAt(neighbor) &&
+                    _world.GetWaterState(neighbor) != VoxelWaterState.Empty)
+                    return true;
+            }
+
+            return false;
+        }
+
+        private WaterDuplicationTimer GetOrCreateWaterBodyTimer(Vector3Int target)
+        {
+            WaterDuplicationTimer timer = null;
+
+            // Reuse or merge timers already attached to the target's adjacent
+            // water. This keeps a connected body on one duplication clock.
+            for (int i = 0; i < HorizontalDirections.Length; i++)
+            {
+                Vector3Int neighbor = target + HorizontalDirections[i];
+                if (!_world.IsChunkLoadedAt(neighbor) ||
+                    _world.GetWaterState(neighbor) == VoxelWaterState.Empty ||
+                    !_waterBodyByCell.TryGetValue(neighbor, out WaterDuplicationTimer adjacent))
+                    continue;
+
+                timer = timer == null ? adjacent : MergeWaterDuplicationTimers(timer, adjacent);
+            }
+
+            // First candidate for a body: discover and label its connected water
+            // cells once. Later growth is tracked incrementally by AttachWaterCell.
+            if (timer == null)
+            {
+                _duplicationSearchQueue.Clear();
+                _duplicationSearchVisited.Clear();
+
+                for (int i = 0; i < HorizontalDirections.Length; i++)
                 {
-                    ChangeState(position, VoxelWaterState.Source);
-                    return;
+                    Vector3Int neighbor = target + HorizontalDirections[i];
+                    if (_world.IsChunkLoadedAt(neighbor) &&
+                        _world.GetWaterState(neighbor) != VoxelWaterState.Empty)
+                        _duplicationSearchQueue.Enqueue(neighbor);
+                }
+
+                while (_duplicationSearchQueue.Count > 0)
+                {
+                    Vector3Int current = _duplicationSearchQueue.Dequeue();
+                    if (!_world.IsChunkLoadedAt(current) ||
+                        _world.GetWaterState(current) == VoxelWaterState.Empty ||
+                        !_duplicationSearchVisited.Add(current))
+                        continue;
+
+                    if (_waterBodyByCell.TryGetValue(current, out WaterDuplicationTimer existing))
+                        timer = timer == null
+                            ? existing
+                            : MergeWaterDuplicationTimers(timer, existing);
+
+                    for (int i = 0; i < WakeDirections.Length; i++)
+                    {
+                        Vector3Int next = current + WakeDirections[i];
+                        if (_world.IsChunkLoadedAt(next) &&
+                            _world.GetWaterState(next) != VoxelWaterState.Empty &&
+                            !_duplicationSearchVisited.Contains(next))
+                            _duplicationSearchQueue.Enqueue(next);
+                    }
+                }
+
+                if (timer == null)
+                {
+                    timer = new WaterDuplicationTimer();
+                    _waterDuplicationTimers.Add(timer);
+                }
+
+                foreach (Vector3Int cell in _duplicationSearchVisited)
+                    MapWaterCell(timer, cell);
+            }
+
+            timer.ConnectedWaterTiles = Mathf.Clamp(
+                timer.WaterCells.Count, 1, WaterDuplicationTileCap);
+            return timer;
+        }
+
+        private WaterDuplicationTimer MergeWaterDuplicationTimers(
+            WaterDuplicationTimer first, WaterDuplicationTimer second)
+        {
+            if (first == second)
+                return first;
+
+            first.Elapsed = Mathf.Max(first.Elapsed, second.Elapsed);
+            foreach (Vector3Int cell in second.WaterCells)
+            {
+                first.WaterCells.Add(cell);
+                _waterBodyByCell[cell] = first;
+            }
+
+            foreach (Vector3Int target in second.Targets)
+                first.Targets.Add(target);
+
+            _waterDuplicationTimers.Remove(second);
+            first.ConnectedWaterTiles = Mathf.Clamp(
+                first.WaterCells.Count, 1, WaterDuplicationTileCap);
+            return first;
+        }
+
+        private void MapWaterCell(WaterDuplicationTimer timer, Vector3Int position)
+        {
+            if (_waterBodyByCell.TryGetValue(position, out WaterDuplicationTimer existing))
+            {
+                if (existing != timer)
+                    timer = MergeWaterDuplicationTimers(timer, existing);
+                return;
+            }
+
+            _waterBodyByCell.Add(position, timer);
+            timer.WaterCells.Add(position);
+            timer.ConnectedWaterTiles = Mathf.Clamp(
+                timer.WaterCells.Count, 1, WaterDuplicationTileCap);
+        }
+
+        private void AttachWaterCell(Vector3Int position)
+        {
+            if (_waterBodyByCell.ContainsKey(position))
+                return;
+
+            WaterDuplicationTimer timer = null;
+            for (int i = 0; i < WakeDirections.Length; i++)
+            {
+                Vector3Int neighbor = position + WakeDirections[i];
+                if (!_world.IsChunkLoadedAt(neighbor) ||
+                    !_waterBodyByCell.TryGetValue(neighbor, out WaterDuplicationTimer adjacent))
+                    continue;
+
+                timer = timer == null ? adjacent : MergeWaterDuplicationTimers(timer, adjacent);
+            }
+
+            if (timer != null)
+                MapWaterCell(timer, position);
+        }
+
+        private void RemoveWaterCell(Vector3Int position)
+        {
+            if (!_waterBodyByCell.TryGetValue(position, out WaterDuplicationTimer timer))
+                return;
+
+            _waterBodyByCell.Remove(position);
+            timer.WaterCells.Remove(position);
+            timer.ConnectedWaterTiles = timer.WaterCells.Count == 0
+                ? 0
+                : Mathf.Clamp(timer.WaterCells.Count, 1, WaterDuplicationTileCap);
+
+            if (timer.WaterCells.Count == 0)
+                _waterDuplicationTimers.Remove(timer);
+        }
+
+        private void ProcessWaterDuplication(float deltaTime)
+        {
+            if (_waterDuplicationTimers.Count == 0)
+                return;
+
+            _duplicationTimerScratch.Clear();
+            _duplicationTimerScratch.AddRange(_waterDuplicationTimers);
+
+            for (int i = 0; i < _duplicationTimerScratch.Count; i++)
+            {
+                WaterDuplicationTimer timer = _duplicationTimerScratch[i];
+                if (!_waterDuplicationTimers.Contains(timer) ||
+                    timer.WaterCells.Count == 0)
+                    continue;
+
+                timer.ConnectedWaterTiles = Mathf.Clamp(
+                    timer.WaterCells.Count, 1, WaterDuplicationTileCap);
+                float interval = WaterDuplicationBaseSeconds /
+                    timer.ConnectedWaterTiles;
+                timer.Elapsed = Mathf.Min(interval, timer.Elapsed + deltaTime);
+                if (timer.Elapsed < interval || timer.Targets.Count == 0)
+                    continue;
+
+                Vector3Int selectedTarget = default;
+                bool foundTarget = false;
+                _duplicationTargetScratch.Clear();
+
+                foreach (Vector3Int candidate in timer.Targets)
+                {
+                    if (!CanDuplicateInto(candidate))
+                    {
+                        _duplicationTargetScratch.Add(candidate);
+                        continue;
+                    }
+
+                    if (!foundTarget || ComparePositions(candidate, selectedTarget) < 0)
+                    {
+                        selectedTarget = candidate;
+                        foundTarget = true;
+                    }
+                }
+
+                for (int t = 0; t < _duplicationTargetScratch.Count; t++)
+                    timer.Targets.Remove(_duplicationTargetScratch[t]);
+
+                if (!foundTarget)
+                    continue;
+
+                timer.Targets.Remove(selectedTarget);
+                if (ChangeState(selectedTarget, VoxelWaterState.Source))
+                {
+                    // The newly created source is attached to this same body by
+                    // ChangeState/AttachWaterCell, so its tile count rises once.
+                    timer.Elapsed = 0f;
+
+                    // Re-check any other edge targets on later updates, not all
+                    // at once. Each connected body produces at most one tile per interval.
+                    foreach (Vector3Int candidate in timer.Targets)
+                        Enqueue(candidate);
                 }
             }
+        }
+
+        private static int ComparePositions(Vector3Int a, Vector3Int b)
+        {
+            int y = a.y.CompareTo(b.y);
+            if (y != 0) return y;
+            int z = a.z.CompareTo(b.z);
+            return z != 0 ? z : a.x.CompareTo(b.x);
         }
 
         private bool IsEmptyAir(Vector3Int position)
@@ -356,10 +616,19 @@ namespace Reclaim.VoxelWorld
             return state == VoxelWaterState.Empty || VoxelWaterState.IsFalling(state);
         }
 
-        private void ChangeState(Vector3Int position, byte state)
+        private bool ChangeState(Vector3Int position, byte state)
         {
-            if (_world.TrySetWaterState(position, state))
-                EnqueueNeighborhood(position);
+            byte previous = _world.GetWaterState(position);
+            if (!_world.TrySetWaterState(position, state))
+                return false;
+
+            if (previous == VoxelWaterState.Empty && state != VoxelWaterState.Empty)
+                AttachWaterCell(position);
+            else if (previous != VoxelWaterState.Empty && state == VoxelWaterState.Empty)
+                RemoveWaterCell(position);
+
+            EnqueueNeighborhood(position);
+            return true;
         }
 
         private void WakeIfWet(Vector3Int position)
@@ -371,7 +640,15 @@ namespace Reclaim.VoxelWorld
 
         private void Enqueue(Vector3Int position)
         {
-            if (_world.IsChunkLoadedAt(position) && _queued.Add(position))
+            if (!_world.IsChunkLoadedAt(position))
+                return;
+
+            if (_world.GetWaterState(position) == VoxelWaterState.Empty)
+                RemoveWaterCell(position);
+            else
+                AttachWaterCell(position);
+
+            if (_queued.Add(position))
                 _active.Enqueue(position);
         }
     }
