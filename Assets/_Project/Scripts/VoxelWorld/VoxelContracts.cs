@@ -64,23 +64,26 @@ namespace Reclaim.VoxelWorld
 
     /// <summary>
     /// Minecraft-style discrete water states stored per air cell:
-    /// 0=dry, 1..7=flowing level (1 is strongest), 8=source,
-    /// 9..16=falling water carrying source/flow strength.
+    /// 0=dry, 1..7=horizontal flow levels (1 is strongest), 8=source,
+    /// 9..16=falling flow, 17=full-height flowing water (not an infinite source).
     /// </summary>
     public static class VoxelWaterState
     {
         public const byte Empty = 0;
         public const byte Source = 8;
         public const byte FallingBase = 9;
-        public const byte Maximum = 16;
+        public const byte FullFlowing = 17;
+        public const byte Maximum = FullFlowing;
         public const int MaximumHorizontalLevel = 7;
 
         public static bool IsFalling(byte state) =>
             state >= FallingBase && state <= Maximum;
 
+        public static bool IsFullFlowing(byte state) => state == FullFlowing;
+
         public static int GetFlowLevel(byte state)
         {
-            if (state == Source) return 0;
+            if (state == Source || state == FullFlowing) return 0;
             if (IsFalling(state)) return state - FallingBase;
             return state >= 1 && state <= MaximumHorizontalLevel
                 ? state : MaximumHorizontalLevel + 1;
@@ -96,7 +99,7 @@ namespace Reclaim.VoxelWorld
 
         public static float GetSurfaceHeight(byte state)
         {
-            if (state == Source || IsFalling(state)) return 1f;
+            if (state == Source || IsFalling(state) || IsFullFlowing(state)) return 1f;
             return state >= 1 && state <= MaximumHorizontalLevel
                 ? 1f - state / 8f : 0f;
         }

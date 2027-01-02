@@ -120,23 +120,39 @@ namespace Reclaim.VoxelWorld
             byte aboveState = state == VoxelWaterState.Source
                 ? VoxelWaterState.Empty
                 : _world.GetWaterState(position + Vector3Int.up);
+            bool belowOpen = CanFlowDown(below);
 
+            // Water supplied from above becomes falling while there is room
+            // below. Once that column meets a block, it becomes a full-height
+            // flowing block rather than decaying into a shallow horizontal level.
             if (aboveState != VoxelWaterState.Empty && state != VoxelWaterState.Source)
             {
-                byte falling = VoxelWaterState.MakeFalling(
-                    VoxelWaterState.GetFlowLevel(aboveState));
-                if (state != falling)
-                    ChangeState(position, falling);
-                state = falling;
+                byte fedState = belowOpen
+                    ? VoxelWaterState.MakeFalling(VoxelWaterState.GetFlowLevel(aboveState))
+                    : VoxelWaterState.FullFlowing;
+                if (state != fedState)
+                    ChangeState(position, fedState);
+                state = fedState;
+            }
+            else if (VoxelWaterState.IsFalling(state) && !belowOpen)
+            {
+                ChangeState(position, VoxelWaterState.FullFlowing);
+                state = VoxelWaterState.FullFlowing;
             }
 
             int flowLevel = VoxelWaterState.GetFlowLevel(state);
-            bool belowOpen = CanFlowDown(below);
 
-            // A fed falling column continues through already-falling cells.
-            // The lowest cell spreads horizontally when it reaches solid ground.
+            // A full-height flowing cell resumes falling if its support is
+            // removed; the landing cell below remains full-height as well.
             if (belowOpen)
             {
+                if (VoxelWaterState.IsFullFlowing(state))
+                {
+                    byte falling = VoxelWaterState.MakeFalling(flowLevel);
+                    ChangeState(position, falling);
+                    state = falling;
+                }
+
                 byte fallingState = VoxelWaterState.MakeFalling(flowLevel);
                 byte belowState = _world.GetWaterState(below);
                 if (belowState == VoxelWaterState.Empty ||
@@ -152,6 +168,23 @@ namespace Reclaim.VoxelWorld
             if (state == VoxelWaterState.Source)
             {
                 SpreadFrom(position, 0);
+                return;
+            }
+
+            // A falling cell has landed. Preserve a full block of water while
+            // giving it the strongest horizontal flow level (zero).
+            if (VoxelWaterState.IsFalling(state))
+            {
+                ChangeState(position, VoxelWaterState.FullFlowing);
+                state = VoxelWaterState.FullFlowing;
+            }
+
+            if (VoxelWaterState.IsFullFlowing(state))
+            {
+                // Preserve the rule that unsupported flowing water cannot
+                // spread horizontally without a solid block directly below.
+                if (HasSolidSupportBelow(position))
+                    SpreadFrom(position, 0);
                 return;
             }
 
@@ -204,7 +237,8 @@ namespace Reclaim.VoxelWorld
                     continue;
 
                 byte existing = _world.GetWaterState(destination);
-                if (existing == VoxelWaterState.Source)
+                if (existing == VoxelWaterState.Source ||
+                    VoxelWaterState.IsFullFlowing(existing))
                     continue;
 
                 bool destinationHasDrop = IsEmptyAir(destination + Vector3Int.down);

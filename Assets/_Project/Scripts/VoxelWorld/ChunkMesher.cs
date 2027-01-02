@@ -1419,7 +1419,8 @@ namespace Reclaim.VoxelWorld
                 Vector3Int below = worldCell + Vector3Int.down;
                 byte belowState = sampleWorldWaterState(below);
                 bool belowFillsCell = belowState == VoxelWaterState.Source ||
-                                      VoxelWaterState.IsFalling(belowState);
+                                      VoxelWaterState.IsFalling(belowState) ||
+                                      VoxelWaterState.IsFullFlowing(belowState);
                 if (!VoxelWaterState.IsFalling(state) && !belowFillsCell)
                 {
                     WaterFaceScratch[0] = new Vector3(x, y, z);
