@@ -1945,8 +1945,10 @@ namespace Reclaim.VoxelWorld
                 ImportLegacyLedgerWater(chunk);
             if (seededStarterWater)
                 _modifiedChunks.Add(coordinate);
-            if (chunk.HasWater)
-                MarkWaterChunkDirty(coordinate);
+            // Also build this chunk's water mesh when its only possible
+            // liquid is a derived surface over a ramp/corner beside water in
+            // another chunk.
+            MarkWaterChunkDirty(coordinate);
             _waterSimulation.OnChunkLoaded(chunk);
             if (hasSavedData)
                 _chunksWithSavedData.Add(coordinate);
