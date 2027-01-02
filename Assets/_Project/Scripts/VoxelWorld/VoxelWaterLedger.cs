@@ -234,7 +234,7 @@ namespace Reclaim.VoxelWorld
 
             InitialWaterUnits = checked(InitialWaterUnits + imported);
             _initialized = true;
-            RetryPendingOverflow();
+            RetryPendingOverflow(topology);
             RefreshCounts();
             if (!IsConserved)
                 throw new InvalidOperationException(
@@ -287,8 +287,21 @@ namespace Reclaim.VoxelWorld
             return removed;
         }
 
-        public void RetryPendingOverflow()
+        public void RetryPendingOverflow(VoxelWaterTopology topology)
         {
+            if (topology == null) throw new ArgumentNullException(nameof(topology));
+
+            // Only recorded open faces are valid overflow destinations. A spatially
+            // adjacent cell behind a sealed face must never receive this volume.
+            var openNeighbors = new Dictionary<Vector3Int, List<Vector3Int>>();
+            IReadOnlyList<VoxelWaterTopology.Opening> openings = topology.Openings;
+            for (int i = 0; i < openings.Count; i++)
+            {
+                VoxelWaterTopology.Opening opening = openings[i];
+                AddOpenNeighbor(openNeighbors, opening.CellA, opening.CellB);
+                AddOpenNeighbor(openNeighbors, opening.CellB, opening.CellA);
+            }
+
             var pending = new List<Account>();
             foreach (Account account in _accounts.Values)
                 if (account.Type == VoxelWaterAccountType.PendingOverflow && account.Balance > 0)
@@ -298,13 +311,32 @@ namespace Reclaim.VoxelWorld
             for (int i = 0; i < pending.Count; i++)
             {
                 Account account = pending[i];
+                // If the original cell remains storage-capable, it can absorb
+                // its own overflow. Otherwise only graph-connected open neighbors
+                // can receive it.
                 TryMovePending(account, account.PendingPosition);
-                for (int d = 0; d < RetryDirections.Length && account.Balance > 0; d++)
-                    TryMovePending(account, account.PendingPosition + RetryDirections[d]);
+                if (account.Balance > 0 &&
+                    openNeighbors.TryGetValue(account.PendingPosition, out List<Vector3Int> neighbors))
+                {
+                    for (int n = 0; n < neighbors.Count && account.Balance > 0; n++)
+                        TryMovePending(account, neighbors[n]);
+                }
                 if (account.Balance == 0) _accounts.Remove(account.Id);
             }
             RefreshCounts();
             AssertConserved();
+        }
+
+        private static void AddOpenNeighbor(
+            Dictionary<Vector3Int, List<Vector3Int>> neighbors,
+            Vector3Int from, Vector3Int to)
+        {
+            if (!neighbors.TryGetValue(from, out List<Vector3Int> list))
+            {
+                list = new List<Vector3Int>();
+                neighbors.Add(from, list);
+            }
+            if (!list.Contains(to)) list.Add(to);
         }
 
         public byte[] Serialize()

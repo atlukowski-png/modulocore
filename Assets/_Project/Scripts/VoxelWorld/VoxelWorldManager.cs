@@ -3458,7 +3458,7 @@ namespace Reclaim.VoxelWorld
                 _waterLedger.RebuildFromTopology(
                     _waterTopology, GetLegacyWaterAmount, IsChunkLoadedAt);
             }
-            _waterLedger.RetryPendingOverflow();
+            _waterLedger.RetryPendingOverflow(_waterTopology);
 
             foreach (KeyValuePair<Vector3Int, ChunkData> entry in _chunks)
             {
